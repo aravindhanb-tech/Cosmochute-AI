@@ -1,0 +1,63 @@
+{
+  "milestones": [
+    {
+      "milestone_id": "MS-FREEZE-FRI",
+      "title": "Friday Design Freeze — Kestrel KR-1 Housing & Payload Readiness",
+      "due_date": "2026-12-11",
+      "owner_role": "role_systems_ai",
+      "status": "At Risk",
+      "linked_reqs": ["REQ-089", "KR-SYS-002", "KR-THM-005", "KR-MECH-005"],
+      "summary": "Awaiting final CAD housing verification and fastener torque alignment before baseline lock."
+    },
+    {
+      "milestone_id": "MS-ORCHID-FIT",
+      "title": "ORCHID Payload Thermal & Mass Envelope Sign-Off",
+      "due_date": "2026-12-15",
+      "owner_role": "role_ceo",
+      "status": "On Track",
+      "linked_reqs": ["KR-PLD-001", "KR-PLD-003", "KR-PLD-004"],
+      "summary": "Restricted customer integration milestone gated by Systems / AI Engineer and CEO."
+    }
+  ],
+  "requirements": [
+    {
+      "req_id": "REQ-089",
+      "title": "Rover Avionics Housing Mass & Thermal Margin",
+      "subsystem": "MECH/THM",
+      "baseline_mass_g": 1800.0,
+      "max_mass_g": 1825.0,
+      "min_thermal_margin_c": 5.0,
+      "current_thermal_margin_c": 5.2,
+      "status": "Released",
+      "revision": "C",
+      "access_group": "general",
+      "linked_doc": "KR-ICD-MECH-001",
+      "owner_role": "role_systems_ai"
+    }
+  ],
+  "change_requests": [
+    {
+      "cr_id": "CR-301",
+      "title": "Align Wheel Hub Fastener F-24 Inspection Note",
+      "req_id": "KR-MECH-005",
+      "artifact": "KR-ICD-MECH-001_RevC.pdf",
+      "status": "Committed",
+      "staged_by": "role_3d_cad",
+      "approved_by": "role_systems_ai",
+      "created_at": "2026-12-08 09:30:00",
+      "committed_at": "2026-12-08 11:15:00",
+      "diff": {
+        "field": "F-24 Torque Note",
+        "baseline": "3.5 Nm dry",
+        "proposed": "3.5 Nm dry + thread-lock verification check",
+        "delta_summary": "Documentation alignment only; zero mass/thermal impact"
+      },
+      "physics_checks": {
+        "schema_ok": true,
+        "unit_margin_ok": true,
+        "notes": "Verified against KR-ICD-MECH-001 Rev C"
+      },
+      "access_group": "general"
+    }
+  ]
+}

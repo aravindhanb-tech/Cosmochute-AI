@@ -1,0 +1,167 @@
+"""AWS API Gateway HTTP API Lambda Handler (mirrored 1:1 with backend/server.py)."""
+import json
+from typing import Any
+
+from backend.connectors import gitlab_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools
+from backend.core.config import get_config
+
+
+def _resp(code: int, body: Any, ctype: str = "application/json") -> dict[str, Any]:
+    raw = body if isinstance(body, str) else json.dumps(body)
+    return {
+        "statusCode": code,
+        "headers": {"Content-Type": ctype, "Access-Control-Allow-Origin": "*"},
+        "body": raw,
+    }
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    store.ensure_initialized()
+    method = event.get("requestContext", {}).get("http", {}).get("method", "GET")
+    path = event.get("rawPath", "/")
+    headers = event.get("headers") or {}
+    query = event.get("queryStringParameters") or {}
+    raw_body_str = event.get("body") or ""
+    raw_body = raw_body_str.encode("utf-8") if isinstance(raw_body_str, str) else b""
+    body = json.loads(raw_body_str or "{}") if method == "POST" and raw_body_str else {}
+
+    try:
+        if method == "GET" and path == "/api/health":
+            return _resp(200, {
+                "ok": True,
+                "runtime": "aws_lambda",
+                "dev_mock_auth": get_config().dev_mock_auth,
+                "connectors": get_config().connector_readiness(),
+                "bedrock": bedrock_reasoner.gateway_status(),
+            })
+        if method == "GET" and path == "/api/connectors/status":
+            return _resp(200, {
+                "dev_mock_auth": get_config().dev_mock_auth,
+                "connectors": get_config().connector_readiness(),
+                "audit_chain_verified": store.verify_audit_chain()[0],
+            })
+        if method == "GET" and path == "/api/bedrock/status":
+            return _resp(200, bedrock_reasoner.gateway_status())
+        if method == "GET" and path == "/api/auth/roles":
+            return _resp(200, auth.public_role_directory())
+        if method == "POST" and path == "/api/auth/login":
+            return _resp(200, auth.login(body["identifier"], body["passcode"]))
+
+        if method == "POST" and path == "/webhooks/graph":
+            code, ctype, out = sharepoint_client.handle_graph_webhook(query, raw_body)
+            return _resp(code, out, ctype)
+        if method == "POST" and path == "/webhooks/waypoint":
+            return _resp(200, waypoint_client.handle_webhook(headers, raw_body))
+        if method == "POST" and path == "/webhooks/gitlab":
+            return _resp(200, gitlab_client.handle_webhook(headers, raw_body))
+        if method == "POST" and path == "/webhooks/teams/actions":
+            return _resp(200, teams_client.handle_action_callback(headers, body))
+
+        actor_id = auth_policy.resolve_actor_from_request(headers, query.get("user") or body.get("user"))
+
+        if method == "GET" and path == "/api/parameters":
+            return _resp(200, store.list_tracked_parameters(store.user(actor_id)["groups"]))
+        if method == "GET" and path == "/api/document/inspect":
+            return _resp(200, document_inspector.inspect_source(actor_id, query["cite"]))
+        if method == "GET" and path == "/api/tools":
+            return _resp(200, tools.list_tools(actor_id))
+        if method == "GET" and path == "/api/briefing":
+            return _resp(200, briefing.build_morning_brief(actor_id))
+        if method == "POST" and path == "/api/tools/connect":
+            return _resp(200, tools.set_connection(actor_id, body["tool_id"], True))
+        if method == "POST" and path == "/api/tools/disconnect":
+            return _resp(200, tools.set_connection(actor_id, body["tool_id"], False))
+        if method == "POST" and path == "/api/tools/add":
+            return _resp(200, tools.add_custom_tool(actor_id, body["name"], body.get("subtitle", "Custom Integration"), body.get("description", ""), body.get("endpoint_url", ""), body.get("auth_mode", "account_sso")))
+        if method == "POST" and path == "/api/tools/remove":
+            return _resp(200, tools.remove_custom_tool(actor_id, body["tool_id"]))
+        if method == "GET" and path == "/api/workflows":
+            return _resp(200, automations.list_workflows(actor_id))
+        if method == "POST" and path == "/api/workflows/save":
+            return _resp(200, automations.save_workflow(actor_id, body))
+        if method == "POST" and path == "/api/workflows/run":
+            return _resp(200, automations.run_workflow(actor_id, body["workflow_id"]))
+        if method == "POST" and path == "/api/workflows/delete":
+            return _resp(200, automations.delete_workflow(actor_id, body["workflow_id"]))
+        if method == "GET" and path == "/api/chats":
+            return _resp(200, chats.list_sessions(actor_id))
+        if method == "POST" and path == "/api/chats/create":
+            return _resp(200, chats.create_session(actor_id, body.get("title", "New chat"), body.get("messages")))
+        if method == "POST" and path == "/api/chats/update":
+            return _resp(200, chats.update_session(actor_id, body["session_id"], body.get("title"), body.get("pinned"), body.get("messages")))
+        if method == "POST" and path == "/api/chats/delete":
+            return _resp(200, chats.delete_session(actor_id, body["session_id"]))
+        if method == "POST" and path == "/api/chat":
+            return _resp(200, planner_harness.run_ask_mode(actor_id, body.get("message", ""), attachments=body.get("attachments")))
+        if method == "GET" and path == "/api/memory/dual":
+            return _resp(200, dual_memory.dual_memory_snapshot(store.user(actor_id)["groups"]))
+        if method == "GET" and path == "/api/memory/graph":
+            return _resp(200, memorable_engine.graph_snapshot(store.user(actor_id)["groups"]))
+        if method == "GET" and path == "/api/team/directory":
+            return _resp(200, auth.public_role_directory())
+        if method == "GET" and path == "/api/m365/doc":
+            return _resp(200, workflow.read_word_content(actor_id, query["doc_id"], query.get("revision", "")))
+        if method == "POST" and path == "/api/m365/doc/save":
+            return _resp(200, workflow.save_word_document(
+                actor_id,
+                body["doc_id"],
+                body["revision"],
+                body.get("title", body["doc_id"]),
+                body.get("body_text", ""),
+                body.get("data_class", "general"),
+                bool(body.get("route_approval", False)),
+                body.get("mentioned_handles", []),
+            ))
+        if method == "GET" and path == "/api/memory/layers":
+            return _resp(200, memorable_engine.four_layer_snapshot(store.user(actor_id)["groups"]))
+        if method == "POST" and path == "/v1/recall":
+            res = memorable_engine.pre_prompt_hook_recall(
+                body["query"],
+                actor_id,
+                store.user(actor_id)["groups"],
+                int(body.get("max_pointer_tokens", 293)),
+            )
+            return _resp(200, {k: v for k, v in res.items() if k != "recall_obj"})
+        if method == "POST" and path == "/v1/extract":
+            grp = body.get("access_group", "general")
+            safe_grp = grp if grp in store.user(actor_id)["groups"] else "general"
+            return _resp(200, memorable_engine.session_end_hook_extract(
+                prompt=body["prompt"],
+                raw_calls=body.get("raw_calls", []),
+                actor_id=actor_id,
+                role_space=store.user(actor_id).get("team_space", "default"),
+                result_ok=bool(body.get("result_ok", True)),
+                access_group=safe_grp,
+                harness_mode=body.get("harness_mode", "qm_gstack_loop"),
+                pointer_tokens=int(body.get("pointer_tokens", 85)),
+                cold_tokens_est=int(body.get("cold_tokens_est", 15593)),
+                warm_tokens_used=int(body.get("warm_tokens_used", 293)),
+                recovered_from_miss=bool(body.get("recovered_from_miss", False)),
+                shared_from_role=body.get("shared_from_role", ""),
+            ))
+        if method == "POST" and path == "/api/calendar/book":
+            return _resp(200, briefing.book_calendar_call(
+                actor_id,
+                body["title"],
+                body.get("meeting_time", "Anytime Today · 20 min"),
+                body.get("day_scope", "Today / All-Day"),
+                body.get("organizer", ""),
+                body.get("platform", "Microsoft Teams"),
+                body.get("access_group", "general"),
+            ))
+        if method == "POST" and path == "/api/waypoint/inspect":
+            return _resp(200, waypoint.inspect_change_request(actor_id, body["cr_id"]))
+        if method == "POST" and path == "/api/waypoint/decide":
+            return _resp(200, waypoint.decide_change_request(actor_id, body["cr_id"], body["action"], body.get("comment", "")))
+        if method == "POST" and path == "/api/decide":
+            return _resp(200, workflow.decide(actor_id, body["id"], body["action"], body.get("comment", "")))
+        if method == "POST" and path == "/api/benchmarks/run":
+            return _resp(200, benchmarks.run_all_benchmarks())
+        if method == "POST" and path == "/api/mcp":
+            return _resp(200, mcp_server.handle_jsonrpc(body))
+        return _resp(404, {"error": f"Route not found: {method} {path}"})
+    except PermissionError as e:
+        return _resp(403, {"error": str(e)})
+    except Exception as e:
+        return _resp(400, {"error": str(e)})

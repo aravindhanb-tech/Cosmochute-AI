@@ -1,0 +1,11 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Kestrel KR-1 Avionics Housing Rev 4 CAD Step Export'),'2;1');
+FILE_NAME('Housing_v4.step','2026-12-10T10:15:00',('3D / CAD Design Engineer'),('Cosmochute Aerospace'),'AP214','SolidWorks 2026','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+/* METADATA: PART_ID=KR-HSG-004; TARGET_REQ=REQ-089; BASELINE_MASS_G=1800.0; MEASURED_MASS_G=1845.0; DELTA_MASS_G=+45.0; THERMAL_MARGIN_C=2.5; REQUIRED_THERMAL_MARGIN_C=5.0; THERMAL_GAP_C=-2.5; MATERIAL=Al-7075-T6; FASTENERS=F-25(6.5Nm) */
+#10=PRODUCT('Housing_v4','Kestrel KR-1 Avionics Housing v4','Mass 1845g (+45g vs REQ-089 baseline 1800g), Thermal margin 2.5C (-2.5C gap vs 5.0C min)',(#20));
+ENDSEC;
+END-ISO-10303-21;

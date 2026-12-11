@@ -1,0 +1,31 @@
+req_id,title,text,subsystem,parent_id,verification_method,status,revision,access_group
+KR-SYS-001,Mission duration,The rover shall operate on the lunar surface for a minimum of 14 Earth days.,SYS,,Analysis,Released,A,general
+KR-SYS-002,Total mass,The total rover mass including payloads shall not exceed 45 kg.,SYS,,Inspection,Released,B,general
+KR-PWR-001,Battery capacity,The battery shall provide a usable capacity of at least 240 Wh at beginning of life.,PWR,KR-SYS-001,Test,Released,A,general
+KR-PWR-010,Solar array output,The solar array shall deliver at least 120 W peak at normal sun incidence.,PWR,KR-SYS-001,Analysis,Released,A,general
+KR-PWR-024,Regulated avionics bus,The power subsystem shall provide a regulated 28 V +/- 0.5 V bus to all avionics loads.,PWR,KR-SYS-001,Test,Released,A,general
+KR-PWR-042,Payload inrush limit,The power subsystem shall limit inrush current on each payload power line to 2.0 A or less for no longer than 10 ms.,PWR,KR-PWR-024,Test,Released,B,general
+KR-PWR-043,Payload overcurrent trip,Each payload power line shall trip at 3.0 A +/- 5%.,PWR,KR-PWR-024,Test,Released,A,general
+KR-PWR-050,Battery state of charge,Battery state of charge shall not fall below 30% during nominal operations.,PWR,KR-PWR-001,Analysis,Released,A,general
+KR-MECH-001,Wheel diameter,Each wheel shall have an outer diameter of 250 mm +/- 2 mm.,MECH,KR-SYS-002,Inspection,Released,A,general
+KR-MECH-005,Fastener torque,All structural fasteners shall be torqued to the values in the current released revision of KR-ICD-MECH-001.,MECH,,Inspection,Released,A,general
+KR-MECH-010,Payload bay envelope,Each payload bay shall accommodate a 4U CubeSat-standard payload module.,MECH,KR-SYS-002,Inspection,Released,A,general
+KR-MECH-015,Stowed natural frequency,The first natural frequency of the rover in stowed configuration shall be at least 100 Hz.,MECH,,Test,Released,A,general
+KR-MECH-020,Motor mount strength,Each wheel motor mount shall withstand a 50 g quasi-static launch load without permanent deformation.,MECH,KR-MECH-015,Analysis,Released,B,general
+KR-THM-005,Avionics operating temperature,The avionics shall operate within -20 C to +50 C.,THM,KR-SYS-001,Test,Superseded,A,general
+KR-THM-005,Avionics operating temperature,The avionics shall operate within -10 C to +45 C.,THM,KR-SYS-001,Test,Released,B,general
+KR-THM-010,Battery temperature,The battery shall be maintained between 0 C and +35 C during operations.,THM,KR-PWR-001,Test,Released,A,general
+KR-THM-015,Heater power,Average survival heater power shall not exceed 15 W.,THM,KR-PWR-050,Analysis,Released,A,general
+KR-NAV-001,Localisation accuracy,The rover shall estimate its position to within 2% of distance travelled.,NAV,KR-SYS-001,Test,Released,A,general
+KR-NAV-005,Obstacle detection,The rover shall detect obstacles of 20 cm height or more at a range of 3 m.,NAV,KR-NAV-001,Test,Released,A,general
+KR-NAV-012,Maximum traverse speed,The rover shall traverse at up to 10 cm/s on level terrain.,NAV,KR-NAV-001,Test,Draft,A,general
+KR-COM-001,Uplink data rate,The rover shall receive commands at 9.6 kbps or higher via the lander relay.,COM,KR-SYS-001,Test,Released,A,general
+KR-COM-005,Downlink data rate,The rover shall transmit telemetry and science data at 256 kbps or higher via the lander relay.,COM,KR-SYS-001,Test,Released,A,general
+KR-COM-010,Telemetry format,All telemetry shall use CCSDS Space Packet framing.,COM,KR-COM-005,Inspection,Released,A,general
+KR-PLD-010,Payload bay power,Each payload bay shall provide a switched 28 V supply.,PLD,KR-PWR-024,Test,Released,A,general
+KR-PLD-011,Payload data interface,Each payload bay shall provide an RS-422 or SpaceWire data interface.,PLD,KR-COM-005,Inspection,Released,A,general
+KR-PLD-001,ORCHID payload power,The ORCHID customer payload shall be provided 12 W continuous power with 18 W peak for up to 60 s.,PLD,KR-PLD-010,Test,Released,A,restricted
+KR-PLD-002,ORCHID data link,The ORCHID customer payload shall be provided a SpaceWire link at 2 Mbps.,PLD,KR-PLD-011,Test,Released,A,restricted
+KR-PLD-003,ORCHID mass allocation,The ORCHID customer payload mass allocation shall be 3.2 kg.,PLD,KR-SYS-002,Inspection,Released,A,restricted
+KR-PLD-004,ORCHID thermal interface,The ORCHID payload interface plate shall be held between -5 C and +30 C.,PLD,KR-THM-005,Analysis,Released,A,restricted
+KR-PLD-005,ORCHID pointing,The ORCHID payload shall be pointed to within 0.5 deg of the commanded azimuth.,PLD,KR-NAV-001,Analysis,Draft,A,restricted

@@ -1,0 +1,5 @@
+doc_id,title,revision,status,release_date,access_group,file
+KR-ICD-MECH-001,Mechanical Interface Control Document,B,Superseded,2026-03-12,general,docs/KR-ICD-MECH-001_RevB.pdf
+KR-ICD-MECH-001,Mechanical Interface Control Document,C,Released,2026-09-02,general,docs/KR-ICD-MECH-001_RevC.pdf
+KR-TN-PWR-003,Power Budget Technical Note,A,Released,2026-07-21,general,docs/KR-TN-PWR-003_RevA.docx
+KR-PLD-SPEC-007,ORCHID Payload Interface Specification,A,Released,2026-08-15,restricted,docs/KR-PLD-SPEC-007_RevA.pdf

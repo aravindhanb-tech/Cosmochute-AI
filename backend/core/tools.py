@@ -1,0 +1,238 @@
+"""Per-user connected workspace apps using account credentials + extensible future tools registry."""
+import json
+import re
+import uuid
+from typing import Any
+
+from backend.connectors import ms_graph, waypoint, workflow
+from backend.core.config import get_config
+from backend.core.store import append_audit, emit, get_db, load, now, user
+
+TOOL_CATALOG: list[dict[str, Any]] = [
+    {
+        "tool_id": "m365",
+        "name": "Microsoft 365 (SharePoint)",
+        "subtitle": "SharePoint Documents & Approvals",
+        "description": "Read released specifications, compare PDF/Word revisions, upload drafts, and review sign-offs via your Microsoft account.",
+        "scopes": ["User.Read", "Sites.Read.All", "Files.Read.All", "Sites.Selected"],
+        "options": ["Calendar & Meetings", "Word Editor", "Document Library", "Pending Approvals", "Upload Draft"],
+        "builtin": True,
+    },
+    {
+        "tool_id": "teams",
+        "name": "Microsoft Teams",
+        "subtitle": "Team Space Channels & Cards",
+        "description": "View team channel cards, engineering alerts, and post updates scoped to your Team Space.",
+        "scopes": ["ChannelMessage.Read.All", "TeamsActivity.Send", "Chat.ReadWrite"],
+        "options": ["Channel Cards", "Meeting Alerts", "Post Update", "1-Click Decisions"],
+        "builtin": True,
+    },
+    {
+        "tool_id": "waypoint",
+        "name": "WayPoint",
+        "subtitle": "Requirements, Milestones & Change Requests",
+        "description": "Inspect requirement baselines, track milestones, verify diffs, and approve Change Requests (CR-302).",
+        "scopes": ["Requirements.Read", "ChangeRequest.Review", "Milestones.Read"],
+        "options": ["Milestones", "Change Requests", "CAD Drift Check", "Diff & Sign-off"],
+        "builtin": True,
+    },
+    {
+        "tool_id": "gitlab",
+        "name": "GitLab",
+        "subtitle": "Repositories, CODEOWNERS & Merge Requests",
+        "description": "Inspect branch protection, automated config issues, CODEOWNERS checks, and Merge Requests.",
+        "scopes": ["api", "read_repository", "write_merge_request"],
+        "options": ["Merge Requests", "Config Issues", "Branch Protection"],
+        "builtin": True,
+    },
+]
+
+
+def _live_summary(tool_id: str, actor: dict[str, Any], custom_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    groups = actor["groups"]
+    if tool_id == "m365":
+        reg = [r for r in workflow.register() if r["access_group"] in groups]
+        pending = workflow.pending_for(actor["user_id"])
+        return {"released_docs": len([r for r in reg if r["status"] == "Released"]), "pending_approvals": len(pending)}
+    if tool_id == "teams":
+        cards = ms_graph.list_teams_cards(groups, actor.get("team_space"))
+        return {"channel_cards": len(cards), "team_space": actor.get("team_space_label", actor.get("team_space"))}
+    if tool_id == "waypoint":
+        ms = waypoint.list_milestones(groups)
+        crs = waypoint.list_change_requests(groups)
+        return {
+            "milestones": len(ms),
+            "pending_crs": len([c for c in crs if c["status"] == "Pre-Staged"]),
+        }
+    if tool_id == "gitlab":
+        mrs = load("mrs", [])
+        issues = load("issues", [])
+        return {"open_mrs": len([m for m in mrs if m["status"] == "Open"]), "issues": len(issues)}
+    if custom_meta:
+        return {"endpoint": custom_meta.get("endpoint_url") or "Account SSO", "auth_mode": custom_meta.get("auth_mode", "account_sso")}
+    return {}
+
+
+def _all_tool_definitions(user_id: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        custom_rows = conn.execute(
+            "select * from custom_tools where owner_id = 'shared' or owner_id = ? order by created_at asc",
+            (user_id,),
+        ).fetchall()
+    customs = [
+        {
+            "tool_id": r["tool_id"],
+            "name": r["name"],
+            "subtitle": r["subtitle"],
+            "description": r["description"],
+            "endpoint_url": r["endpoint_url"],
+            "auth_mode": r["auth_mode"],
+            "scopes": json.loads(r["scopes_json"]),
+            "builtin": False,
+        }
+        for r in custom_rows
+    ]
+    return [*TOOL_CATALOG, *customs]
+
+
+def ensure_default_connections(user_id: str) -> None:
+    """Auto-connect company tools on sign-in using the user's verified login account credentials."""
+    actor = user(user_id)
+    email = actor.get("email") or actor["user_id"]
+    entra_role = actor.get("entra_role", actor["role"])
+    ts = now()
+    with get_db() as conn:
+        existing_ids = {
+            r["tool_id"]
+            for r in conn.execute("select tool_id from tool_connections where user_id = ?", (user_id,)).fetchall()
+        }
+        for item in TOOL_CATALOG:
+            if item["tool_id"] not in existing_ids:
+                conn.execute(
+                    """insert into tool_connections
+                       (user_id, tool_id, connected, account_email, entra_role, scopes_json, connected_at)
+                       values (?, ?, 1, ?, ?, ?, ?)""",
+                    (user_id, item["tool_id"], email, entra_role, json.dumps(item["scopes"]), ts),
+                )
+        # Keep account_email synchronized with current user record
+        conn.execute(
+            "update tool_connections set account_email = ?, entra_role = ? where user_id = ?",
+            (email, entra_role, user_id),
+        )
+        conn.commit()
+
+
+def list_tools(user_id: str) -> list[dict[str, Any]]:
+    actor = user(user_id)
+    ensure_default_connections(user_id)
+    readiness = get_config().connector_readiness()
+    with get_db() as conn:
+        rows = conn.execute("select * from tool_connections where user_id = ?", (user_id,)).fetchall()
+    by_id = {r["tool_id"]: dict(r) for r in rows}
+
+    out: list[dict[str, Any]] = []
+    for item in _all_tool_definitions(user_id):
+        tid = item["tool_id"]
+        saved = by_id.get(tid)
+        connected = bool(saved["connected"]) if saved else False
+        out.append({
+            **item,
+            "connected": connected,
+            "live_env_configured": bool(readiness.get(tid, False) or (not item.get("builtin", True) and item.get("endpoint_url"))),
+            "account_email": (saved["account_email"] if saved else actor.get("email", "")) or actor["user_id"],
+            "entra_role": (saved["entra_role"] if saved else actor.get("entra_role", actor["role"])),
+            "connected_at": saved["connected_at"] if saved else None,
+            "summary": _live_summary(tid, actor, item if not item.get("builtin", True) else None),
+        })
+    return out
+
+
+def set_connection(user_id: str, tool_id: str, connected: bool) -> list[dict[str, Any]]:
+    meta = next((t for t in _all_tool_definitions(user_id) if t["tool_id"] == tool_id), None)
+    if not meta:
+        raise ValueError(f"Unknown tool: {tool_id}")
+    actor = user(user_id)
+    email = actor.get("email") or actor["user_id"]
+    entra_role = actor.get("entra_role", actor["role"])
+    ts = now() if connected else None
+
+    with get_db() as conn:
+        conn.execute(
+            """insert or replace into tool_connections
+               (user_id, tool_id, connected, account_email, entra_role, scopes_json, connected_at)
+               values (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                user_id,
+                tool_id,
+                1 if connected else 0,
+                email,
+                entra_role,
+                json.dumps(meta["scopes"]),
+                ts,
+            ),
+        )
+        conn.commit()
+
+    action = "tool_connect" if connected else "tool_disconnect"
+    append_audit(
+        user_id,
+        actor.get("team_space", "default"),
+        action,
+        f"tool:{tool_id}",
+        "ALLOW",
+        f"{'Connected' if connected else 'Disconnected'} {meta['name']} using login {email}",
+    )
+    emit(
+        "teams" if tool_id == "teams" else ("waypoint" if tool_id == "waypoint" else "index"),
+        f"{actor['role']} ({email}) {'connected' if connected else 'disconnected'} {meta['name']}",
+        team_space=actor.get("team_space", "default"),
+    )
+    return list_tools(user_id)
+
+
+def add_custom_tool(
+    user_id: str,
+    name: str,
+    subtitle: str = "Custom Integration",
+    description: str = "",
+    endpoint_url: str = "",
+    auth_mode: str = "account_sso",
+) -> list[dict[str, Any]]:
+    """Register a future tool connector and automatically connect it with the user's account credentials."""
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("Tool name is required")
+    actor = user(user_id)
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_name.lower()).strip("_")[:18] or "tool"
+    tool_id = f"ext_{slug}_{uuid.uuid4().hex[:4]}"
+    desc = description.strip() or f"Connected {clean_name} workspace linked to your signed-in account."
+    sub = subtitle.strip() or "Extensible Connector"
+    scopes = ["account.sso", "connector.read", "connector.write"]
+    ts = now()
+
+    with get_db() as conn:
+        conn.execute(
+            """insert into custom_tools
+               (tool_id, owner_id, name, subtitle, description, endpoint_url, auth_mode, scopes_json, created_at)
+               values (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (tool_id, user_id, clean_name, sub, desc, endpoint_url.strip(), auth_mode, json.dumps(scopes), ts),
+        )
+        conn.commit()
+
+    append_audit(user_id, actor.get("team_space", "default"), "tool_register", f"tool:{tool_id}", "ALLOW", f"Added future tool {clean_name}")
+    return set_connection(user_id, tool_id, True)
+
+
+def remove_custom_tool(user_id: str, tool_id: str) -> list[dict[str, Any]]:
+    actor = user(user_id)
+    with get_db() as conn:
+        row = conn.execute("select owner_id, name from custom_tools where tool_id = ?", (tool_id,)).fetchone()
+        if not row:
+            raise ValueError(f"Built-in tools cannot be removed (use Disconnect instead): {tool_id}")
+        if row["owner_id"] not in (user_id, "shared"):
+            raise PermissionError("Cannot remove another user's custom tool")
+        conn.execute("delete from custom_tools where tool_id = ?", (tool_id,))
+        conn.execute("delete from tool_connections where tool_id = ?", (tool_id,))
+        conn.commit()
+    append_audit(user_id, actor.get("team_space", "default"), "tool_remove", f"tool:{tool_id}", "ALLOW", f"Removed custom tool {row['name']}")
+    return list_tools(user_id)

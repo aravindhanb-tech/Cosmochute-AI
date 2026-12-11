@@ -1,0 +1,572 @@
+export interface RoleUser {
+  user_id: string;
+  handle?: string;
+  email?: string;
+  passcode?: string;
+  name: string;
+  role: string;
+  team_space: string;
+  team_space_label: string;
+  primary_interface: string;
+  entra_role: string;
+  waypoint_role: string;
+  groups: string[];
+  can_approve_stages: string[];
+  is_primary_role?: boolean;
+}
+
+export interface RoleCredential {
+  user_id: string;
+  email: string;
+  passcode: string;
+  role: string;
+  team_space: string;
+  team_space_label: string;
+  primary_interface: string;
+  entra_role: string;
+  waypoint_role: string;
+  groups: string[];
+}
+
+export interface ProcedureStep {
+  tool: string;
+  op: string;
+}
+
+export interface ProcedureNode {
+  proc_id: string;
+  title: string;
+  intent_pattern: string;
+  keywords: string[];
+  preconditions: string[];
+  steps: ProcedureStep[];
+  postconditions: string[];
+  schema_hash: string;
+  owner_role: string;
+  access_group: string;
+  hit_count: number;
+  success_count: number;
+  pruned_hub: boolean;
+}
+
+export interface ProcedureEdge {
+  from: string;
+  to: string;
+  condition: string;
+  weight: number;
+  pruned: boolean;
+}
+
+export interface ProceduralTrace {
+  trace_id: string;
+  role_space: string;
+  intent: string;
+  preconditions: string[];
+  scrubbed_steps: ProcedureStep[];
+  postconditions: string[];
+  schema_hash: string;
+  result_ok: boolean;
+  zero_llm_replay: boolean;
+  tokens_used: number;
+  tool_calls: number;
+  latency_ms: number;
+  created_at: string;
+}
+
+export interface GraphSnapshot {
+  nodes: ProcedureNode[];
+  edges: ProcedureEdge[];
+  traces: ProceduralTrace[];
+  stats: {
+    active_procedures: number;
+    pruned_hub_artifacts: number;
+    active_edges: number;
+    pruned_edges: number;
+    total_traces: number;
+  };
+}
+
+export interface ToolStep {
+  id: string;
+  tool: string;
+  label: string;
+  detail: string;
+  status: "ok" | "warn" | "deny" | "replay";
+  duration_ms: number;
+  source_ref?: string | null;
+}
+
+export interface SourceCardRef {
+  cite: string;
+  label: string;
+  kind: string;
+}
+
+export interface TrackedParameter {
+  param_id: string;
+  name: string;
+  subsystem: string;
+  baseline_value: number;
+  current_value: number;
+  limit_value: number;
+  unit: string;
+  source_ref: string;
+  status: string;
+  access_group: string;
+  updated_at: string;
+}
+
+export interface DocumentInspectResult {
+  allowed: boolean;
+  resource?: string;
+  reason?: string;
+  fallback_owner?: string;
+  kind?: string;
+  doc_id?: string;
+  title?: string;
+  revision?: string;
+  status?: string;
+  release_date?: string;
+  access_group?: string;
+  highlighted_excerpt?: string;
+  highlight_terms?: string[];
+  passages?: { section: string; label: string; text: string }[];
+  conflicts?: TrackedParameter[];
+  related_cr?: WaypointCR | null;
+  related_approval?: ApprovalDoc | null;
+  preview?: {
+    allowed: boolean;
+    mode: "pdf_native" | "graph_iframe" | "parsed_excerpt";
+    doc_id: string;
+    file_url?: string;
+    graph_preview_endpoint?: string;
+    sharepoint_web_url?: string;
+  };
+}
+
+export interface BedrockGatewayStatus {
+  gateway_mode: string;
+  active_provider: string;
+  aws_region: string;
+  bedrock_model_id: string;
+  supported_models: string[];
+  zero_data_retention: boolean;
+  policy_gate_enforced: boolean;
+  pointer_budget_tokens: number;
+}
+
+export interface WaypointCR {
+  cr_id: string;
+  title: string;
+  req_id: string;
+  artifact: string;
+  status: string;
+  staged_by: string;
+  inspected_by?: string | null;
+  inspected_at?: string | null;
+  approved_by?: string | null;
+  created_at: string;
+  committed_at?: string | null;
+  comment?: string;
+  diff: {
+    field: string;
+    baseline: string;
+    proposed: string;
+    delta_summary: string;
+  };
+  physics_checks: {
+    schema_ok: boolean;
+    unit_margin_ok: boolean;
+    mass_drift_g?: number;
+    thermal_gap_c?: number;
+    notes: string;
+  };
+  access_group: string;
+}
+
+export interface ApprovalStage {
+  name: string;
+  approver: string;
+  decision?: string | null;
+  by?: string;
+  at?: string;
+  comment?: string;
+}
+
+export interface ApprovalDoc {
+  id: string;
+  doc_id: string;
+  revision: string;
+  title: string;
+  data_class: string;
+  file: string;
+  submitted_by: string;
+  submitted: string;
+  status: string;
+  stage: number;
+  inspected_stages?: string[];
+  stages: ApprovalStage[];
+  summary: string[];
+  replaces?: string | null;
+}
+
+export interface WorkflowNode {
+  id: string;
+  toolId: string;
+  kind: string;
+  action: string;
+  title: string;
+  subtitle: string;
+  config: Record<string, unknown>;
+  x: number;
+  y: number;
+  inputs: string[];
+  outputs: string[];
+}
+
+export interface WorkflowEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface WorkflowRecord {
+  workflow_id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  trigger_mode: string;
+  active: boolean;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  last_run_at?: string | null;
+  last_status?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AskResponse {
+  type: "text" | "approvals" | "blocked_fallback" | "workflow";
+  answer: string;
+  sources: string[];
+  source_cards?: SourceCardRef[];
+  workflow?: WorkflowRecord;
+  mode: string;
+  recall_ms: number;
+  tier_hit: string;
+  zero_llm_replay: boolean;
+  tokens_used: number;
+  tool_calls: number;
+  chained_plan: ProcedureNode[];
+  pointer_tokens?: number;
+  fallback_owner?: string;
+  items?: ApprovalDoc[];
+  waypoint_crs?: WaypointCR[];
+  stepfn_trace?: Record<string, unknown>[];
+  tool_steps?: ToolStep[];
+}
+
+export interface ChatAttachment {
+  name: string;
+  mime: string;
+  size: number;
+  data?: string;
+  previewUrl?: string;
+}
+
+export interface ChatMessage {
+  who: "me" | "bot";
+  text?: string;
+  attachments?: ChatAttachment[];
+  res?: AskResponse;
+}
+
+export interface ToolConnection {
+  tool_id: "m365" | "teams" | "waypoint" | "gitlab" | string;
+  name: string;
+  subtitle: string;
+  description: string;
+  scopes: string[];
+  options?: string[];
+  connected: boolean;
+  builtin?: boolean;
+  live_env_configured?: boolean;
+  endpoint_url?: string;
+  auth_mode?: string;
+  account_email: string;
+  entra_role: string;
+  connected_at?: string | null;
+  summary: Record<string, string | number>;
+}
+
+export interface ChatSession {
+  session_id: string;
+  user_id: string;
+  title: string;
+  pinned: boolean;
+  messages: ChatMessage[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WaypointMilestone {
+  milestone_id: string;
+  title: string;
+  due_date: string;
+  owner_role: string;
+  status: string;
+  linked_reqs: string[];
+  summary: string;
+}
+
+export interface TeamsCard {
+  card_id: string;
+  team_space: string;
+  target_role: string;
+  access_group: string;
+  title: string;
+  summary: string;
+  created_at: string;
+  status: string;
+}
+
+export interface RegisterRow {
+  doc_id: string;
+  title: string;
+  revision: string;
+  status: string;
+  release_date: string;
+  access_group: string;
+  file: string;
+  released_by?: string;
+  released_by_handle?: string;
+  released_by_email?: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface TeamMember {
+  user_id: string;
+  handle: string;
+  email: string;
+  name: string;
+  role: string;
+  team_space: string;
+  team_space_label: string;
+  entra_role: string;
+  waypoint_role: string;
+  groups: string[];
+}
+
+export interface MergeRequest {
+  id: string;
+  author: string;
+  branch: string;
+  title: string;
+  description: string;
+  changes: Record<string, string>;
+  created: string;
+  checks: { name: string; ok: boolean; detail: string }[];
+  approvals: Record<string, string | null>;
+  status: string;
+}
+
+export interface GitIssue {
+  id: string;
+  title: string;
+  body: string;
+  created: string;
+}
+
+export interface EventLog {
+  time: string;
+  channel: string;
+  text: string;
+}
+
+export interface AuditEntry {
+  seq: number;
+  created_at: string;
+  actor_id: string;
+  team_space: string;
+  action: string;
+  resource: string;
+  decision: string;
+  detail: string;
+  entry_hash: string;
+}
+
+export interface BenchmarkRun {
+  run_id: string;
+  created_at: string;
+  cold_tokens: number;
+  warm_tokens: number;
+  token_savings_pct: number;
+  cold_tool_calls: number;
+  warm_tool_calls: number;
+  tool_savings_pct: number;
+  zero_llm_replay_pct: number;
+  plan_accuracy_pct: number;
+  rbac_exposure_count: number;
+  audit_coverage_pct: number;
+  audit_chain_verified?: boolean;
+  details: {
+    routine_checks: { role: string; query: string; zero_llm: boolean; recall_ms: number; tier: string }[];
+    cad_drift_check: Record<string, unknown>;
+    rbac_probes: { role: string; query: string; leaked: string[]; mode: string }[];
+    recall_tier: string;
+    recall_ms: number;
+  };
+}
+
+export interface DualMemorySnapshot {
+  backend_driver: string;
+  durable_facts: {
+    requirements_count: number;
+    released_requirements_count: number;
+    documents: RegisterRow[];
+    sops: { fact_id: string; title: string; access_group: string; status: string; revision: string; category: string; text: string }[];
+    quarantined_injections: { doc_id: string; revision: string; section: string; text: string }[];
+    tracked_parameters: TrackedParameter[];
+  };
+  live_context: {
+    waypoint_milestones: WaypointMilestone[];
+    waypoint_requirements: Record<string, unknown>[];
+    waypoint_change_requests: WaypointCR[];
+    pending_sharepoint_approvals: ApprovalDoc[];
+    open_gitlab_mrs: MergeRequest[];
+    gitlab_issues: GitIssue[];
+    live_events: Record<string, unknown>[];
+  };
+}
+
+export interface CalendarMeeting {
+  meeting_id: string;
+  time: string;
+  day_scope?: string;
+  title: string;
+  platform: string;
+  organizer: string;
+  prep_note: string;
+  prep_prompt: string;
+  booked_by?: string;
+  auto_prepared?: boolean;
+}
+
+export interface BriefActionItem {
+  id: string;
+  tool_id: string;
+  tool_name: string;
+  severity: "warn" | "ok" | "bad" | string;
+  title: string;
+  detail: string;
+  action_label: string;
+  chat_prompt: string;
+}
+
+export interface MorningBrief {
+  greeting: string;
+  schedule_mode?: string;
+  generated_at: string;
+  summary: string;
+  connected_count: number;
+  meetings: CalendarMeeting[];
+  action_items: BriefActionItem[];
+  teams_highlights: TeamsCard[];
+  milestones: WaypointMilestone[];
+  auto_runs: { workflow_id: string; name: string; summary: string }[];
+  active_automations: number;
+  memory_stats?: {
+    token_savings_pct: number;
+    cost_saved_usd: number;
+    target_met: boolean;
+    dead_ends_removed: number;
+    composed_skills_count: number;
+    traces_count: number;
+  };
+}
+
+export interface LayerSessionTrace {
+  trace_id: string;
+  actor_id: string;
+  role_space: string;
+  prompt: string;
+  raw_calls: { tool: string; command: string; files_read: string[]; result: string; status: string; duration_ms: number }[];
+  synthesized_steps: { tool: string; op: string; command: string; files_read: string[]; duration_ms: number }[];
+  dead_ends_removed: number;
+  composed_skill_id: string;
+  retrieval_tier: string;
+  cold_tokens_est: number;
+  warm_tokens_used: number;
+  token_savings_pct: number;
+  cost_saved_usd: number;
+  bedrock_provider: string;
+  harness_mode?: string;
+  pointer_tokens?: number;
+  cold_tool_calls?: number;
+  warm_tool_calls?: number;
+  recovered_from_miss?: boolean;
+  shared_from_role?: string;
+  created_at: string;
+}
+
+export interface FourLayerSnapshot {
+  layer1_traces: {
+    name: string;
+    subtitle: string;
+    session_count: number;
+    raw_tool_calls_total: number;
+    sessions: LayerSessionTrace[];
+  };
+  layer2_synthesis: {
+    name: string;
+    subtitle: string;
+    synthesized_workflows: number;
+    synthesized_steps_total: number;
+    dead_ends_removed_total: number;
+  };
+  layer3_graph: {
+    name: string;
+    subtitle: string;
+    active_nodes: number;
+    active_edges: number;
+    pruned_hub_artifacts: number;
+    composed_skills: {
+      skill_id: string;
+      shared_prefix: string;
+      workflow_ids: string[];
+      composed_path: string;
+      reuse_count: number;
+    }[];
+  };
+  layer4_retrieval: {
+    name: string;
+    subtitle: string;
+    bedrock_model: string;
+    cold_tokens_total: number;
+    warm_tokens_total: number;
+    tokens_saved_total: number;
+    token_savings_pct: number;
+    cost_saved_usd: number;
+    target_pct: number;
+    target_met: boolean;
+  };
+  gstack_hooks?: {
+    pre_prompt_endpoint: string;
+    session_end_endpoint: string;
+    full_skill_baseline_tokens: number;
+    avg_pointer_tokens: number;
+    pointer_compression_pct: number;
+    extract_runs: number;
+  };
+  quartermaster_harness?: {
+    cold_tool_calls_avg: number;
+    warm_tool_calls_avg: number;
+    tool_call_reduction_pct: number;
+    recovery_from_miss_count: number;
+    pass_rate_with_memory_pct: number;
+    baseline_pass_rate_no_memory_pct: number;
+    multiplayer_cross_role_shares: number;
+  };
+}

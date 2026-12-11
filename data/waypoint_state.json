@@ -1,0 +1,103 @@
+{
+  "milestones": [
+    {
+      "milestone_id": "MS-FREEZE-FRI",
+      "title": "Friday Design Freeze \u2014 Kestrel KR-1 Housing & Payload Readiness",
+      "due_date": "2026-12-11",
+      "owner_role": "role_systems_ai",
+      "status": "At Risk \u2014 CR Pending",
+      "linked_reqs": [
+        "REQ-089",
+        "KR-SYS-002",
+        "KR-THM-005",
+        "KR-MECH-005"
+      ],
+      "summary": "Awaiting final CAD housing verification and fastener torque alignment before baseline lock."
+    },
+    {
+      "milestone_id": "MS-ORCHID-FIT",
+      "title": "ORCHID Payload Thermal & Mass Envelope Sign-Off",
+      "due_date": "2026-12-15",
+      "owner_role": "role_ceo",
+      "status": "On Track",
+      "linked_reqs": [
+        "KR-PLD-001",
+        "KR-PLD-003",
+        "KR-PLD-004"
+      ],
+      "summary": "Restricted customer integration milestone gated by Systems / AI Engineer and CEO."
+    }
+  ],
+  "requirements": [
+    {
+      "req_id": "REQ-089",
+      "title": "Rover Avionics Housing Mass & Thermal Margin",
+      "subsystem": "MECH/THM",
+      "baseline_mass_g": 1800.0,
+      "max_mass_g": 1825.0,
+      "min_thermal_margin_c": 5.0,
+      "current_thermal_margin_c": 5.2,
+      "status": "Released",
+      "revision": "C",
+      "access_group": "general",
+      "linked_doc": "KR-ICD-MECH-001",
+      "owner_role": "role_systems_ai"
+    }
+  ],
+  "change_requests": [
+    {
+      "cr_id": "CR-302",
+      "title": "Housing v4 Mass (+45.0g) & Thermal Margin (-2.5C) Update",
+      "req_id": "REQ-089",
+      "artifact": "Housing_v4.step",
+      "status": "Pre-Staged",
+      "staged_by": "role_systems_ai",
+      "inspected_by": null,
+      "inspected_at": null,
+      "approved_by": null,
+      "created_at": "2026-12-11 16:45:26",
+      "committed_at": null,
+      "diff": {
+        "field": "REQ-089 Housing Envelope",
+        "baseline": "Mass 1800.0 g (max 1825.0 g), Thermal margin >= +5.0 C",
+        "proposed": "Mass 1845.0 g (+45.0 g), Thermal margin +2.5 C (-2.5 C gap)",
+        "delta_summary": "+45.0 g mass drift & -2.5 C thermal gap vs REQ-089",
+        "proposed_values": {
+          "mass_g": 1845.0,
+          "thermal_margin_c": 2.5
+        }
+      },
+      "physics_checks": {
+        "schema_ok": true,
+        "unit_margin_ok": false,
+        "mass_drift_g": 45.0,
+        "thermal_gap_c": -2.5,
+        "notes": "Exceeds REQ-089 mass limit (1825.0 g) and thermal margin (+5.0 C); human review required"
+      },
+      "access_group": "general"
+    },
+    {
+      "cr_id": "CR-301",
+      "title": "Align Wheel Hub Fastener F-24 Inspection Note",
+      "req_id": "KR-MECH-005",
+      "artifact": "KR-ICD-MECH-001_RevC.pdf",
+      "status": "Committed",
+      "staged_by": "role_3d_cad",
+      "approved_by": "role_systems_ai",
+      "created_at": "2026-12-08 09:30:00",
+      "committed_at": "2026-12-08 11:15:00",
+      "diff": {
+        "field": "F-24 Torque Note",
+        "baseline": "3.5 Nm dry",
+        "proposed": "3.5 Nm dry + thread-lock verification check",
+        "delta_summary": "Documentation alignment only; zero mass/thermal impact"
+      },
+      "physics_checks": {
+        "schema_ok": true,
+        "unit_margin_ok": true,
+        "notes": "Verified against KR-ICD-MECH-001 Rev C"
+      },
+      "access_group": "general"
+    }
+  ]
+}

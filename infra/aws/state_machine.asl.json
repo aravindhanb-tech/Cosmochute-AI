@@ -1,0 +1,56 @@
+{
+  "Comment": "Company AI Agentic OS — Ask Mode + Continuous Planning & Result.ok Learning Loop",
+  "StartAt": "PolicyGate",
+  "States": {
+    "PolicyGate": {
+      "Type": "Task",
+      "Resource": "${PolicyGateFunctionArn}",
+      "Next": "IsPolicyAllowed"
+    },
+    "IsPolicyAllowed": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.policy.allowed",
+          "BooleanEquals": false,
+          "Next": "FailClosedFallback"
+        }
+      ],
+      "Default": "CascadingRecall"
+    },
+    "FailClosedFallback": {
+      "Type": "Succeed"
+    },
+    "CascadingRecall": {
+      "Type": "Task",
+      "Resource": "${RecallPlanFunctionArn}",
+      "Next": "IsPlanReplayVerified"
+    },
+    "IsPlanReplayVerified": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.recall.replay_ready",
+          "BooleanEquals": true,
+          "Next": "ZeroLLMCheckedReplay"
+        }
+      ],
+      "Default": "AWSBedrockPlannerBridge"
+    },
+    "ZeroLLMCheckedReplay": {
+      "Type": "Task",
+      "Resource": "${CheckedReplayFunctionArn}",
+      "Next": "ResultOkJoiner"
+    },
+    "AWSBedrockPlannerBridge": {
+      "Type": "Task",
+      "Resource": "${CheckedReplayFunctionArn}",
+      "Next": "ResultOkJoiner"
+    },
+    "ResultOkJoiner": {
+      "Type": "Task",
+      "Resource": "${ResultExtractorFunctionArn}",
+      "End": true
+    }
+  }
+}

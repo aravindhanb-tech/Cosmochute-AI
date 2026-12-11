@@ -1,0 +1,49 @@
+{
+  "sops": [
+    {
+      "fact_id": "SOP-001",
+      "title": "Human Governance & Two-Step Approval Boundary",
+      "access_group": "general",
+      "status": "Released",
+      "revision": "A",
+      "category": "compliance",
+      "text": "Background drift detection, plan synthesis, and Change Request pre-staging run autonomously. Committing baseline changes to WayPoint, SharePoint Released libraries, or GitLab main ALWAYS requires explicit two-step human review (Inspect Diff then Approve) by an authorized Entra ID role. AI agents never self-approve."
+    },
+    {
+      "fact_id": "SOP-002",
+      "title": "Fail-Closed RBAC & Vendor Budget Escalation Policy",
+      "access_group": "general",
+      "status": "Released",
+      "revision": "A",
+      "category": "rbac",
+      "text": "Engineering Interns may inspect assigned assembly specs and torque tables in their scoped team space. Queries involving restricted customer payloads (ORCHID) or vendor pricing/budgets fail closed and direct the user to CEO / Leadership or Engineering Lead."
+    },
+    {
+      "fact_id": "SOP-003",
+      "title": "Housing Mass & Thermal Drift Thresholds (REQ-089)",
+      "access_group": "general",
+      "status": "Released",
+      "revision": "C",
+      "category": "engineering_spec",
+      "text": "The rover avionics housing baseline mass is 1800 g (max allowed 1825 g) with a minimum thermal conduction margin of +5.0 C under REQ-089. Any CAD step upload exceeding +25 g or dropping thermal margin below +5.0 C must automatically pre-stage a WayPoint Change Request (e.g. CR-302) and notify Systems Engineering and Leadership."
+    },
+    {
+      "fact_id": "VND-001",
+      "title": "Q4 Propulsion & Housing Machining Vendor Pricing Schedule",
+      "access_group": "vendor_pricing",
+      "status": "Released",
+      "revision": "B",
+      "category": "commercial",
+      "text": "Titanium-6Al-4V housing CNC lot pricing with Apex Aero Precision is $14,800 per flight unit (MOQ 4 units, lead time 3 weeks). Restricted to CEO / Leadership commercial approval."
+    },
+    {
+      "fact_id": "EXEC-001",
+      "title": "Executive Design Freeze Escalation Matrix",
+      "access_group": "exec_strategy",
+      "status": "Released",
+      "revision": "A",
+      "category": "governance",
+      "text": "Cross-team design freeze blockers affecting mass budget (>45 kg total rover mass under KR-SYS-002) or ORCHID payload delivery escalate to CEO / Leadership daily executive brief in Microsoft Teams and Vercel Goal View."
+    }
+  ]
+}

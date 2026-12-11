@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Company AI Agentic OS (Zero-Docker AWS Serverless Backend)
+  API Gateway + Lambda + Step Functions + EventBridge + SQS + Aurora Serverless v2 + Bedrock
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-sonnet-4-20250514-v1:0
+  EntraTenantId:
+    Type: String
+    Default: ""
+  AuroraDbName:
+    Type: String
+    Default: agentic_os
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 512
+    CodeUri: ../../
+    Environment:
+      Variables:
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        ENTRA_TENANT_ID: !Ref EntraTenantId
+        AURORA_DB_NAME: !Ref AuroraDbName
+
+Resources:
+  # 1. INGRESS & EVENT BUS (API Gateway + EventBridge + SQS)
+  AgenticHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  PlanningEventQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "agentic-os-planning-queue-${EnvironmentName}"
+      VisibilityTimeout: 60
+
+  ApiHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.api_handler.handler
+      Policies:
+        - AmazonBedrockFullAccess
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref AuroraSecret
+      Events:
+        ApiCatchAll:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AgenticHttpApi
+            Path: /{proxy+}
+            Method: ANY
+
+  EventBridgeCriticFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.eventbridge_critic.handler
+      Events:
+        GoalCriticCron:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            Description: Continuous background Goal Critic evaluating WayPoint & SharePoint drift
+        CadUploadEvent:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - cosmochute.sharepoint
+                - cosmochute.waypoint
+              detail-type:
+                - ArtifactUploaded
+                - RequirementChanged
+
+  # 2. STEP FUNCTIONS HARNESS LAMBDAS (Zero Docker ZIP)
+  PolicyGateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.step_policy_gate.handler
+
+  RecallPlanFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.step_recall_plan.handler
+
+  CheckedReplayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.step_checked_replay.handler
+      Policies:
+        - AmazonBedrockFullAccess
+
+  ResultExtractorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.step_result_extractor.handler
+
+  # Decoupled Central AWS Bedrock Gateway + Direct Tool Connectors (SpaceX/Boeing Pattern)
+  BedrockGatewayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.bedrock_gateway.handler
+      Policies:
+        - AmazonBedrockFullAccess
+
+  WayPointConnectorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.waypoint_connector.handler
+
+  MsGraphConnectorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.ms_graph_connector.handler
+
+  AgenticOSStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: state_machine.asl.json
+      DefinitionSubstitutions:
+        PolicyGateFunctionArn: !GetAtt PolicyGateFunction.Arn
+        RecallPlanFunctionArn: !GetAtt RecallPlanFunction.Arn
+        CheckedReplayFunctionArn: !GetAtt CheckedReplayFunction.Arn
+        ResultExtractorFunctionArn: !GetAtt ResultExtractorFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PolicyGateFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RecallPlanFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckedReplayFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ResultExtractorFunction
+
+  # 3. SHARED MEMORY & GRAPH STORE (Amazon Aurora PostgreSQL Serverless v2)
+  AuroraSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "agentic-os-aurora-creds-${EnvironmentName}"
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "agentic_admin"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludeCharacters: '"@/\'
+
+  AuroraCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: "16.4"
+      DatabaseName: !Ref AuroraDbName
+      MasterUsername: '{{resolve:secretsmanager:agentic-os-aurora-creds-prod:SecretString:username}}'
+      MasterUserPassword: '{{resolve:secretsmanager:agentic-os-aurora-creds-prod:SecretString:password}}'
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: 0.5
+        MaxCapacity: 4.0
+      EnableHttpEndpoint: true
+
+Outputs:
+  ApiEndpointUrl:
+    Description: API Gateway URL for Vercel NEXT_PUBLIC_API_URL
+    Value: !Sub "https://${AgenticHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  StateMachineArn:
+    Description: AWS Step Functions Continuous Planning Harness ARN
+    Value: !Ref AgenticOSStateMachine
+  AuroraEndpoint:
+    Description: Aurora PostgreSQL Serverless v2 Endpoint
+    Value: !GetAtt AuroraCluster.Endpoint.Address
