@@ -1,4 +1,4 @@
-# Company AI Agentic OS — Cosmochute Engineering & Mission Control
+# Company AI Agentic OS - Cosmochute Engineering & Mission Control
 
 A unified, zero-Docker **Company AI Agentic OS** combining **Comet Lab's** enterprise tool-action & Dual-Horizon Memory model with **Memorable's** 4-layer procedural memory and continuous Step Functions planning—built on **Vercel (Next.js 16 + React 19)** and **AWS Serverless (API Gateway, Lambda, Step Functions, EventBridge, Aurora PostgreSQL + pgvector, Bedrock)**.
 
