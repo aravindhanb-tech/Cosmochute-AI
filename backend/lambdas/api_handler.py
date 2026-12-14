@@ -47,6 +47,15 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _resp(200, auth.public_role_directory())
         if method == "POST" and path == "/api/auth/login":
             return _resp(200, auth.login(body["identifier"], body["passcode"]))
+        if method == "POST" and path == "/api/auth/update_profile":
+            actor_u = auth_policy.resolve_actor_from_request(headers, query.get("user") or body.get("user"))
+            return _resp(200, auth.update_profile(
+                actor_u,
+                display_name=body.get("display_name"),
+                new_email=body.get("email"),
+                current_password=body.get("current_password"),
+                new_password=body.get("new_password"),
+            ))
 
         if method == "POST" and path == "/webhooks/graph":
             code, ctype, out = sharepoint_client.handle_graph_webhook(query, raw_body)
@@ -92,8 +101,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _resp(200, chats.update_session(actor_id, body["session_id"], body.get("title"), body.get("pinned"), body.get("messages")))
         if method == "POST" and path == "/api/chats/delete":
             return _resp(200, chats.delete_session(actor_id, body["session_id"]))
+        if method == "POST" and path == "/api/chats/clear":
+            return _resp(200, chats.clear_sessions(actor_id, body.get("range", "all")))
         if method == "POST" and path == "/api/chat":
-            return _resp(200, planner_harness.run_ask_mode(actor_id, body.get("message", ""), attachments=body.get("attachments")))
+            return _resp(200, planner_harness.run_ask_mode(actor_id, body.get("message", ""), attachments=body.get("attachments"), tool_scope=body.get("tool_scope", "all")))
         if method == "GET" and path == "/api/memory/dual":
             return _resp(200, dual_memory.dual_memory_snapshot(store.user(actor_id)["groups"]))
         if method == "GET" and path == "/api/memory/graph":
@@ -115,6 +126,25 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             ))
         if method == "GET" and path == "/api/memory/layers":
             return _resp(200, memorable_engine.four_layer_snapshot(store.user(actor_id)["groups"]))
+        if method == "GET" and path == "/api/feedback/summary":
+            return _resp(200, store.feedback_summary())
+        if method == "POST" and path == "/api/feedback":
+            return _resp(200, store.record_feedback(
+                actor_id,
+                body.get("question", ""),
+                body.get("answer", ""),
+                body["rating"],
+                body.get("sources", []),
+                body.get("data_mode", "Local model – internal data"),
+            ))
+        if method == "POST" and path == "/api/draft/send_for_approval":
+            return _resp(200, planner_harness.send_draft_for_approval(
+                actor_id,
+                body["draft_id"],
+                body.get("title", "Draft Change Request"),
+                body.get("target", "REQ-089"),
+                body.get("summary", ""),
+            ))
         if method == "POST" and path == "/v1/recall":
             res = memorable_engine.pre_prompt_hook_recall(
                 body["query"],
@@ -150,10 +180,25 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 body.get("platform", "Microsoft Teams"),
                 body.get("access_group", "general"),
             ))
+        if method == "GET" and path == "/api/waypoint":
+            grp = store.user(actor_id)["groups"]
+            return _resp(200, {
+                "projects": waypoint.list_projects(grp),
+                "product_tree": waypoint.list_product_tree(grp),
+                "requirements": waypoint.list_requirements(grp),
+                "interfaces": waypoint.list_interfaces(grp),
+                "milestones": waypoint.list_milestones(grp),
+                "change_requests": waypoint.list_change_requests(grp),
+                "allocations": waypoint.list_my_allocations(actor_id),
+            })
         if method == "POST" and path == "/api/waypoint/inspect":
             return _resp(200, waypoint.inspect_change_request(actor_id, body["cr_id"]))
         if method == "POST" and path == "/api/waypoint/decide":
             return _resp(200, waypoint.decide_change_request(actor_id, body["cr_id"], body["action"], body.get("comment", "")))
+        if method == "POST" and path == "/api/waypoint/crn":
+            return _resp(200, waypoint.submit_crn(actor_id, body["requirement_id"], body.get("change_type", "deviation"), body.get("reason", ""), body.get("project_id", "PRJ-KR1")))
+        if method == "POST" and path == "/api/waypoint/comment":
+            return _resp(200, waypoint.add_requirement_comment(actor_id, body["requirement_id"], body.get("text", "")))
         if method == "POST" and path == "/api/decide":
             return _resp(200, workflow.decide(actor_id, body["id"], body["action"], body.get("comment", "")))
         if method == "POST" and path == "/api/benchmarks/run":

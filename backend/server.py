@@ -15,6 +15,7 @@ def _handle_chat(body: dict) -> dict:
         body.get("message", ""),
         use_llm=body.get("use_llm", True),
         attachments=body.get("attachments"),
+        tool_scope=body.get("tool_scope", "all"),
     )
 
 
@@ -76,16 +77,25 @@ ROUTES_GET = {
         r for r in workflow.register() if r["access_group"] in store.user(q["user"])["groups"]
     ],
     "/api/events": lambda q: list(reversed(store.load("events", []))),
-    "/api/mrs": lambda q: list(reversed(store.load("mrs", []))),
-    "/api/issues": lambda q: list(reversed(store.load("issues", []))),
-    "/api/repo": lambda q: gitflow.repo(),
+    "/api/mrs": lambda q: gitflow.list_mrs(),
+    "/api/issues": lambda q: gitflow.list_issues(),
+    "/api/repo": lambda q: {"files": gitflow.repo(), "codeowners": gitflow.CODEOWNERS},
     "/api/waypoint": lambda q: {
+        "projects": waypoint.list_projects(store.user(q["user"])["groups"]),
+        "product_tree": waypoint.list_product_tree(store.user(q["user"])["groups"]),
+        "requirements": waypoint.list_requirements(store.user(q["user"])["groups"]),
+        "interfaces": waypoint.list_interfaces(store.user(q["user"])["groups"]),
         "milestones": waypoint.list_milestones(store.user(q["user"])["groups"]),
         "change_requests": waypoint.list_change_requests(store.user(q["user"])["groups"]),
+        "allocations": waypoint.list_my_allocations(q["user"]),
     },
     "/api/teams": lambda q: ms_graph.list_teams_cards(
         store.user(q["user"])["groups"], store.user(q["user"]).get("team_space")
     ),
+    "/api/teams/messages": lambda q: ms_graph.list_teams_messages(
+        store.user(q["user"])["groups"], store.user(q["user"]).get("team_space")
+    ),
+    "/api/tool/history": lambda q: tools.get_tool_history(q["user"], q.get("tool_id")),
     "/api/memory/dual": lambda q: dual_memory.dual_memory_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/graph": lambda q: memorable_engine.graph_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/layers": lambda q: memorable_engine.four_layer_snapshot(store.user(q["user"])["groups"]),
@@ -96,15 +106,24 @@ ROUTES_GET = {
     },
     "/api/benchmarks": lambda q: benchmarks.latest_benchmarks(10),
     "/api/mcp/tools": lambda q: {"tools": mcp_server.MCP_TOOLS},
+    "/api/feedback/summary": lambda q: store.feedback_summary(),
 }
 
 ROUTES_POST = {
     "/api/auth/login": lambda b: auth.login(b["identifier"], b["passcode"]),
+    "/api/auth/update_profile": lambda b: auth.update_profile(
+        b["user"],
+        display_name=b.get("display_name"),
+        new_email=b.get("email"),
+        current_password=b.get("current_password"),
+        new_password=b.get("new_password"),
+    ),
     "/api/chats/create": lambda b: chats.create_session(b["user"], b.get("title", "New chat"), b.get("messages")),
     "/api/chats/update": lambda b: chats.update_session(
         b["user"], b["session_id"], b.get("title"), b.get("pinned"), b.get("messages")
     ),
     "/api/chats/delete": lambda b: chats.delete_session(b["user"], b["session_id"]),
+    "/api/chats/clear": lambda b: chats.clear_sessions(b["user"], b.get("range", "all")),
     "/api/tools/connect": lambda b: tools.set_connection(b["user"], b["tool_id"], True),
     "/api/tools/disconnect": lambda b: tools.set_connection(b["user"], b["tool_id"], False),
     "/api/tools/add": lambda b: tools.add_custom_tool(
@@ -120,6 +139,21 @@ ROUTES_POST = {
     "/api/workflows/run": lambda b: automations.run_workflow(b["user"], b["workflow_id"]),
     "/api/workflows/delete": lambda b: automations.delete_workflow(b["user"], b["workflow_id"]),
     "/api/teams/post": lambda b: ms_graph.post_teams_message(b["user"], b["message"], b.get("title")),
+    "/api/feedback": lambda b: store.record_feedback(
+        b["user"],
+        b.get("question", ""),
+        b.get("answer", ""),
+        b["rating"],
+        b.get("sources", []),
+        b.get("data_mode", "Local model – internal data"),
+    ),
+    "/api/draft/send_for_approval": lambda b: planner_harness.send_draft_for_approval(
+        b["user"],
+        b["draft_id"],
+        b.get("title", "Draft Change Request"),
+        b.get("target", "REQ-089"),
+        b.get("summary", ""),
+    ),
     "/api/m365/doc/save": lambda b: workflow.save_word_document(
         b["user"],
         b["doc_id"],
@@ -146,6 +180,16 @@ ROUTES_POST = {
     "/api/waypoint/inspect": lambda b: waypoint.inspect_change_request(b["user"], b["cr_id"]),
     "/api/waypoint/decide": lambda b: waypoint.decide_change_request(
         b["user"], b["cr_id"], b["action"], b.get("comment", "")
+    ),
+    "/api/waypoint/crn": lambda b: waypoint.submit_crn(
+        b["user"],
+        b["requirement_id"],
+        b.get("change_type", "deviation"),
+        b.get("reason", ""),
+        b.get("project_id", "PRJ-KR1"),
+    ),
+    "/api/waypoint/comment": lambda b: waypoint.add_requirement_comment(
+        b["user"], b["requirement_id"], b.get("text", "")
     ),
     "/api/critic/trigger": lambda b: planner_harness.run_continuous_critic(
         actor_id=b.get("user", "role_3d_cad"),

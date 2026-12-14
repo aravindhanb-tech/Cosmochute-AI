@@ -1,4 +1,5 @@
-"""Persistent per-user Chat History (create, list, update messages, rename, pin, delete)."""
+"""Persistent per-user Chat History (create, list, update messages, rename, pin, delete, clear by time range)."""
+from datetime import datetime, timedelta
 import json
 import uuid
 from typing import Any
@@ -87,3 +88,25 @@ def delete_session(user_id: str, session_id: str) -> dict[str, Any]:
         conn.execute("delete from chat_sessions where session_id = ? and user_id = ?", (session_id, user_id))
         conn.commit()
     return {"ok": True, "session_id": session_id}
+
+
+def clear_sessions(user_id: str, range_key: str = "all") -> dict[str, Any]:
+    rk = (range_key or "all").strip().lower()
+    deltas = {
+        "1h": timedelta(hours=1),
+        "24h": timedelta(hours=24),
+        "today": timedelta(hours=24),
+        "7d": timedelta(days=7),
+        "30d": timedelta(days=30),
+    }
+    with get_db() as conn:
+        if rk in deltas:
+            cutoff = (datetime.now() - deltas[rk]).strftime("%Y-%m-%d %H:%M:%S")
+            cur = conn.execute(
+                "delete from chat_sessions where user_id = ? and updated_at >= ?",
+                (user_id, cutoff),
+            )
+        else:
+            cur = conn.execute("delete from chat_sessions where user_id = ?", (user_id,))
+        conn.commit()
+    return {"ok": True, "cleared": True, "range": rk, "deleted": cur.rowcount}

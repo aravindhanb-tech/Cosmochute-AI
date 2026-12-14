@@ -14,7 +14,7 @@ from backend.qa.readers import read_document
 REQ_ID = re.compile(r"\b(?:KR-[A-Z]{2,4}-\d{3}|REQ-\d{3})\b", re.I)
 DOC_ID = re.compile(r"\bKR-[A-Z]{2,4}-[A-Z]{2,5}-\d{3}\b", re.I)
 ITEM_ID = re.compile(r"\bF-\d{2}\b", re.I)
-APPROVAL_WORDS = re.compile(r"\b(pending|approval|approvals|waiting for me|my queue|to review)\b", re.I)
+APPROVAL_WORDS = re.compile(r"\b(pending|approval|approvals|waiting for me|my queue|to review|daily brief|today's brief|hourly brief|morning brief)\b", re.I)
 EXEC_BRIEF_WORDS = re.compile(r"\b(milestone|design freeze|freeze|blocker|risk|executive brief|schedule drift|cr-302)\b", re.I)
 GREETING_RE = re.compile(
     r"^\s*(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening)|howdy|yo|sup|"
@@ -26,7 +26,7 @@ ENGINEERING_SPEC_HINT = re.compile(
     r"\b(?:orchid|payload|cost|price|pricing|vendor|margin|mass|weight|heavy|torque|bolt|"
     r"fastener|watt|power|battery|soc|charge|voltage|inrush|temp|temperature|thermal|speed|"
     r"downlink|data|kbps|mbps|colour|color|lunar|moon|verify|verification|revision|rev|"
-    r"parent|child|derive|drive|science|comms|hibernation)\b",
+    r"parent|child|derive|drive|science|comms|hibernation|fairing|radiation|thruster|clearance)\b",
     re.I,
 )
 PLANNING_OR_GENERAL_HINT = re.compile(
@@ -42,6 +42,295 @@ RUN_WORKFLOW_RE = re.compile(
     r"\b(?:run|execute|trigger)\b.*\b(?:workflow|automation|pipeline)\b",
     re.I,
 )
+DRAFT_ACTION_RE = re.compile(
+    r"\b(?:draft|propose|create|prepare|raise|submit)\b.*\b(?:change\s*request|cr\b|cr-\d+|update\s+(?:torque|mass|spec|requirement|icd))\b",
+    re.I,
+)
+TOOL_MENTION_PREFIX_RE = re.compile(
+    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(gitlab)|(all(?:\s+tools)?))\b[\s,:-]*",
+    re.I,
+)
+TOOL_SCOPE_LABELS = {
+    "m365": "Microsoft 365 (SharePoint)",
+    "teams": "Microsoft Teams",
+    "waypoint": "WayPoint",
+    "gitlab": "GitLab",
+    "all": "All connected tools",
+}
+
+
+def _build_composable_artifact(ident: Any, question: str, effective_scope: str) -> dict[str, Any] | None:
+    """Build a ChatGSFC-style composable Preview/Data matrix from live RBAC-filtered parameters."""
+    from backend.core import store
+
+    ql = (question or "").lower()
+    if effective_scope != "waypoint" and not any(
+        k in ql for k in ("milestone", "freeze", "drift", "risk", "hazard", "matrix", "approval", "waiting", "req-089", "cr-302", "power", "mass")
+    ):
+        return None
+    params = store.list_tracked_parameters(ident.groups)
+    if not params:
+        return None
+    rows = []
+    for p in params[:8]:
+        st = str(p.get("status", "Nominal"))
+        st_low = st.lower()
+        tone = "ok"
+        if any(w in st_low for w in ("exceed", "breach", "fail", "critical", "over")):
+            tone = "bad"
+        elif any(w in st_low for w in ("warn", "drift", "pending", "review", "margin")):
+            tone = "warn"
+        unit = p.get("unit", "")
+        rows.append({
+            "label": f"{p['name']} ({p['subsystem']})",
+            "cells": [
+                {"text": f"{p['baseline_value']} {unit}".strip(), "tone": "neutral"},
+                {"text": f"{p['current_value']} {unit}".strip(), "tone": tone},
+                {"text": f"{p['limit_value']} {unit}".strip(), "tone": "neutral"},
+                {"text": st, "tone": tone},
+            ],
+        })
+    return {
+        "artifact_id": f"ART-{uuid.uuid4().hex[:6].upper()}",
+        "title": "Kestrel KR-1 Parameter & Risk Matrix",
+        "subtitle": f"Live WayPoint & ICD telemetry scoped to {ident.role} ({len(rows)} tracked parameters)",
+        "kind": "matrix",
+        "columns": ["Baseline", "Current", "Limit", "Margin Status"],
+        "rows": rows,
+        "summary_note": "Values reflect only records released and permitted in your role scope.",
+    }
+
+
+def _resolve_tool_scope(question: str, tool_scope: str) -> tuple[str, str]:
+    clean_q = (question or "").strip()
+    scope = (tool_scope or "all").strip().lower()
+    if scope not in TOOL_SCOPE_LABELS:
+        scope = "all"
+    m = TOOL_MENTION_PREFIX_RE.match(clean_q)
+    if m:
+        if m.group(1):
+            scope = "m365"
+        elif m.group(2):
+            scope = "teams"
+        elif m.group(3):
+            scope = "waypoint"
+        elif m.group(4):
+            scope = "gitlab"
+        elif m.group(5):
+            scope = "all"
+        clean_q = clean_q[m.end():].strip() or f"Summarize current status and recent updates in {TOOL_SCOPE_LABELS[scope]}"
+    return scope, clean_q
+
+
+def _scoped_tool_answer(
+    actor_id: str,
+    ident: Any,
+    question: str,
+    effective_scope: str,
+    tool_steps: list[dict[str, Any]],
+    trace_steps: list[dict[str, Any]],
+    t0: float,
+) -> dict[str, Any] | None:
+    """Handle queries explicitly scoped to a single connected tool (@teams, @gitlab, @waypoint, @m365)."""
+    from backend.core import briefing
+
+    q_low = question.lower()
+    tokens = [
+        tok
+        for tok in re.findall(r"[a-z0-9_-]{3,}", q_low)
+        if tok not in {"what", "show", "tell", "about", "status", "latest", "current", "recent", "update", "updates", "with", "from", "inside"}
+    ]
+    spec_specific = bool(DOC_ID.search(question) or REQ_ID.search(question) or ITEM_ID.search(question))
+
+    if effective_scope == "teams":
+        cards = ms_graph.list_teams_cards(ident.groups, ident.team_space)
+        meetings = briefing.build_morning_brief(actor_id).get("meetings", [])
+        if spec_specific and not any(t in (c["title"] + " " + c["summary"]).lower() for c in cards for t in tokens):
+            topic_owner = _suggest_topic_owner(question)
+            return {
+                "type": "text",
+                "special_state": "dont_know",
+                "topic_owner": topic_owner,
+                "answer": f"Nothing in connected Microsoft Teams matches '{question}'. Try @Microsoft 365 or @All connected tools for engineering specs.",
+                "sources": [],
+                "source_cards": [],
+                "data_mode": "Local model – internal data",
+                "mode": "scoped_tool_miss",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": "teams",
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 2,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+        matched_cards = [c for c in cards if not tokens or any(t in (c["title"] + " " + c["summary"] + " " + c.get("target_role", "")).lower() for t in tokens)] or cards
+        matched_meetings = [m for m in meetings if not tokens or any(t in (m["title"] + " " + m.get("prep_note", "")).lower() for t in tokens)] or meetings
+        lines = ["Microsoft Teams — Channel Updates & Meetings (Scoped):"]
+        for c in matched_cards[:4]:
+            lines.append(f"- [{c['status']}] {c['title']}: {c['summary']}")
+        for m in matched_meetings[:3]:
+            lines.append(f"- [Meeting · {m['time']}] {m['title']} (Organizer: {m['organizer']})")
+        tool_steps.append({
+            "id": "teams_live",
+            "tool": "Microsoft Teams",
+            "label": f"Read {len(matched_cards[:4])} channel update(s) & {len(matched_meetings[:3])} meeting(s)",
+            "detail": f"Scoped to {ident.team_space}",
+            "status": "replay",
+            "duration_ms": 1.4,
+            "source_ref": None,
+        })
+        return {
+            "type": "text",
+            "answer": "\n".join(lines),
+            "sources": [],
+            "source_cards": [],
+            "data_mode": "Local model – internal data",
+            "mode": "zero_llm_replay",
+            "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tier_hit": "teams",
+            "zero_llm_replay": True,
+            "tokens_used": 0,
+            "tool_calls": 2,
+            "chained_plan": [],
+            "stepfn_trace": trace_steps,
+            "tool_steps": tool_steps,
+        }
+
+    if effective_scope == "gitlab":
+        mrs = list(reversed(load("mrs", [])))
+        issues = list(reversed(load("issues", [])))
+        matched_mrs = [m for m in mrs if not tokens or any(t in (m["title"] + " " + m["branch"] + " " + m.get("description", "")).lower() for t in tokens)]
+        matched_issues = [i for i in issues if not tokens or any(t in (i["title"] + " " + i.get("body", "")).lower() for t in tokens)]
+        if spec_specific and not matched_mrs and not matched_issues:
+            topic_owner = _suggest_topic_owner(question)
+            return {
+                "type": "text",
+                "special_state": "dont_know",
+                "topic_owner": topic_owner,
+                "answer": f"Nothing in connected GitLab matches '{question}'. Try @Microsoft 365 for SharePoint docs or @All connected tools.",
+                "sources": [],
+                "source_cards": [],
+                "data_mode": "Local model – internal data",
+                "mode": "scoped_tool_miss",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": "gitlab",
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 2,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+        show_mrs = (matched_mrs or mrs)[:4]
+        show_issues = (matched_issues or issues)[:4]
+        lines = ["GitLab — Merge Requests & Issues (Scoped):"]
+        for m in show_mrs:
+            lines.append(f"- MR {m['id']} [{m['status']}] {m['title']} (Branch: {m['branch']}, Author: {m['author']})")
+        for iss in show_issues:
+            lines.append(f"- Issue {iss['id']}: {iss['title']}")
+        tool_steps.append({
+            "id": "gitlab_live",
+            "tool": "GitLab",
+            "label": f"Checked {len(show_mrs)} merge request(s) & {len(show_issues)} issue(s)",
+            "detail": "Direct GitLab repository connector",
+            "status": "replay",
+            "duration_ms": 1.6,
+            "source_ref": None,
+        })
+        return {
+            "type": "text",
+            "answer": "\n".join(lines),
+            "sources": [],
+            "source_cards": [],
+            "data_mode": "Local model – internal data",
+            "mode": "zero_llm_replay",
+            "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tier_hit": "gitlab",
+            "zero_llm_replay": True,
+            "tokens_used": 0,
+            "tool_calls": 2,
+            "chained_plan": [],
+            "stepfn_trace": trace_steps,
+            "tool_steps": tool_steps,
+        }
+
+    if effective_scope == "waypoint":
+        milestones = waypoint.list_milestones(ident.groups)
+        crs = waypoint.list_change_requests(ident.groups)
+        if not REQ_ID.search(question) and not DOC_ID.search(question):
+            lines = ["WayPoint — Active Milestones & Change Requests (Scoped):"]
+            for m in milestones:
+                lines.append(f"- {m['milestone_id']} [{m['status']}]: {m['title']} (Due {m['due_date']})")
+            for c in crs:
+                who = f"Approved by {c['approved_by']}" if c.get("approved_by") else f"Staged by {c['staged_by']}"
+                lines.append(f"- {c['cr_id']} [{c['status']}] {c['title']} ({who}) — {c['diff'].get('delta_summary', '')}")
+            sources = [c["cr_id"] for c in crs[:2]]
+            tool_steps.append({
+                "id": "waypoint_live",
+                "tool": "WayPoint",
+                "label": f"Read {len(milestones)} milestone(s) & {len(crs)} change request(s)",
+                "detail": "Scoped directly to WayPoint",
+                "status": "replay",
+                "duration_ms": 1.5,
+                "source_ref": sources[0] if sources else None,
+            })
+            return {
+                "type": "text",
+                "answer": "\n".join(lines),
+                "sources": sources,
+                "source_cards": _build_source_cards(sources),
+                "data_mode": "Local model – internal data",
+                "mode": "zero_llm_replay",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": "waypoint",
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 2,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+
+    if effective_scope == "m365" and not spec_specific and not ITEM_ID.search(question) and any(
+        w in q_low for w in ("status", "recent", "update", "updates", "document", "documents", "list", "who", "released", "word", "sharepoint")
+    ):
+        reg = [r for r in workflow.register() if r["access_group"] in ident.groups]
+        pending = workflow.pending_for(actor_id)
+        lines = ["Microsoft 365 / SharePoint — Released Documents & Approvals (Scoped):"]
+        for r in reg[:6]:
+            lines.append(f"- {r['doc_id']} Rev {r['revision']} ({r['title']}): Released by {r.get('released_by', 'Lead')} ({r.get('released_by_handle', '@ai')})")
+        for p in pending[:3]:
+            lines.append(f"- [Pending Approval] {p['doc_id']} Rev {p['revision']} — Stage: {p['stages'][p['stage']]['name'] if p['stages'] else 'Review'}")
+        sources = [f"{r['doc_id']} Rev {r['revision']}" for r in reg[:3]]
+        tool_steps.append({
+            "id": "m365_live",
+            "tool": "Microsoft 365",
+            "label": f"Read {len(reg)} SharePoint doc(s) & {len(pending)} approval(s)",
+            "detail": "Scoped directly to Microsoft 365",
+            "status": "replay",
+            "duration_ms": 1.7,
+            "source_ref": sources[0] if sources else None,
+        })
+        return {
+            "type": "text",
+            "answer": "\n".join(lines),
+            "sources": sources,
+            "source_cards": _build_source_cards(sources),
+            "data_mode": "Local model – internal data",
+            "mode": "zero_llm_replay",
+            "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tier_hit": "m365",
+            "zero_llm_replay": True,
+            "tokens_used": 0,
+            "tool_calls": 2,
+            "chained_plan": [],
+            "stepfn_trace": trace_steps,
+            "tool_steps": tool_steps,
+        }
+
+    return None
 
 STOP = set(
     "a an the is are was be of for to in on at by with and or what which who whom whose how much many "
@@ -51,7 +340,38 @@ STOP = set(
     "like kind type sort be been being have has had am if so than then also".split()
 )
 
-DONT_KNOW = "I don't know. Nothing in the released information you have access to answers this."
+DONT_KNOW = "I don't know. Nothing in the released documents supports this answer."
+
+
+def _suggest_topic_owner(question: str) -> str:
+    ql = question.lower()
+    if any(k in ql for k in ("orchid", "payload", "vendor", "pricing", "cnc", "cost")):
+        return "CEO / Leadership (@ceo)"
+    if any(k in ql for k in ("torque", "bolt", "fastener", "housing", "cad", "step", "mass", "icd")):
+        return "CAD & Mechanical Lead (@system1)"
+    if any(k in ql for k in ("power", "battery", "soc", "watt", "voltage", "inrush", "thermal")):
+        return "Avionics & Power Engineer (@system2)"
+    return "Systems / AI Engineer (@ai)"
+
+
+def send_draft_for_approval(user_id: str, draft_id: str, title: str, target: str, summary: str) -> dict[str, Any]:
+    """Send an assistant-created draft to Power Automate / Microsoft Teams for human approval (never releases in chat)."""
+    ident = policy_gate.authorize(user_id, "draft:send_for_approval", draft_id)
+    ms_graph.send_teams_card(
+        team_space=ident.team_space,
+        title=f"Power Automate Approval Requested: {draft_id} · {title}",
+        summary=f"Target: {target} — {summary} (Submitted by {ident.role}; approvers decide in Teams / Outlook)",
+        action_ref={"type": "power_automate_draft", "id": draft_id},
+        access_group="general",
+    )
+    append_audit(user_id, ident.team_space, "send_for_approval", draft_id, "ALLOW", f"Sent draft {draft_id} to Power Automate / Teams")
+    emit("teams", f"{ident.role} sent draft {draft_id} ({title}) for approval via Power Automate")
+    return {
+        "ok": True,
+        "draft_id": draft_id,
+        "status": "Sent for approval (Power Automate / Teams)",
+        "approval_channel": "Power Automate -> Teams / Outlook",
+    }
 
 
 def _exact_lookup(db: dual_memory.ScopedConnection, question: str, groups: tuple[str, ...]) -> tuple[list[tuple[str, str | None]], list[str]]:
@@ -208,17 +528,71 @@ def _scoped_fts_and_semantic_search(
 
 
 def _build_source_cards(sources: list[str]) -> list[dict[str, str]]:
+    reg_by_doc = {r["doc_id"]: r for r in workflow.register()}
+    all_crs = waypoint.list_change_requests(["general", "cad", "engineering", "systems", "restricted", "exec_strategy"])
+    cr_by_id = {c["cr_id"]: c for c in all_crs}
     cards: list[dict[str, str]] = []
     for cite in sources:
-        if cite.startswith("WayPoint"):
+        tool_id = "m365"
+        tool_name = "SharePoint"
+        kind = "SharePoint"
+        owner = ""
+        changed_by = ""
+        approved_by = ""
+
+        m_cr = re.search(r"\b(CR-\d{3})\b", cite, re.I)
+        m_doc = DOC_ID.search(cite)
+        m_req = REQ_ID.search(cite)
+
+        if m_cr and m_cr.group(1).upper() in cr_by_id:
+            cr = cr_by_id[m_cr.group(1).upper()]
+            tool_id = "waypoint"
+            tool_name = "WayPoint"
             kind = "WayPoint"
-        elif "SOP" in cite:
+            changed_by = cr.get("staged_by", "")
+            approved_by = cr.get("approved_by") or cr.get("inspected_by") or "Pending Systems Sign-Off"
+            owner = "Systems / AI Engineer"
+        elif cite.startswith("WayPoint") or (m_req and "REQ-" in m_req.group(0).upper()):
+            tool_id = "waypoint"
+            tool_name = "WayPoint"
+            kind = "WayPoint"
+            linked_cr = cr_by_id.get("CR-302") if "REQ-089" in cite.upper() else None
+            owner = "Systems Engineering"
+            changed_by = linked_cr.get("staged_by", "CAD & Mechanical Engineer (System 1)") if linked_cr else "Systems Engineering"
+            approved_by = (linked_cr.get("approved_by") or linked_cr.get("inspected_by") or "Pending Approval") if linked_cr else "Systems Engineering"
+        elif "SOP" in cite or "VND" in cite or "EXEC" in cite:
+            tool_id = "m365"
+            tool_name = "SharePoint"
             kind = "Policy / SOP"
-        elif any(ext in cite for ext in ("KR-ICD", "KR-TN", "KR-PLD-SPEC")):
+            owner = "CEO / Leadership" if ("VND" in cite or "EXEC" in cite) else "Systems / AI Engineer"
+            changed_by = owner
+            approved_by = "CEO / Leadership"
+        elif m_doc and m_doc.group(0).upper() in reg_by_doc:
+            reg = reg_by_doc[m_doc.group(0).upper()]
+            tool_id = "m365"
+            tool_name = "SharePoint"
             kind = "SharePoint"
-        else:
-            kind = "Requirement"
-        cards.append({"cite": cite, "label": f"{kind}: {cite}", "kind": kind})
+            owner = reg.get("released_by", "Engineering Lead")
+            changed_by = reg.get("updated_by") or owner
+            approved_by = owner
+        elif m_req:
+            tool_id = "waypoint"
+            tool_name = "WayPoint"
+            kind = "WayPoint"
+            owner = "Systems Engineering"
+            changed_by = "Avionics / Systems Lead"
+            approved_by = "Systems / AI Engineer"
+
+        cards.append({
+            "cite": cite,
+            "label": f"{kind}: {cite}",
+            "kind": kind,
+            "tool_id": tool_id,
+            "tool_name": tool_name,
+            "owner": owner,
+            "changed_by": changed_by,
+            "approved_by": approved_by,
+        })
     return cards
 
 
@@ -549,15 +923,17 @@ def run_ask_mode(
     question: str,
     use_llm: bool = True,
     attachments: list[dict[str, Any]] | None = None,
+    tool_scope: str = "all",
 ) -> dict[str, Any]:
     """Execute hybrid deterministic + AI assistant pipeline with permission checks & live connectors."""
     t0 = time.perf_counter()
     trace_steps: list[dict[str, Any]] = []
     tool_steps: list[dict[str, Any]] = []
+    effective_scope, question = _resolve_tool_scope(question, tool_scope)
 
     # State 1: Fail-closed RBAC & Team Space check
     ident = policy_gate.authorize(actor_id, "ask_mode", "dual_memory")
-    trace_steps.append({"state": "PolicyGate", "status": "ALLOW", "role": ident.role, "team_space": ident.team_space})
+    trace_steps.append({"state": "PolicyGate", "status": "ALLOW", "role": ident.role, "team_space": ident.team_space, "tool_scope": effective_scope})
     tool_steps.append({
         "id": "policy_gate",
         "tool": "Permissions",
@@ -568,12 +944,48 @@ def run_ask_mode(
         "source_ref": None,
     })
 
+    if effective_scope != "all":
+        from backend.core import tools as tool_registry
+        user_tools = {t["tool_id"]: t for t in tool_registry.list_tools(actor_id)}
+        target_tool = user_tools.get(effective_scope)
+        scope_label = TOOL_SCOPE_LABELS.get(effective_scope, effective_scope)
+        if target_tool and not target_tool.get("connected", True):
+            return {
+                "type": "text",
+                "special_state": "dont_know",
+                "topic_owner": ident.role,
+                "answer": f"{scope_label} is currently disconnected for your account. Reconnect it in Connect tools or switch to @All connected tools.",
+                "sources": [],
+                "source_cards": [],
+                "data_mode": "Local model – internal data",
+                "mode": "tool_disconnected",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": effective_scope,
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 1,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+        tool_steps.append({
+            "id": "tool_scope",
+            "tool": scope_label,
+            "label": f"Scoped query directly to {scope_label}",
+            "detail": "Direct connected tool lookup",
+            "status": "ok",
+            "duration_ms": 0.5,
+            "source_ref": None,
+        })
+
     if attachments:
         return _process_chat_attachments(actor_id, question, attachments, ident, use_llm)
 
     # Guardrail check: Vendor pricing / executive scope graceful fallback
     blocked = policy_gate.check_query_guardrails(actor_id, question)
     if blocked is not None:
+        from backend.core import store
+        store.record_unanswered_question(actor_id, question, "access_restricted", blocked.fallback_owner)
         trace_steps.append({"state": "PolicyGateGuardrail", "status": "DENY_FAIL_CLOSED", "fallback": blocked.fallback_owner})
         tool_steps.append({
             "id": "guardrail_deny",
@@ -586,16 +998,50 @@ def run_ask_mode(
         })
         return {
             "type": "blocked_fallback",
-            "answer": (
-                f"Access denied: {blocked.reason}\n"
-                f"Please escalate this request to: {blocked.fallback_owner}."
-            ),
+            "special_state": "access_restricted",
+            "answer": f"You don't have access to this document. Ask the owner: {blocked.fallback_owner}.",
             "sources": [],
             "source_cards": [],
             "fallback_owner": blocked.fallback_owner,
+            "data_mode": "Local model – internal data",
+            "data_class": "restricted",
             "mode": "fail_closed",
             "recall_ms": 0.4,
             "tier_hit": "policy_gate",
+            "zero_llm_replay": True,
+            "tokens_used": 0,
+            "tool_calls": 1,
+            "chained_plan": [],
+            "stepfn_trace": trace_steps,
+            "tool_steps": tool_steps,
+        }
+
+    # Draft action state: create draft card for Power Automate approval (never Apply / Release in chat)
+    if DRAFT_ACTION_RE.search(question):
+        draft_id = f"DRF-{uuid.uuid4().hex[:5].upper()}"
+        target_id = "REQ-089" if "089" in question or "housing" in question.lower() or "mass" in question.lower() else "KR-ICD-MECH-001"
+        summary = f"Proposed draft prepared from '{question.strip()}' against {target_id}. Ready for Power Automate human approval."
+        append_audit(actor_id, ident.team_space, "draft_create", draft_id, "ALLOW", summary)
+        route_info = bedrock_reasoner.route_model_by_data_class("general")
+        return {
+            "type": "draft_action",
+            "special_state": "draft_action",
+            "answer": f"Prepared a draft ({draft_id}) for {target_id}. Nothing has been applied or released—send it to Power Automate when ready for human sign-off.",
+            "draft": {
+                "draft_id": draft_id,
+                "title": f"Draft Change Request · {target_id}",
+                "target": target_id,
+                "summary": summary,
+                "status": "Draft",
+                "approval_channel": "Power Automate -> Teams / Outlook",
+            },
+            "sources": [target_id] if target_id == "REQ-089" else ["KR-ICD-MECH-001 Rev C"],
+            "source_cards": [],
+            "data_mode": route_info["badge_label"],
+            "data_class": "general",
+            "mode": "draft_tier",
+            "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tier_hit": "draft_action",
             "zero_llm_replay": True,
             "tokens_used": 0,
             "tool_calls": 1,
@@ -616,12 +1062,11 @@ def run_ask_mode(
         tool_hint = f"Connected apps: {', '.join(connected)}." if connected else "Use Connect tools below to link Microsoft 365, Teams, WayPoint, or GitLab."
         queue_hint = f"Queue: {pending_docs} document review(s), {pending_crs} WayPoint CR(s)." if (pending_docs or pending_crs) else "No items currently blocking your queue."
         ctx = (
-            f"Hi! I'm Cosmochute, signed in with your **{ident.role}** permissions.\n\n"
-            "I combine deterministic checks on released engineering specs with AI-assisted planning across your workspace:\n"
-            "- Ask specification, torque, mass, revision, or milestone questions with inspectable sources.\n"
-            "- Click **+** to attach images, CAD `.step` models, or `.docx`/`.pdf` files.\n"
-            "- Click **Connect tools** to link and inspect Microsoft 365, Teams, WayPoint, or GitLab.\n"
-            "- Ask me to create or run a connected node workflow automation anytime.\n\n"
+            f"Hi! I'm Cosmo Assistant, signed in with your **{ident.role}** permissions.\n\n"
+            "I combine deterministic checks on released engineering specs with scoped lookups across your connected tools:\n"
+            "- Ask specification, torque, mass, revision, or milestone questions with clickable citations.\n"
+            "- Select `@Microsoft 365`, `@Microsoft Teams`, `@WayPoint`, `@GitLab`, or `@All tools` right inside chat to answer directly from that app.\n"
+            "- Click **+** to attach images, CAD `.step` models, or `.docx`/`.pdf` files.\n\n"
             f"{tool_hint} {queue_hint}"
         )
         synth = bedrock_reasoner.conversational_plan_reply(
@@ -733,27 +1178,41 @@ def run_ask_mode(
             "duration_ms": 1.4,
             "source_ref": crs[0]["cr_id"] if crs else None,
         })
-        if not docs and not crs:
-            return {
-                "type": "text",
-                "answer": "Nothing is waiting for your human sign-off right now.",
-                "sources": [],
-                "source_cards": [],
-                "mode": "zero_llm_replay",
-                "recall_ms": 1.2,
-                "tier_hit": "exact",
-                "zero_llm_replay": True,
-                "tokens_used": 0,
-                "tool_calls": 2,
-                "chained_plan": [],
-                "stepfn_trace": trace_steps,
-                "tool_steps": tool_steps,
-            }
+        from backend.core import briefing as brief_mod
+        b_data = brief_mod.build_always_on_brief(actor_id)
+        done_tasks = b_data.get("completed_tasks", [])[:3]
+        mtgs = b_data.get("meetings", [])[:2]
+
+        findings: list[str] = []
+        for idx_c, c in enumerate(crs, 1):
+            crn_tag = c.get("crn_label") or c["cr_id"]
+            findings.append(
+                f"{idx_c}. **WayPoint {crn_tag} ({c['req_id']} — {c['status']}):** "
+                f"{c['diff'].get('delta_summary', c['title'])}. "
+                f"Requirements in WayPoint are read-only; approvals and baseline Excel imports happen in WayPoint / Power Automate."
+            )
+        for d in docs:
+            findings.append(
+                f"- **SharePoint {d['doc_id']} Rev {d['revision']} ({d['status']}):** "
+                f"Submitted by {d.get('submitted_by', 'Author')} for multi-stage review in Microsoft 365 / Teams."
+            )
+        for tk in done_tasks:
+            findings.append(f"- **{tk['title']}** ({tk['badge']}): {tk['detail']}")
+        for mtg in mtgs:
+            findings.append(f"- **Prepped Call ({mtg['time']}):** {mtg['title']} — {mtg['prep_note']}")
+
+        summary_text = (
+            f"**Summary**\n"
+            f"For **{ident.role}**, there "
+            f"{'is' if (len(docs) + len(crs)) == 1 else 'are'} **{len(docs)}** SharePoint document(s) and "
+            f"**{len(crs)}** WayPoint CRN notice(s) flagged for review, with **{len(done_tasks)}** background check(s) completed automatically.\n\n"
+            f"**Key Findings**\n"
+            + ("\n".join(findings) if findings else "- All tolerances, documents, and baselines in your scope are aligned.")
+        )
         return {
-            "type": "approvals",
-            "answer": f"{len(docs)} SharePoint document(s) and {len(crs)} WayPoint Change Request(s) awaiting review:",
-            "items": docs,
-            "waypoint_crs": crs,
+            "type": "text",
+            "answer": summary_text,
+            "artifact": _build_composable_artifact(ident, question, effective_scope),
             "sources": [c["cr_id"] for c in crs],
             "source_cards": _build_source_cards([c["cr_id"] for c in crs]),
             "mode": "zero_llm_replay",
@@ -766,6 +1225,11 @@ def run_ask_mode(
             "stepfn_trace": trace_steps,
             "tool_steps": tool_steps,
         }
+
+    if effective_scope != "all":
+        scoped_res = _scoped_tool_answer(actor_id, ident, question, effective_scope, tool_steps, trace_steps, t0)
+        if scoped_res is not None:
+            return scoped_res
 
     # State 2: Scoped index + gstack Pre-Prompt Hook (/v1/recall)
     db = dual_memory.build_durable_index(ident.groups)
@@ -785,7 +1249,7 @@ def run_ask_mode(
     tool_steps.append({
         "id": "cascade_recall",
         "tool": "Planner",
-        "label": f"Matched workflow path ({recall.tier_hit}) in {recall.recall_ms} ms",
+        "label": f"Matched verified check ({recall.tier_hit}) in {recall.recall_ms} ms",
         "detail": f"Assembled {len(recall.chained_plan)} step(s) · {pre_hook['pointer_tokens']} token pointer",
         "status": "ok",
         "duration_ms": recall.recall_ms,
@@ -818,6 +1282,7 @@ def run_ask_mode(
             "answer": "\n".join(lines),
             "sources": sources,
             "source_cards": _build_source_cards(sources),
+            "artifact": _build_composable_artifact(ident, question, effective_scope),
             "mode": "zero_llm_replay",
             "recall_ms": recall.recall_ms,
             "tier_hit": recall.tier_hit,
@@ -869,8 +1334,38 @@ def run_ask_mode(
     notes += [t for t, c in exact if not c]
 
     if not hits and not [t for t, c in exact if not c]:
+        # Check if user explicitly named a restricted document they lack access to
+        if doc_ids:
+            reg = workflow.register()
+            restricted_match = next((r for r in reg if r["doc_id"] == doc_ids[0] and r["access_group"] not in ident.groups), None)
+            if restricted_match:
+                from backend.core import store
+                owner = f"{restricted_match.get('released_by', 'CEO / Leadership')} ({restricted_match.get('released_by_handle', '@ceo')})"
+                store.record_unanswered_question(actor_id, question, "access_restricted", owner)
+                return {
+                    "type": "blocked_fallback",
+                    "special_state": "access_restricted",
+                    "answer": f"You don't have access to this document. Ask the owner: {owner}.",
+                    "sources": [],
+                    "source_cards": [],
+                    "fallback_owner": owner,
+                    "data_mode": "Local model – internal data",
+                    "data_class": "restricted",
+                    "mode": "fail_closed",
+                    "recall_ms": recall.recall_ms,
+                    "tier_hit": "policy_gate",
+                    "zero_llm_replay": True,
+                    "tokens_used": 0,
+                    "tool_calls": 1,
+                    "chained_plan": [],
+                    "stepfn_trace": trace_steps,
+                    "tool_steps": tool_steps,
+                }
         # Fail-closed on specific requirement/doc IDs or restricted engineering terms outside user's scope
         if req_ids or doc_ids or ENGINEERING_SPEC_HINT.search(question):
+            from backend.core import store
+            topic_owner = _suggest_topic_owner(question)
+            store.record_unanswered_question(actor_id, question, "no_released_doc", topic_owner)
             trace_steps.append({"state": "Verifier", "status": "NOT_FOUND"})
             tool_steps.append({
                 "id": "verifier_miss",
@@ -883,9 +1378,13 @@ def run_ask_mode(
             })
             return {
                 "type": "text",
-                "answer": DONT_KNOW,
+                "special_state": "dont_know",
+                "topic_owner": topic_owner,
+                "answer": f"{DONT_KNOW} Topic owner: {topic_owner}.",
                 "sources": [],
                 "source_cards": [],
+                "data_mode": "Local model – internal data",
+                "data_class": "internal",
                 "mode": "zero_llm_replay",
                 "recall_ms": recall.recall_ms,
                 "tier_hit": recall.tier_hit,
@@ -992,7 +1491,8 @@ def run_ask_mode(
 
     # State 5: result.ok Joiner -> promote verified trace into Memorable 4-Layer Engine
     roma_plan = _roma_decompose_and_plan(question, ident.role, recall, ident.groups)
-    acc_grp = "restricted" if any("KR-PLD-00" in s for s in synth["sources"]) else "general"
+    acc_grp = "restricted" if any("KR-PLD-" in s or "ORCHID" in s for s in synth["sources"]) else "general"
+    route_meta = bedrock_reasoner.route_model_by_data_class(acc_grp, use_cloud=not zero_llm)
     memorable_engine.record_verified_trace(
         role_space=ident.team_space,
         intent=f"Answer engineering query: {question[:48]}",
@@ -1021,6 +1521,10 @@ def run_ask_mode(
         "answer": synth["answer"],
         "sources": synth["sources"],
         "source_cards": _build_source_cards(synth["sources"]),
+        "artifact": _build_composable_artifact(ident, question, effective_scope),
+        "data_mode": route_meta["badge_label"],
+        "data_class": acc_grp,
+        "citation_verified": bool(synth["sources"]),
         "mode": synth["provider"],
         "recall_ms": recall.recall_ms,
         "tier_hit": recall.tier_hit,

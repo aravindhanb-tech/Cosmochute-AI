@@ -13,6 +13,32 @@ def active_llm_provider() -> str:
     return "zero_llm_deterministic"
 
 
+def route_model_by_data_class(data_class: str = "general", use_cloud: bool = False) -> dict[str, Any]:
+    """Deterministic model router enforcing data-classification boundary."""
+    cfg = get_config()
+    dc = (data_class or "general").lower()
+    if dc in ("restricted", "export_controlled", "vendor_pricing", "confidential"):
+        return {
+            "data_class": dc,
+            "route": "local_on_prem",
+            "badge_label": "Local model – internal data",
+            "model_id": "local-open-model-on-prem",
+        }
+    if use_cloud or cfg.cloud_bedrock_enabled:
+        return {
+            "data_class": dc,
+            "route": "cloud_india_bedrock",
+            "badge_label": "Cloud model – public data",
+            "model_id": cfg.bedrock_model_id or "anthropic.claude-sonnet-4 (ap-south-1)",
+        }
+    return {
+        "data_class": dc,
+        "route": "local_on_prem",
+        "badge_label": "Local model – internal data",
+        "model_id": "local-open-model-on-prem",
+    }
+
+
 def estimate_cold_baseline_tokens(question: str, source_count: int = 3) -> int:
     """Estimate uncached full-context LLM prompt + multi-hop tool trace tokens without 4-layer memory."""
     q_words = max(8, len(question.split()))
@@ -67,8 +93,21 @@ def synthesize_answer(
     found = [(n, None) for n in notes] + [(txt, cite) for txt, cite in sources]
     cites = list(dict.fromkeys(c for _, c in found if c))
     lines = [f"- {txt}" + (f" [{cites.index(c) + 1}]" if c else "") for txt, c in found]
+    if cites:
+        cite_preview = ", ".join(cites[:3]) + (f" (+{len(cites) - 3} more)" if len(cites) > 3 else "")
+        summary_lead = (
+            f"**Summary:** Verified across {len(cites)} authorized company record(s) ({cite_preview}) "
+            f"within your role scope."
+        )
+        guidance = (
+            f"\n\n**Document Details:** All figures above come directly from released engineering specs and connected systems. "
+            f"Click any source chip below ({cite_preview}) to open the quoted section, document owner, and revision history."
+        )
+    else:
+        summary_lead = "**Summary:**"
+        guidance = ""
     return {
-        "answer": "\n".join(lines),
+        "answer": summary_lead + "\n\n" + "\n".join(lines) + guidance,
         "sources": cites,
         "provider": "zero_llm_replay",
         "tokens_used": 0,
@@ -142,8 +181,10 @@ def _call_bedrock(
     if notes:
         tail_prompt += "\n\nRegister notes:\n" + "\n".join(notes)
     system = (
-        "Answer strictly from the numbered sources [S1]..[Sn]. "
-        "Cite [S#] after every fact. Return JSON: {\"found\": true|false, \"answer\": \"...\"}."
+        "Answer thoroughly and clearly using only the numbered sources [S1]..[Sn]. "
+        "Provide a clear Summary explaining the engineering meaning, exact bulleted values from the documents, "
+        "and relevant revision/context notes. Cite [S#] after every fact. "
+        "Return JSON: {\"found\": true|false, \"answer\": \"...\"}."
     )
     try:
         client = boto3.client("bedrock-runtime", region_name=region)
@@ -160,7 +201,7 @@ def _call_bedrock(
                     ],
                 }
             ],
-            inferenceConfig={"temperature": 0.0, "maxTokens": 450},
+            inferenceConfig={"temperature": 0.0, "maxTokens": 700},
         )
         raw = resp["output"]["message"]["content"][0]["text"]
         parsed = json.loads(raw)

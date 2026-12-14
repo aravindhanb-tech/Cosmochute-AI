@@ -100,6 +100,11 @@ export interface SourceCardRef {
   cite: string;
   label: string;
   kind: string;
+  tool_id?: string;
+  tool_name?: string;
+  owner?: string;
+  changed_by?: string;
+  approved_by?: string;
 }
 
 export interface TrackedParameter {
@@ -128,6 +133,9 @@ export interface DocumentInspectResult {
   status?: string;
   release_date?: string;
   access_group?: string;
+  released_by?: string;
+  updated_by?: string;
+  tool_name?: string;
   highlighted_excerpt?: string;
   highlight_terms?: string[];
   passages?: { section: string; label: string; text: string }[];
@@ -155,10 +163,77 @@ export interface BedrockGatewayStatus {
   pointer_budget_tokens: number;
 }
 
+export interface WaypointProject {
+  project_id: string;
+  name: string;
+  owner_id: string;
+  access_group: string;
+  description?: string;
+}
+
+export interface ProductTreeNode {
+  node_id: string;
+  parent_id: string | null;
+  project_id: string;
+  name: string;
+  node_level: string;
+  owner_role: string;
+  access_group: string;
+  links?: { section: string; label: string }[];
+}
+
+export interface WaypointRequirement {
+  req_id: string;
+  project_id?: string;
+  product_id?: string;
+  title: string;
+  shall_statement?: string;
+  req_type?: string;
+  subsystem: string;
+  verification_methods?: string[];
+  verification_status?: string;
+  compliance_status?: string;
+  baseline_mass_g?: number;
+  max_mass_g?: number;
+  min_thermal_margin_c?: number;
+  current_thermal_margin_c?: number;
+  status: string;
+  revision: string;
+  access_group: string;
+  linked_doc?: string;
+  owner_role?: string;
+  comments?: { by: string; at: string; text: string }[];
+}
+
+export interface WaypointInterface {
+  icd_id: string;
+  project_id: string;
+  from_node_id: string;
+  to_node_id: string;
+  interface_type: string;
+  status: string;
+  maturity_rating: string;
+  criticality_rating: string;
+  diagram_filename?: string;
+  access_group: string;
+}
+
+export interface WaypointAllocations {
+  waypoint_role: "admin" | "se_lead" | "engineer" | "viewer" | string;
+  can_write_crn: boolean;
+  owned_nodes: ProductTreeNode[];
+  created_crns: WaypointCR[];
+}
+
 export interface WaypointCR {
   cr_id: string;
+  crn_number?: number;
+  crn_label?: string;
+  project_id?: string;
+  change_type?: "deviation" | "waiver" | string;
   title: string;
   req_id: string;
+  reason?: string;
   artifact: string;
   status: string;
   staged_by: string;
@@ -246,11 +321,45 @@ export interface WorkflowRecord {
   updated_at: string;
 }
 
+export interface DraftActionCard {
+  draft_id: string;
+  title: string;
+  target: string;
+  summary: string;
+  status: string;
+  approval_channel: string;
+}
+
+export interface ArtifactMatrixCell {
+  text: string;
+  tone?: "ok" | "warn" | "bad" | "neutral";
+}
+
+export interface ArtifactSpec {
+  artifact_id: string;
+  title: string;
+  subtitle: string;
+  kind: "matrix" | "table";
+  columns: string[];
+  rows: {
+    label: string;
+    cells: ArtifactMatrixCell[];
+  }[];
+  summary_note?: string;
+}
+
 export interface AskResponse {
-  type: "text" | "approvals" | "blocked_fallback" | "workflow";
+  type: "text" | "approvals" | "blocked_fallback" | "workflow" | "draft_action";
+  special_state?: "dont_know" | "access_restricted" | "draft_action";
+  topic_owner?: string;
+  data_mode?: string;
+  data_class?: string;
+  citation_verified?: boolean;
   answer: string;
   sources: string[];
   source_cards?: SourceCardRef[];
+  artifact?: ArtifactSpec | null;
+  draft?: DraftActionCard;
   workflow?: WorkflowRecord;
   mode: string;
   recall_ms: number;
@@ -278,8 +387,12 @@ export interface ChatAttachment {
 export interface ChatMessage {
   who: "me" | "bot";
   text?: string;
+  sender_name?: string;
+  mentions?: string[];
+  tool_scope?: string;
   attachments?: ChatAttachment[];
   res?: AskResponse;
+  feedback?: "up" | "down";
 }
 
 export interface ToolConnection {
@@ -465,6 +578,15 @@ export interface BriefActionItem {
   chat_prompt: string;
 }
 
+export interface CompletedAutoTask {
+  id: string;
+  tool_id: string;
+  title: string;
+  detail: string;
+  badge: string;
+  chat_prompt: string;
+}
+
 export interface MorningBrief {
   greeting: string;
   schedule_mode?: string;
@@ -473,6 +595,7 @@ export interface MorningBrief {
   connected_count: number;
   meetings: CalendarMeeting[];
   action_items: BriefActionItem[];
+  completed_tasks?: CompletedAutoTask[];
   teams_highlights: TeamsCard[];
   milestones: WaypointMilestone[];
   auto_runs: { workflow_id: string; name: string; summary: string }[];
@@ -569,4 +692,35 @@ export interface FourLayerSnapshot {
     baseline_pass_rate_no_memory_pct: number;
     multiplayer_cross_role_shares: number;
   };
+}
+
+export interface TeamsMessage {
+  msg_id: string;
+  channel: string;
+  team_space: string;
+  access_group: string;
+  sender_id: string;
+  sender_name: string;
+  sender_email: string;
+  sender_handle: string;
+  text: string;
+  reply_by_ai?: string;
+  mentions?: string[];
+  timestamp: string;
+}
+
+export interface ToolHistoryItem {
+  id: string;
+  tool_id: string;
+  kind: string;
+  target: string;
+  detail: string;
+  status: string;
+  timestamp: string;
+  actor_email: string;
+}
+
+export interface RepoData {
+  files: Record<string, string>;
+  codeowners: [string, string][];
 }

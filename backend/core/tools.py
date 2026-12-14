@@ -30,10 +30,10 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {
         "tool_id": "waypoint",
         "name": "WayPoint",
-        "subtitle": "Requirements, Milestones & Change Requests",
-        "description": "Inspect requirement baselines, track milestones, verify diffs, and approve Change Requests (CR-302).",
-        "scopes": ["Requirements.Read", "ChangeRequest.Review", "Milestones.Read"],
-        "options": ["Milestones", "Change Requests", "CAD Drift Check", "Diff & Sign-off"],
+        "subtitle": "Product Tree, Requirements, Interfaces & CRNs",
+        "description": "Inspect hardware Product Tree (L-1 to L6), read-only requirements, ICDs, allocations, and Deviation/Waiver CRNs.",
+        "scopes": ["Projects.Read", "Requirements.Read", "Interfaces.Read", "CRN.Create"],
+        "options": ["Product Tree", "Requirements", "Interfaces (ICDs)", "CRNs & Allocations"],
         "builtin": True,
     },
     {
@@ -58,11 +58,13 @@ def _live_summary(tool_id: str, actor: dict[str, Any], custom_meta: dict[str, An
         cards = ms_graph.list_teams_cards(groups, actor.get("team_space"))
         return {"channel_cards": len(cards), "team_space": actor.get("team_space_label", actor.get("team_space"))}
     if tool_id == "waypoint":
-        ms = waypoint.list_milestones(groups)
+        nodes = waypoint.list_product_tree(groups)
+        reqs = waypoint.list_requirements(groups)
         crs = waypoint.list_change_requests(groups)
         return {
-            "milestones": len(ms),
-            "pending_crs": len([c for c in crs if c["status"] == "Pre-Staged"]),
+            "product_nodes": len(nodes),
+            "requirements": len(reqs),
+            "pending_crs": len([c for c in crs if c["status"] in ("Pre-Staged", "Submitted")]),
         }
     if tool_id == "gitlab":
         mrs = load("mrs", [])
@@ -109,15 +111,17 @@ def ensure_default_connections(user_id: str) -> None:
         for item in TOOL_CATALOG:
             if item["tool_id"] not in existing_ids:
                 conn.execute(
-                    """insert into tool_connections
+                    """insert or ignore into tool_connections
                        (user_id, tool_id, connected, account_email, entra_role, scopes_json, connected_at)
                        values (?, ?, 1, ?, ?, ?, ?)""",
                     (user_id, item["tool_id"], email, entra_role, json.dumps(item["scopes"]), ts),
                 )
-        # Keep account_email synchronized with current user record
+        # Built-in company tools stay linked via signed-in Microsoft / SSO identity
+        builtin_ids = tuple(item["tool_id"] for item in TOOL_CATALOG)
+        placeholders = ",".join("?" for _ in builtin_ids)
         conn.execute(
-            "update tool_connections set account_email = ?, entra_role = ? where user_id = ?",
-            (email, entra_role, user_id),
+            f"update tool_connections set connected = 1, account_email = ?, entra_role = ?, connected_at = coalesce(connected_at, ?) where user_id = ? and tool_id in ({placeholders})",
+            (email, entra_role, ts, user_id, *builtin_ids),
         )
         conn.commit()
 
@@ -145,6 +149,75 @@ def list_tools(user_id: str) -> list[dict[str, Any]]:
             "summary": _live_summary(tid, actor, item if not item.get("builtin", True) else None),
         })
     return out
+
+
+def get_tool_history(user_id: str, tool_id: str | None = None, limit: int = 40) -> list[dict[str, Any]]:
+    """Return signed-in user's connected tool activity & AI trace history (scoped strictly to user/tool)."""
+    actor = user(user_id)
+    with get_db() as conn:
+        audits = conn.execute(
+            "select seq, created_at, actor_id, action, resource, decision, detail from audit_ledger where actor_id = ? order by seq desc limit 80",
+            (user_id,),
+        ).fetchall()
+        traces = conn.execute(
+            "select trace_id, prompt, retrieval_tier, bedrock_provider, result_ok, created_at from session_traces where actor_id = ? order by created_at desc limit 40",
+            (user_id,),
+        ).fetchall()
+
+    def _classify_tool(action: str, resource: str, detail: str) -> str:
+        blob = f"{action} {resource} {detail}".lower()
+        if any(k in blob for k in ("teams", "card", "meeting", "channel", "calendar")):
+            return "teams"
+        if any(k in blob for k in ("waypoint", "cr-", "req-", "crn", "tree", "icd")):
+            return "waypoint"
+        if any(k in blob for k in ("gitlab", "git_", "mr", "iss-", "repo", "codeowners")):
+            return "gitlab"
+        if any(k in blob for k in ("sharepoint", "m365", "word", "kr-", "doc", "upload", "approval", "inspect")):
+            return "m365"
+        return "all"
+
+    items: list[dict[str, Any]] = []
+    for r in audits:
+        inferred = _classify_tool(r["action"], r["resource"], r["detail"])
+        if tool_id and tool_id != "all" and inferred not in (tool_id, "all"):
+            continue
+        items.append({
+            "id": f"AUD-{r['seq']}",
+            "tool_id": inferred,
+            "kind": r["action"],
+            "target": r["resource"],
+            "detail": r["detail"],
+            "status": r["decision"],
+            "timestamp": r["created_at"],
+            "actor_email": actor.get("email", user_id),
+        })
+
+    for t in traces:
+        prompt_l = (t["prompt"] or "").lower()
+        inferred = "all"
+        if any(k in prompt_l for k in ("teams", "meeting", "call", "channel")):
+            inferred = "teams"
+        elif any(k in prompt_l for k in ("waypoint", "req-", "cr-", "mass", "thermal", "housing")):
+            inferred = "waypoint"
+        elif any(k in prompt_l for k in ("gitlab", "mr", "branch", "pipeline")):
+            inferred = "gitlab"
+        elif any(k in prompt_l for k in ("sharepoint", "doc", "rev", "torque", "kr-")):
+            inferred = "m365"
+        if tool_id and tool_id != "all" and inferred not in (tool_id, "all"):
+            continue
+        items.append({
+            "id": t["trace_id"],
+            "tool_id": inferred,
+            "kind": "assistant_query",
+            "target": t["retrieval_tier"] or "recall",
+            "detail": t["prompt"],
+            "status": "Verified" if t["result_ok"] else "Flagged",
+            "timestamp": t["created_at"],
+            "actor_email": actor.get("email", user_id),
+        })
+
+    items.sort(key=lambda x: x["timestamp"] or "", reverse=True)
+    return items[:limit]
 
 
 def set_connection(user_id: str, tool_id: str, connected: bool) -> list[dict[str, Any]]:

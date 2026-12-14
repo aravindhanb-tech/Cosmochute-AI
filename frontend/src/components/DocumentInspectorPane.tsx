@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { apiPost, fileHref } from "@/lib/api";
+import { apiPost } from "@/lib/api";
 import type { DocumentInspectResult, RoleUser, WaypointCR } from "@/lib/types";
 import { CloseIcon } from "./AppIcons";
 
@@ -36,7 +36,7 @@ export function DocumentInspectorPane({
   onStateChanged: () => void;
   onClose: () => void;
 }) {
-  const [viewMode, setViewMode] = useState<"excerpt" | "embed">("excerpt");
+  const [viewMode, setViewMode] = useState<"document" | "diff">("document");
   const [comment, setComment] = useState("");
   const [actionMsg, setActionMsg] = useState("");
   const [actionErr, setActionErr] = useState("");
@@ -72,75 +72,106 @@ export function DocumentInspectorPane({
     }
   }
 
+  const matchedExcerpt = (docData?.highlighted_excerpt || "").trim();
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="drawer-panel" style={{ width: "min(620px, 100vw)" }} onClick={(e) => e.stopPropagation()}>
         <div className="between" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: "1px solid var(--line)" }}>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="muted" style={{ fontSize: 11, fontWeight: 600 }}>
-              VERIFIED SOURCE INSPECTOR
+              DOCUMENT REVIEW
             </div>
-            <h3 style={{ margin: "2px 0 0", fontSize: 15 }}>{selectedCite}</h3>
+            <h3 style={{ margin: "2px 0 0", fontSize: 15, overflow: "hidden", textOverflow: "ellipsis" }}>
+              {selectedCite}
+            </h3>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close inspector" title="Close">
             <CloseIcon size={17} />
           </button>
         </div>
 
-        {loading && <div className="muted">Verifying permissions &amp; loading source...</div>}
+        {loading && <div className="muted">Verifying permissions &amp; loading document...</div>}
 
         {!loading && docData && !docData.allowed && (
           <div className="card card-bad">
             <div className="badge bad" style={{ marginBottom: 6 }}>
-              403 · Access Denied
+              Access restricted
             </div>
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>Restricted Document</div>
-            <div style={{ fontSize: 13 }}>{docData.reason}</div>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>You don&apos;t have access to this document. Ask the owner.</div>
             <div className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
-              <b>Contact / Owner:</b> {docData.fallback_owner}
+              <b>Owner:</b> {docData.fallback_owner}
             </div>
           </div>
         )}
 
         {!loading && docData && docData.allowed && (
           <div>
-            <div className="row" style={{ marginBottom: 8 }}>
+            <div className="row" style={{ marginBottom: 10, gap: 6 }}>
               <span className="badge ok">Access Verified</span>
               <span className="badge">
                 {docData.doc_id} · Rev {docData.revision}
               </span>
               <span className="badge">{docData.status}</span>
-              {docData.preview?.file_url && (
-                <a
-                  className="badge"
-                  style={{ textDecoration: "none", color: "var(--ink)" }}
-                  href={fileHref(docData.preview.file_url.replace(/^\/file\//, ""), actor.user_id)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open Original ↗
-                </a>
-              )}
             </div>
 
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>{docData.title}</div>
-
-            <div className="row" style={{ marginBottom: 12 }}>
+            <div className="row" style={{ marginBottom: 12, gap: 6 }}>
               <button
-                className={`btn ${viewMode === "excerpt" ? "btn-primary" : ""}`}
-                onClick={() => setViewMode("excerpt")}
+                type="button"
+                className={`btn ${viewMode === "document" ? "btn-primary" : ""}`}
+                onClick={() => setViewMode("document")}
+              >
+                Document View
+              </button>
+              <button
+                type="button"
+                className={`btn ${viewMode === "diff" ? "btn-primary" : ""}`}
+                onClick={() => setViewMode("diff")}
               >
                 Excerpts &amp; Diff
               </button>
-              <button
-                className={`btn ${viewMode === "embed" ? "btn-primary" : ""}`}
-                onClick={() => setViewMode("embed")}
-              >
-                Document Preview
-              </button>
             </div>
 
-            {viewMode === "excerpt" && (
+            {viewMode === "document" && (
+              <div className="doc-paper">
+                <div className="doc-paper-head">
+                  <h4 className="doc-paper-title">{docData.title || docData.doc_id}</h4>
+                  <div className="doc-paper-meta">
+                    {docData.tool_name && <>Source: <b>{docData.tool_name}</b> · </>}
+                    Document ID: <span className="mono">{docData.doc_id}</span> · Revision: <b>{docData.revision}</b> · Status: <b>{docData.status}</b>
+                    {docData.release_date ? ` · Released: ${docData.release_date}` : ""}
+                    {docData.released_by ? ` · Released / Approved by: ${docData.released_by}` : ""}
+                    {docData.updated_by && docData.updated_by !== docData.released_by ? ` · Changed by: ${docData.updated_by}` : ""}
+                  </div>
+                </div>
+
+                {docData.passages && docData.passages.length > 0 ? (
+                  docData.passages.map((p, i) => {
+                    const isMatched = Boolean(matchedExcerpt && p.text.trim() === matchedExcerpt);
+                    return (
+                      <div key={i} className={`doc-paper-section ${isMatched ? "matched" : ""}`}>
+                        <div className="doc-paper-sec-title">
+                          {p.section} {p.label ? `· ${p.label}` : ""}
+                          {isMatched && <span className="badge ok" style={{ marginLeft: 8, fontSize: 10 }}>Cited section</span>}
+                        </div>
+                        <div className="doc-paper-sec-body">
+                          <HighlightText text={p.text} terms={docData.highlight_terms || []} />
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="doc-paper-section matched">
+                    <div className="doc-paper-sec-title">Released Record</div>
+                    <div className="doc-paper-sec-body">
+                      <HighlightText text={matchedExcerpt || docData.title || ""} terms={docData.highlight_terms || []} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {viewMode === "diff" && (
               <div>
                 {docData.highlighted_excerpt && (
                   <div className="card card-ok" style={{ marginBottom: 10 }}>
@@ -215,59 +246,6 @@ export function DocumentInspectorPane({
                         </div>
                       )}
                   </div>
-                )}
-
-                {docData.passages && docData.passages.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>
-                      Document Sections ({docData.passages.length})
-                    </div>
-                    {docData.passages.slice(0, 20).map((p, i) => (
-                      <div
-                        key={i}
-                        style={{
-                          padding: 8,
-                          borderRadius: 7,
-                          border: "1px solid var(--line)",
-                          background: "var(--surface-soft)",
-                          fontSize: 12,
-                        }}
-                      >
-                        <div className="muted mono" style={{ fontSize: 11 }}>
-                          {p.section} {p.label ? `· ${p.label}` : ""}
-                        </div>
-                        <div style={{ whiteSpace: "pre-wrap" }}>
-                          <HighlightText text={p.text} terms={docData.highlight_terms || []} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {viewMode === "embed" && (
-              <div>
-                {docData.preview?.mode === "pdf_native" && docData.preview.file_url ? (
-                  <iframe
-                    className="pdf-frame"
-                    title={`Preview ${docData.doc_id}`}
-                    src={fileHref(docData.preview.file_url.replace(/^\/file\//, ""), actor.user_id)}
-                  />
-                ) : (
-                  <pre
-                    className="mono"
-                    style={{
-                      fontSize: 11.5,
-                      background: "var(--code-bg)",
-                      padding: 12,
-                      borderRadius: 8,
-                      overflowX: "auto",
-                      maxHeight: 420,
-                    }}
-                  >
-                    {docData.passages?.map((p) => `[${p.section}${p.label ? ` / ${p.label}` : ""}]\n${p.text}`).join("\n\n")}
-                  </pre>
                 )}
               </div>
             )}

@@ -4,6 +4,7 @@ import json
 import shutil
 import sqlite3
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -221,6 +222,26 @@ create table if not exists calendar_events (
     auto_prepared integer not null default 1,
     created_at text not null
 );
+
+create table if not exists feedback_logs (
+    id text primary key,
+    user_id text not null,
+    question text not null,
+    answer text not null,
+    rating text not null,
+    sources_json text not null default '[]',
+    data_mode text not null default 'Local model – internal data',
+    created_at text not null
+);
+
+create table if not exists unanswered_questions (
+    id text primary key,
+    user_id text not null,
+    question text not null,
+    reason text not null,
+    suggested_owner text not null,
+    created_at text not null
+);
 """
 
 
@@ -423,6 +444,53 @@ def update_tracked_parameter(param_id: str, current_value: float, status: str, s
         conn.commit()
 
 
+def record_feedback(
+    user_id: str,
+    question: str,
+    answer: str,
+    rating: str,
+    sources: list[str] | None = None,
+    data_mode: str = "Local model – internal data",
+) -> dict[str, Any]:
+    if rating not in ("up", "down"):
+        raise ValueError("rating must be up or down")
+    fid = f"FB-{uuid.uuid4().hex[:10].upper()}"
+    ts = now()
+    with _LOCK:
+        with get_db() as conn:
+            conn.execute(
+                """insert into feedback_logs (id, user_id, question, answer, rating, sources_json, data_mode, created_at)
+                   values (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (fid, user_id, question[:500], answer[:1000], rating, json.dumps(sources or []), data_mode, ts),
+            )
+            conn.commit()
+    return {"ok": True, "id": fid, "rating": rating, "created_at": ts}
+
+
+def record_unanswered_question(user_id: str, question: str, reason: str, suggested_owner: str) -> None:
+    qid = f"UNANS-{uuid.uuid4().hex[:10].upper()}"
+    with _LOCK:
+        with get_db() as conn:
+            conn.execute(
+                """insert or ignore into unanswered_questions (id, user_id, question, reason, suggested_owner, created_at)
+                   values (?, ?, ?, ?, ?, ?)""",
+                (qid, user_id, question[:500], reason, suggested_owner, now()),
+            )
+            conn.commit()
+
+
+def feedback_summary() -> dict[str, Any]:
+    with get_db() as conn:
+        fbs = [dict(r) for r in conn.execute("select * from feedback_logs order by created_at desc limit 50").fetchall()]
+        unans = [dict(r) for r in conn.execute("select * from unanswered_questions order by created_at desc limit 50").fetchall()]
+    return {
+        "thumbs_up": sum(1 for f in fbs if f["rating"] == "up"),
+        "thumbs_down": sum(1 for f in fbs if f["rating"] == "down"),
+        "feedback_logs": fbs,
+        "unanswered_questions": unans,
+    }
+
+
 def ensure_initialized() -> None:
     """Initialize baseline state and seed procedural memory on first boot."""
     with _LOCK:
@@ -484,6 +552,8 @@ def reset() -> None:
                 "processed_events",
                 "session_traces",
                 "calendar_events",
+                "feedback_logs",
+                "unanswered_questions",
             ):
                 conn.execute(f"delete from {tbl}")
             conn.commit()

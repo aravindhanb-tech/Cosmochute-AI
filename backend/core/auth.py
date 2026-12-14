@@ -33,14 +33,17 @@ def seed_auth_users() -> None:
     ts = now()
     primary_ids = set()
     with get_db() as conn:
+        cols = {r["name"] for r in conn.execute("pragma table_info(auth_users)").fetchall()}
+        if "display_name" not in cols:
+            conn.execute("alter table auth_users add column display_name text")
         for u in users():
             if not u.get("is_primary_role", False):
                 continue
             uid = u["user_id"]
             primary_ids.add(uid)
             email = u.get("email", f"{uid}@cosmochute.com").lower()
-            existing = conn.execute("select user_id, email from auth_users where user_id = ?", (uid,)).fetchone()
-            if existing and existing["email"].lower() == email:
+            existing = conn.execute("select user_id from auth_users where user_id = ?", (uid,)).fetchone()
+            if existing:
                 continue
             salt_hex = secrets.token_hex(16)
             raw_code = _DEFAULT_PASSCODES.get(uid, "Cosmo-2026!")
@@ -149,11 +152,12 @@ def login(identifier: str, passcode: str) -> dict[str, Any]:
         emit("audit", f"AUTH DENY: Failed sign-in attempt for {row['role']}")
         raise PermissionError("Invalid work email or password.")
 
+    display = row["display_name"] if ("display_name" in row.keys() and row["display_name"]) else row["role"]
     user_obj = {
         "user_id": row["user_id"],
         "handle": handle_for(row["email"], row["user_id"]),
         "email": row["email"],
-        "name": row["role"],
+        "name": display,
         "role": row["role"],
         "team_space": row["team_space"],
         "team_space_label": row["team_space_label"],
@@ -169,4 +173,74 @@ def login(identifier: str, passcode: str) -> dict[str, Any]:
     token = issue_token(user_obj)
     append_audit(user_obj["user_id"], user_obj["team_space"], "login", "auth_users", "ALLOW", f"Signed in as {user_obj['role']}")
     emit("audit", f"Signed in: {user_obj['role']} ({user_obj['email']})")
+    return {"ok": True, "token": token, "user": user_obj}
+
+
+def update_profile(
+    user_id: str,
+    display_name: str | None = None,
+    new_email: str | None = None,
+    current_password: str | None = None,
+    new_password: str | None = None,
+) -> dict[str, Any]:
+    """Update signed-in user's display name, email, and/or password cleanly in `auth_users`."""
+    seed_auth_users()
+    with get_db() as conn:
+        row = conn.execute("select * from auth_users where user_id = ? and is_active = 1", (user_id,)).fetchone()
+        if not row:
+            raise PermissionError("User account not found.")
+
+        next_email = row["email"]
+        if new_email is not None and new_email.strip():
+            cand_email = new_email.strip().lower()
+            if "@" not in cand_email:
+                raise ValueError("Please enter a valid work email address.")
+            conflict = conn.execute(
+                "select user_id from auth_users where lower(email) = ? and user_id != ?",
+                (cand_email, user_id),
+            ).fetchone()
+            if conflict:
+                raise ValueError("That email is already assigned to another account.")
+            next_email = cand_email
+
+        next_name = row["display_name"] if ("display_name" in row.keys() and row["display_name"]) else row["role"]
+        if display_name is not None and display_name.strip():
+            next_name = display_name.strip()
+
+        next_hash = row["password_hash"]
+        next_salt = row["salt"]
+        if new_password:
+            if not current_password:
+                raise PermissionError("Enter your current password to set a new password.")
+            if not hmac.compare_digest(_hash_password(current_password, row["salt"]), row["password_hash"]):
+                raise PermissionError("Current password is incorrect.")
+            if len(new_password.strip()) < 4:
+                raise ValueError("New password must be at least 4 characters.")
+            next_salt = secrets.token_hex(16)
+            next_hash = _hash_password(new_password.strip(), next_salt)
+
+        conn.execute(
+            "update auth_users set email = ?, display_name = ?, password_hash = ?, salt = ? where user_id = ?",
+            (next_email, next_name, next_hash, next_salt, user_id),
+        )
+        conn.commit()
+        updated = conn.execute("select * from auth_users where user_id = ?", (user_id,)).fetchone()
+
+    user_obj = {
+        "user_id": updated["user_id"],
+        "handle": handle_for(updated["email"], updated["user_id"]),
+        "email": updated["email"],
+        "name": updated["display_name"] or updated["role"],
+        "role": updated["role"],
+        "team_space": updated["team_space"],
+        "team_space_label": updated["team_space_label"],
+        "primary_interface": updated["primary_interface"],
+        "entra_role": updated["entra_role"],
+        "waypoint_role": updated["waypoint_role"],
+        "groups": json.loads(updated["groups_json"]),
+        "can_approve_stages": json.loads(updated["can_approve_stages_json"]),
+        "is_primary_role": True,
+    }
+    token = issue_token(user_obj)
+    append_audit(user_id, user_obj["team_space"], "update_profile", "auth_users", "ALLOW", f"Updated profile ({next_email})")
     return {"ok": True, "token": token, "user": user_obj}

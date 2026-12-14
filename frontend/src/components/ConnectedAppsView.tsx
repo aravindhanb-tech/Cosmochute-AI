@@ -1,1122 +1,1150 @@
 "use client";
 import { useState } from "react";
-import { apiGet, apiPost, fileHref } from "@/lib/api";
+import { fileHref } from "@/lib/api";
 import type {
   ApprovalDoc,
   CalendarMeeting,
   GitIssue,
   MergeRequest,
+  ProductTreeNode,
   RegisterRow,
+  RepoData,
   RoleUser,
-  TeamMember,
   TeamsCard,
+  TeamsMessage,
   ToolConnection,
+  ToolHistoryItem,
   TrackedParameter,
+  WaypointAllocations,
   WaypointCR,
+  WaypointInterface,
   WaypointMilestone,
-  WorkflowRecord,
+  WaypointProject,
+  WaypointRequirement,
 } from "@/lib/types";
 import { ToolAppIcon } from "./AppIcons";
+
+const TOOL_SPACE_NAMES: Record<string, string> = {
+  m365: "Microsoft 365 Space",
+  teams: "Microsoft Teams Space",
+  waypoint: "WayPoint Space",
+  gitlab: "GitLab Space",
+};
+
+function isBySignedInUser(actor: RoleUser, ...vals: (string | null | undefined)[]): boolean {
+  const keys = [actor.user_id, actor.handle || "", actor.email || "", actor.role, actor.name]
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => x.length >= 3);
+  return vals.some((v) => {
+    const low = (v || "").toLowerCase();
+    return low.length > 0 && keys.some((k) => low.includes(k));
+  });
+}
+
+function approversLabel(stages: ApprovalDoc["stages"]): string {
+  const decided = stages
+    .filter((s) => s.by || s.decision)
+    .map((s) => `${s.name}: ${s.by || s.approver} (${s.decision || "Pending"})`);
+  if (decided.length > 0) return decided.join(" · ");
+  return stages.map((s) => `${s.name} (${s.approver})`).join(" → ");
+}
+
+function ToolHistoryTable({ items, emptyText }: { items: ToolHistoryItem[]; emptyText: string }) {
+  if (items.length === 0) {
+    return <div className="muted" style={{ fontSize: 12.5, padding: "12px 0" }}>{emptyText}</div>;
+  }
+  return (
+    <div className="table-scroll">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Action</th>
+            <th>Target</th>
+            <th>Details</th>
+            <th>Account</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((h) => (
+            <tr key={h.id}>
+              <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{h.timestamp}</td>
+              <td><span className="badge">{h.kind}</span></td>
+              <td className="mono" style={{ fontSize: 11.5 }}>{h.target}</td>
+              <td style={{ fontSize: 12 }}>{h.detail}</td>
+              <td className="muted mono" style={{ fontSize: 11 }}>{h.actor_email}</td>
+              <td>
+                <span className={`badge ${h.status === "DENY" || h.status === "Flagged" ? "bad" : "ok"}`}>
+                  {h.status}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function ConnectedAppsView({
   actor,
   tools,
-  workflows,
   selectedTool,
-  viewMode,
+  viewMode = "hub",
   onSelectTool,
   onViewModeChange,
-  onToggleConnect,
-  onOpenWorkflow,
-  onCreateAppWorkflow,
-  onAskPrompt,
-  teamDirectory,
   meetings,
-  milestones,
+  waypointProjects = [],
+  productTree = [],
+  waypointReqs = [],
+  waypointInterfaces = [],
+  waypointAllocations = null,
   crs,
   docs,
-  parameters,
   teamsCards,
+  teamsMessages = [],
   registerRows,
   mrs,
   issues,
-  repo,
-  onStateChanged,
+  repoData = { files: {}, codeowners: [] },
+  toolHistory = [],
 }: {
   actor: RoleUser;
   tools: ToolConnection[];
-  workflows: WorkflowRecord[];
   selectedTool: string;
-  viewMode: "hub" | "app";
+  viewMode?: "hub" | "app";
   onSelectTool: (id: string) => void;
-  onViewModeChange: (mode: "hub" | "app") => void;
-  onToggleConnect: (toolId: string, nextConnected: boolean) => Promise<void>;
-  onOpenWorkflow: (wfId: string) => void;
-  onCreateAppWorkflow: (toolId: string) => Promise<void>;
-  onAskPrompt: (prompt: string) => void;
-  teamDirectory: TeamMember[];
+  onViewModeChange?: (mode: "hub" | "app") => void;
+  onToggleConnect?: (toolId: string, nextConnected: boolean) => Promise<void>;
+  onAskToolInChat?: (toolId: string, prompt?: string) => void;
   meetings: CalendarMeeting[];
-  milestones: WaypointMilestone[];
+  milestones?: WaypointMilestone[];
+  waypointProjects?: WaypointProject[];
+  productTree?: ProductTreeNode[];
+  waypointReqs?: WaypointRequirement[];
+  waypointInterfaces?: WaypointInterface[];
+  waypointAllocations?: WaypointAllocations | null;
   crs: WaypointCR[];
   docs: ApprovalDoc[];
-  parameters: TrackedParameter[];
+  parameters?: TrackedParameter[];
   teamsCards: TeamsCard[];
+  teamsMessages?: TeamsMessage[];
   registerRows: RegisterRow[];
   mrs: MergeRequest[];
   issues: GitIssue[];
-  repo: Record<string, string>;
-  onStateChanged: () => void;
+  repoData?: RepoData;
+  toolHistory?: ToolHistoryItem[];
+  onRefresh?: () => void;
 }) {
-  const [busyTool, setBusyTool] = useState<string | null>(null);
-  const [commentMap, setCommentMap] = useState<Record<string, string>>({});
-  const [teamsMsg, setTeamsMsg] = useState("");
-  const [actionMsg, setActionMsg] = useState("");
-  const [actionErr, setActionErr] = useState("");
-  const [m365Section, setM365Section] = useState<string>("All");
-  const [newCallTitle, setNewCallTitle] = useState("");
-  const [newCallTime, setNewCallTime] = useState("Today · Anytime");
-  const [bookingBusy, setBookingBusy] = useState(false);
+  const [m365Tab, setM365Tab] = useState<"all" | "released" | "approvals" | "history">("all");
+  const [teamsTab, setTeamsTab] = useState<"all" | "chats" | "meetings" | "cards" | "history">("all");
+  const [wpTab, setWpTab] = useState<"requirements" | "crns" | "tree" | "interfaces" | "history">("requirements");
+  const [glTab, setGlTab] = useState<"work" | "repos" | "history">("work");
+  const [cardFilters, setCardFilters] = useState<Record<string, string>>({
+    m365: "all",
+    teams: "all",
+    waypoint: "all",
+    gitlab: "all",
+  });
 
-  // Direct in-app Microsoft 365 Word Editor state
-  const [wordDocId, setWordDocId] = useState("KR-ICD-MECH-001");
-  const [wordRev, setWordRev] = useState("D");
-  const [wordTitle, setWordTitle] = useState("Mechanical Interface Control Document");
-  const [wordBody, setWordBody] = useState("1. Engineering Updates\nFastener torque F-25 updated per thermal housing review.\nReview required with @system1 and @ai.");
-  const [wordAccess, setWordAccess] = useState("general");
-  const [wordMentions, setWordMentions] = useState<string[]>([]);
-  const [wordBusy, setWordBusy] = useState(false);
-  const [wordLoadedBy, setWordLoadedBy] = useState("");
-
-  async function handleOpenWordEditor(r: RegisterRow) {
-    setActionErr("");
-    setActionMsg("");
-    try {
-      const data = await apiGet<{
-        doc_id: string;
-        revision: string;
-        title: string;
-        access_group: string;
-        released_by?: string;
-        released_by_handle?: string;
-        body_text: string;
-      }>(`/api/m365/doc?doc_id=${encodeURIComponent(r.doc_id)}&revision=${encodeURIComponent(r.revision)}`, actor.user_id);
-      setWordDocId(data.doc_id);
-      setWordRev(data.revision);
-      setWordTitle(data.title);
-      setWordAccess(data.access_group || "general");
-      setWordBody(data.body_text);
-      setWordLoadedBy(data.released_by ? `${data.released_by} (${data.released_by_handle || ""})` : "");
-      setM365Section("Word Editor");
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : "Could not open document in Word editor");
-    }
-  }
-
-  async function handleSaveWordDoc(routeApproval: boolean) {
-    if (!wordDocId.trim() || !wordRev.trim() || wordBusy) return;
-    setWordBusy(true);
-    setActionErr("");
-    setActionMsg("");
-    try {
-      const res = await apiPost<{ ok: boolean; mode: string; released_by: string }>("/api/m365/doc/save", {
-        user: actor.user_id,
-        doc_id: wordDocId.trim(),
-        revision: wordRev.trim(),
-        title: wordTitle.trim() || wordDocId.trim(),
-        body_text: wordBody,
-        data_class: wordAccess,
-        route_approval: routeApproval,
-        mentioned_handles: wordMentions,
-      });
-      setActionMsg(
-        routeApproval
-          ? `Submitted ${wordDocId} Rev ${wordRev} from Word editor into approval queue (${res.released_by}).`
-          : `Saved ${wordDocId} Rev ${wordRev}.docx directly in Microsoft 365 & synced across connected tools (${res.released_by}).`
-      );
-      onStateChanged();
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : "Failed to save Word document");
-    } finally {
-      setWordBusy(false);
-    }
-  }
-
-  function toggleWordMention(handle: string) {
-    setWordMentions((prev) => (prev.includes(handle) ? prev.filter((x) => x !== handle) : [...prev, handle]));
-  }
-
-  async function handleBookM365Call(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newCallTitle.trim() || bookingBusy) return;
-    setBookingBusy(true);
-    setActionErr("");
-    try {
-      await apiPost("/api/calendar/book", {
-        user: actor.user_id,
-        title: newCallTitle.trim(),
-        meeting_time: newCallTime.trim() || "Anytime",
-        day_scope: "Today",
-      });
-      setNewCallTitle("");
-      setActionMsg("Call booked and meeting brief prepared automatically.");
-      onStateChanged();
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : "Failed to book call");
-    } finally {
-      setBookingBusy(false);
-    }
-  }
-
-  // M365 SharePoint draft upload state (clean upload without milestone clutter)
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [docId, setDocId] = useState("KR-ICD-MECH-001");
-  const [revision, setRevision] = useState("D");
-  const [uploadTitle, setUploadTitle] = useState("Mechanical Interface Control Document");
-  const [dataClass, setDataClass] = useState("general");
-
-  // GitLab quick MR state
-  const repoFiles = Object.keys(repo);
-  const [selectedFile, setSelectedFile] = useState(repoFiles[0] || "config/torque_table.yaml");
-  const [content, setContent] = useState((repo[repoFiles[0] || "config/torque_table.yaml"] || "").replace("F-25: 6.0", "F-25: 6.5"));
-  const [branch, setBranch] = useState("fix/f25-torque-rev-d");
-  const [mrTitle, setMrTitle] = useState("Update F-25 torque to 6.5 Nm per ICD Rev D");
-  const [mrDesc, setMrDesc] = useState("Requirement KR-MECH-005 · Document KR-ICD-MECH-001 Rev D");
-
-  // Active company tools only
   const coreTools = tools.filter((t) => t.builtin !== false);
   const activeTool = coreTools.find((t) => t.tool_id === selectedTool) || coreTools[0];
+  const connectedCount = coreTools.filter((t) => t.connected).length;
 
-  async function handleConnectToggle(t: ToolConnection) {
-    setBusyTool(t.tool_id);
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await onToggleConnect(t.tool_id, !t.connected);
-      setActionMsg(
-        !t.connected
-          ? `Connected ${t.name} automatically with ${actor.email || actor.user_id}.`
-          : `Disconnected ${t.name}.`
-      );
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Connection update failed");
-    } finally {
-      setBusyTool(null);
+  const historyFor = (toolId: string) =>
+    toolHistory.filter((h) => h.tool_id === toolId || h.tool_id === "all");
+
+  function toolFilters(toolId: string): { id: string; label: string }[] {
+    const hasRestricted = actor.groups?.includes("restricted");
+    if (toolId === "m365") {
+      return [
+        { id: "all", label: "All" },
+        { id: "released", label: "Released" },
+        { id: "revisions", label: "Revisions" },
+        { id: "approvals", label: "Approvals" },
+        ...(hasRestricted ? [{ id: "restricted", label: "Restricted" }] : []),
+        { id: "general", label: "General" },
+      ];
     }
+    if (toolId === "teams") {
+      return [
+        { id: "all", label: "All" },
+        { id: "chats", label: "Channel Chats" },
+        { id: "meetings", label: "Meetings" },
+        { id: "cards", label: "Cards" },
+      ];
+    }
+    if (toolId === "waypoint") {
+      return [
+        { id: "all", label: "All" },
+        { id: "crs", label: "CRNs" },
+        { id: "requirements", label: "Requirements" },
+        { id: "tree", label: "Product Tree" },
+        { id: "interfaces", label: "Interfaces" },
+      ];
+    }
+    if (toolId === "gitlab") {
+      return [
+        { id: "all", label: "All" },
+        { id: "mrs", label: "Merge Requests" },
+        { id: "issues", label: "Issues" },
+        { id: "repos", label: "Files" },
+      ];
+    }
+    return [{ id: "all", label: "All" }];
   }
 
-  async function postTeamsUpdate(e: React.FormEvent) {
-    e.preventDefault();
-    if (!teamsMsg.trim()) return;
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await apiPost("/api/teams/post", { user: actor.user_id, message: teamsMsg });
-      setTeamsMsg("");
-      setActionMsg("Posted message to Microsoft Teams channel.");
-      onStateChanged();
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : "Failed to post message");
+  function toolBriefRows(
+    toolId: string,
+    filterId: string
+  ): {
+    summary: string;
+    items: { id: string; title: string; meta: string; status: string; tone: "ok" | "warn" | "bad" | "neutral" }[];
+  } {
+    if (toolId === "m365") {
+      const pendingList = docs.filter((d) => d.status !== "Approved" && d.status !== "Rejected");
+      const allApprovalItems = docs.map((d) => ({
+        id: `app-${d.id}`,
+        group: d.data_class || "general",
+        title: `${d.doc_id} Rev ${d.revision} · ${d.title}`,
+        meta: `Submitted by ${d.submitted_by} · ${d.submitted}`,
+        status: d.status,
+        tone: (d.status === "Approved" ? "ok" : d.status === "Rejected" ? "bad" : "warn") as "ok" | "warn" | "bad",
+      }));
+      const allRegItems = registerRows.map((r) => ({
+        id: `reg-${r.doc_id}-${r.revision}`,
+        group: r.access_group || "general",
+        title: `${r.doc_id} Rev ${r.revision} · ${r.title}`,
+        meta: `Released by ${r.released_by || "Engineering Lead"} · ${r.release_date}`,
+        status: r.status,
+        tone: "ok" as const,
+      }));
+      const revItems = [
+        ...registerRows.map((r) => ({
+          id: `rev-${r.doc_id}-${r.revision}`,
+          group: r.access_group || "general",
+          title: `${r.doc_id} · Rev ${r.revision} (${r.access_group})`,
+          meta: r.updated_by && r.updated_by !== r.released_by
+            ? `Updated by ${r.updated_by} · Released by ${r.released_by}`
+            : `Released by ${r.released_by || "Engineering Lead"} · ${r.release_date}`,
+          status: `Rev ${r.revision}`,
+          tone: "ok" as const,
+        })),
+        ...docs.map((d) => ({
+          id: `drev-${d.id}`,
+          group: d.data_class || "general",
+          title: `${d.doc_id} · Draft Rev ${d.revision}`,
+          meta: `Submitted by ${d.submitted_by}`,
+          status: d.status,
+          tone: "warn" as const,
+        })),
+      ];
+
+      let items = [...allApprovalItems, ...allRegItems];
+      if (filterId === "released") items = allRegItems;
+      else if (filterId === "revisions") items = revItems;
+      else if (filterId === "approvals") items = allApprovalItems;
+      else if (filterId === "restricted") items = items.filter((x) => x.group === "restricted");
+      else if (filterId === "general") items = items.filter((x) => x.group === "general");
+
+      return {
+        summary: `${registerRows.length} doc(s) · ${pendingList.length} pending`,
+        items,
+      };
     }
+
+    if (toolId === "teams") {
+      const chatItems = teamsMessages.map((m) => ({
+        id: m.msg_id,
+        title: `${m.channel} · ${m.sender_handle}: ${m.text}`,
+        meta: `${m.sender_name} · ${m.timestamp}`,
+        status: m.reply_by_ai ? "AI Replied" : "Channel Chat",
+        tone: (m.reply_by_ai ? "ok" : "neutral") as "ok" | "neutral",
+      }));
+      const mItems = meetings.map((m) => ({
+        id: m.meeting_id,
+        title: m.title,
+        meta: `Organizer: ${m.organizer} · ${m.platform}`,
+        status: m.time,
+        tone: "ok" as const,
+      }));
+      const cItems = teamsCards.map((c) => ({
+        id: c.card_id,
+        title: c.title.replace(/^Automation:\s*/i, ""),
+        meta: `Target: ${c.target_role} · ${c.created_at}`,
+        status: c.status,
+        tone: "neutral" as const,
+      }));
+      let items = [...chatItems, ...mItems, ...cItems];
+      if (filterId === "chats") items = chatItems;
+      else if (filterId === "meetings") items = mItems;
+      else if (filterId === "cards") items = cItems;
+      return {
+        summary: `${teamsMessages.length} chat(s) · ${meetings.length} call(s) · ${teamsCards.length} card(s)`,
+        items,
+      };
+    }
+
+    if (toolId === "waypoint") {
+      const crItems = crs.map((cr) => ({
+        id: cr.cr_id,
+        title: `${cr.crn_label || cr.cr_id} (${(cr.change_type || "deviation").toUpperCase()}) · ${cr.req_id}`,
+        meta: cr.reason || cr.diff.delta_summary || cr.title,
+        status: cr.status,
+        tone: (cr.status === "Committed" || cr.status === "Submitted" ? "ok" : cr.status === "Rejected" ? "bad" : "warn") as "ok" | "warn" | "bad",
+      }));
+      const reqItems = waypointReqs.map((r) => ({
+        id: r.req_id,
+        title: `${r.req_id} · ${r.title}`,
+        meta: r.shall_statement || `${r.subsystem} · Rev ${r.revision}`,
+        status: `${r.compliance_status || "C"} · ${r.verification_status || "open"}`,
+        tone: (r.compliance_status === "NC" ? "warn" : "ok") as "ok" | "warn",
+      }));
+      const treeItems = productTree.map((n) => ({
+        id: n.node_id,
+        title: `${n.node_level} · ${n.node_id} · ${n.name}`,
+        meta: `Owner: ${n.owner_role} · ${n.links?.length || 0} linked doc(s)`,
+        status: n.node_level,
+        tone: "neutral" as const,
+      }));
+      const icdItems = waypointInterfaces.map((ic) => ({
+        id: ic.icd_id,
+        title: `${ic.icd_id} · ${ic.from_node_id} → ${ic.to_node_id}`,
+        meta: `${ic.interface_type} · Maturity: ${ic.maturity_rating} · Criticality: ${ic.criticality_rating}`,
+        status: ic.status,
+        tone: (ic.status === "baselined" ? "ok" : "warn") as "ok" | "warn",
+      }));
+      let items = [...crItems, ...reqItems, ...treeItems, ...icdItems];
+      if (filterId === "crs") items = crItems;
+      else if (filterId === "requirements") items = reqItems;
+      else if (filterId === "tree") items = treeItems;
+      else if (filterId === "interfaces") items = icdItems;
+      return {
+        summary: `${waypointReqs.length} reqs · ${crs.length} CRNs · ${productTree.length} nodes`,
+        items,
+      };
+    }
+
+    if (toolId === "gitlab") {
+      const mrItems = mrs.map((m) => ({
+        id: m.id,
+        title: `MR ${m.id} · ${m.title}`,
+        meta: `Author: ${m.author} · ${m.branch}`,
+        status: m.status,
+        tone: (m.status === "Merged" ? "ok" : "warn") as "ok" | "warn",
+      }));
+      const issueItems = issues.map((iss) => ({
+        id: iss.id,
+        title: `${iss.id} · ${iss.title}`,
+        meta: iss.created,
+        status: "Open",
+        tone: "warn" as const,
+      }));
+      const repoItems = Object.keys(repoData?.files || {}).map((fp) => ({
+        id: `file-${fp}`,
+        title: fp,
+        meta: "Protected main · CODEOWNERS tracked",
+        status: "Tracked",
+        tone: "ok" as const,
+      }));
+      let items = [...mrItems, ...issueItems, ...repoItems];
+      if (filterId === "mrs") items = mrItems;
+      else if (filterId === "issues") items = issueItems;
+      else if (filterId === "repos") items = repoItems;
+      return {
+        summary: `${mrs.length} MR(s) · ${issues.length} issue(s) · ${Object.keys(repoData?.files || {}).length} file(s)`,
+        items,
+      };
+    }
+
+    return { summary: "", items: [] };
   }
 
-  async function handleM365Upload() {
-    if (!uploadFile) {
-      setActionErr("Select a .docx or .pdf document first.");
-      return;
+  function roleToolOverview(toolId: string): string {
+    const hasRestricted = actor.groups?.includes("restricted");
+    if (toolId === "m365") {
+      return hasRestricted
+        ? `SharePoint access for ${actor.role}: inspect released general & restricted specs, revisions, and sign-offs.`
+        : `Scoped SharePoint access for ${actor.role}: inspect released specs and revisions in ${actor.team_space_label}.`;
     }
-    setActionErr("");
-    setActionMsg("");
-    try {
-      const b64 = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-        reader.readAsDataURL(uploadFile);
-      });
-      await apiPost("/api/upload", {
-        user: actor.user_id,
-        filename: uploadFile.name,
-        data: b64,
-        doc_id: docId,
-        revision,
-        data_class: dataClass,
-        title: uploadTitle,
-      });
-      setUploadFile(null);
-      setActionMsg(`Uploaded ${uploadFile.name} to Microsoft 365 / SharePoint workflow.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Upload failed");
+    if (toolId === "teams") {
+      return `Teams workspace for ${actor.role}: read live channel messages, AI replies, meetings & Adaptive Cards.`;
     }
+    if (toolId === "waypoint") {
+      const wpRole = waypointAllocations?.waypoint_role || "viewer";
+      return `WayPoint (${wpRole}): browse Product Tree L-1–L6, read-only requirements, ICDs & Deviation/Waiver CRNs.`;
+    }
+    if (toolId === "gitlab") {
+      return `GitLab connector for ${actor.role}: inspect Merge Requests, CI checks, CODEOWNERS & synced CR issues.`;
+    }
+    return "";
   }
 
-  async function inspectDoc(id: string) {
-    setActionErr("");
-    try {
-      await apiPost("/api/approvals/inspect", { user: actor.user_id, id });
-      setActionMsg(`Inspected revision diff for ${id}.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Failed to inspect diff");
-    }
-  }
-
-  async function decideDoc(id: string, action: "approve" | "reject") {
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await apiPost("/api/decide", {
-        user: actor.user_id,
-        id,
-        action,
-        comment: commentMap[id] || "",
-      });
-      setActionMsg(`Document ${id} ${action === "approve" ? "approved" : "rejected"}.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Action failed");
-    }
-  }
-
-  async function inspectCr(crId: string) {
-    setActionErr("");
-    try {
-      await apiPost("/api/waypoint/inspect", { user: actor.user_id, cr_id: crId });
-      setActionMsg(`Inspected WayPoint diff for ${crId}.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Failed to inspect CR");
-    }
-  }
-
-  async function decideCr(crId: string, action: "approve" | "reject") {
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await apiPost("/api/waypoint/decide", {
-        user: actor.user_id,
-        cr_id: crId,
-        action,
-        comment: commentMap[crId] || "",
-      });
-      setActionMsg(`WayPoint ${crId} ${action === "approve" ? "approved & committed" : "rejected"}.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Decision failed");
-    }
-  }
-
-  async function openMr() {
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await apiPost("/api/mrs", {
-        user: actor.user_id,
-        branch,
-        title: mrTitle,
-        description: mrDesc,
-        changes: { [selectedFile]: content },
-      });
-      setActionMsg("Merge request opened in GitLab.");
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Failed to open MR");
-    }
-  }
-
-  async function mrAction(kind: "approve" | "merge", id: string) {
-    setActionErr("");
-    setActionMsg("");
-    try {
-      await apiPost(`/api/mrs/${kind}`, { user: actor.user_id, id });
-      setActionMsg(`Merge request ${id} ${kind === "approve" ? "approved" : "merged"}.`);
-      onStateChanged();
-    } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "MR action failed");
-    }
-  }
-
+  /* ======================== ALL TOOLS BRIEF HUB ======================== */
   if (viewMode === "hub") {
     return (
-      <div>
-        <div className="between" style={{ marginBottom: 14 }}>
-          <div>
-            <h2 style={{ margin: "0 0 2px", fontSize: 18 }}>Connected Tools &amp; Workspaces</h2>
-            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
-              Connected automatically to <span className="mono">{actor.email || actor.user_id}</span>. Select any tool to open its dedicated space.
-            </p>
+      <div className="apps-hub-shell">
+        <div className="between apps-hub-header">
+          <div className="row" style={{ gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, letterSpacing: "-0.02em" }}>
+              Connected Tools
+            </h2>
+            <span className="badge">{actor.email || actor.role}</span>
           </div>
           <span className="badge ok">
-            {coreTools.filter((t) => t.connected).length} / {coreTools.length} Connected
+            {connectedCount} / {coreTools.length} connected
           </span>
         </div>
 
-        {actionErr && <div className="badge bad" style={{ padding: "8px 10px", marginBottom: 10 }}>{actionErr}</div>}
-        {actionMsg && <div className="badge ok" style={{ padding: "8px 10px", marginBottom: 10 }}>{actionMsg}</div>}
-
-        <div className="grid-2" style={{ gap: 12 }}>
-          {coreTools.map((t) => (
-            <div
-              key={t.tool_id}
-              className="tool-app-card"
-              onClick={() => {
-                onSelectTool(t.tool_id);
-                onViewModeChange("app");
-              }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  onSelectTool(t.tool_id);
-                  onViewModeChange("app");
-                }
-              }}
-            >
-              <div className="between" style={{ marginBottom: 6 }}>
-                <div className="row" style={{ gap: 9 }}>
-                  <ToolAppIcon id={t.tool_id} size={24} />
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 14 }}>{t.name}</div>
-                    <div className="muted" style={{ fontSize: 11.5 }}>{t.subtitle}</div>
+        <div className="apps-grid">
+          {coreTools.map((t) => {
+            const activeF = cardFilters[t.tool_id] || "all";
+            const filters = toolFilters(t.tool_id);
+            const brief = toolBriefRows(t.tool_id, activeF);
+            const roleDesc = roleToolOverview(t.tool_id);
+            return (
+              <div key={t.tool_id} className="app-hub-card">
+                <div className="between" style={{ alignItems: "flex-start", gap: 8, flexShrink: 0 }}>
+                  <div className="row" style={{ gap: 9, alignItems: "center", minWidth: 0 }}>
+                    <ToolAppIcon id={t.tool_id} size={22} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {t.name}
+                      </div>
+                      <div className="muted" style={{ fontSize: 11 }}>{brief.summary}</div>
+                    </div>
                   </div>
+                  <span className="badge ok" style={{ flexShrink: 0 }}>
+                    SSO Linked
+                  </span>
                 </div>
-                <span className={`badge ${t.connected ? "ok" : ""}`}>
-                  {t.connected ? "Connected" : "Not connected"}
-                </span>
-              </div>
 
-              <p className="muted" style={{ fontSize: 12.5, margin: "6px 0 8px", lineHeight: 1.45 }}>
-                {t.description}
-              </p>
+                <div className="app-hub-desc">{roleDesc}</div>
 
-              {t.options && t.options.length > 0 && (
-                <div>
-                  <div className="muted" style={{ fontSize: 11, fontWeight: 600 }}>Available inside</div>
-                  <div className="tool-hub-options">
-                    {t.options.map((opt) => (
-                      <span key={opt} className="tool-option-pill">{opt}</span>
-                    ))}
-                  </div>
+                <div className="row" style={{ gap: 4, flexWrap: "wrap", flexShrink: 0 }}>
+                  {filters.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`filter-pill ${activeF === f.id ? "active" : ""}`}
+                      onClick={() => setCardFilters((prev) => ({ ...prev, [t.tool_id]: f.id }))}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
-              )}
 
-              <div className="between" style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ fontSize: 12, padding: "5px 11px" }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectTool(t.tool_id);
-                    onViewModeChange("app");
-                  }}
-                >
-                  Open space →
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${t.connected ? "" : "btn-ok"}`}
-                  style={{ fontSize: 11.5, padding: "4px 9px" }}
-                  disabled={busyTool === t.tool_id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleConnectToggle(t);
-                  }}
-                >
-                  {busyTool === t.tool_id ? "..." : t.connected ? "Disconnect" : "Connect"}
-                </button>
+                <div className="tool-card-scroll">
+                  {brief.items.length === 0 ? (
+                    <div
+                      className="muted"
+                      style={{
+                        padding: "10px",
+                        borderRadius: 8,
+                        border: "1px dashed var(--line)",
+                        fontSize: 12,
+                        textAlign: "center",
+                      }}
+                    >
+                      No items in this filter right now.
+                    </div>
+                  ) : (
+                    brief.items.map((it) => (
+                      <div
+                        key={it.id}
+                        style={{
+                          padding: "7px 9px",
+                          borderRadius: 8,
+                          border: "1px solid var(--line)",
+                          background: "var(--bg-subtle)",
+                          minWidth: 0,
+                        }}
+                      >
+                        <div className="between" style={{ gap: 8 }}>
+                          <span
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {it.title}
+                          </span>
+                          <span className={`badge ${it.tone === "neutral" ? "" : it.tone}`} style={{ fontSize: 10, flexShrink: 0 }}>
+                            {it.status}
+                          </span>
+                        </div>
+                        <div className="muted" style={{ fontSize: 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {it.meta}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="row" style={{ gap: 6, marginTop: "auto", paddingTop: 2, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ flex: 1, height: 30, fontSize: 12.5 }}
+                    onClick={() => {
+                      onSelectTool(t.tool_id);
+                      onViewModeChange?.("app");
+                    }}
+                  >
+                    Open {TOOL_SPACE_NAMES[t.tool_id]?.replace("Microsoft ", "") || "Space"}
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
-
-        {/* Connected Organization @Users Directory (All 7 System Accounts) */}
-        {teamDirectory.length > 0 && (
-          <div className="card" style={{ marginTop: 14, marginBottom: 0 }}>
-            <div className="between" style={{ marginBottom: 8 }}>
-              <div>
-                <h4 style={{ margin: 0, fontSize: 14 }}>Connected Organization Accounts ({teamDirectory.length} Users)</h4>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Every account is synced with its role permissions across Microsoft 365, Teams, WayPoint, and GitLab. Tag any teammate with <span className="mono">@handle</span>.
-                </div>
-              </div>
-              <span className="badge ok">All {teamDirectory.length} Active</span>
-            </div>
-            <div className="grid-2" style={{ gap: 8 }}>
-              {teamDirectory.map((tm) => (
-                <div key={tm.user_id} className="between" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--bg-subtle)" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="row" style={{ gap: 6 }}>
-                      <span className="badge ok mono">{tm.handle}</span>
-                      <b style={{ fontSize: 12.5 }}>{tm.role}</b>
-                    </div>
-                    <div className="muted mono" style={{ fontSize: 11, marginTop: 2 }}>
-                      {tm.email} · {tm.team_space_label}
-                    </div>
-                  </div>
-                  <span className="badge">{tm.waypoint_role}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     );
   }
 
+  /* ======================== FULL-WIDTH SINGLE TOOL SPACE ======================== */
+  const toolId = activeTool?.tool_id || "m365";
+  const accountEmail = activeTool?.account_email || actor.email || actor.user_id;
+  const entraRole = activeTool?.entra_role || actor.entra_role || actor.role;
+
+  const m365History = historyFor("m365");
+  const teamsHistory = historyFor("teams");
+  const wpHistory = historyFor("waypoint");
+  const gitlabHistory = historyFor("gitlab");
+
+  const combinedM365Rows = [
+    ...docs.map((d) => ({
+      key: `doc-${d.id}`,
+      docId: d.doc_id,
+      title: d.title,
+      revision: d.revision,
+      kind: d.status === "Approved" || d.status === "Rejected" ? "Approval Decision" : "Pending Sign-Off",
+      status: d.status,
+      tone: (d.status === "Approved" ? "ok" : d.status === "Rejected" ? "bad" : "warn") as "ok" | "warn" | "bad",
+      owner: `Submitted by ${d.submitted_by} · ${approversLabel(d.stages)}`,
+      date: d.submitted,
+      href: undefined as string | undefined,
+      mine: isBySignedInUser(actor, d.submitted_by, approversLabel(d.stages)),
+      bucket: "approvals" as const,
+    })),
+    ...registerRows.map((r) => ({
+      key: `reg-${r.doc_id}-${r.revision}`,
+      docId: r.doc_id,
+      title: r.title,
+      revision: r.revision,
+      kind: r.access_group === "restricted" ? "Restricted Spec" : "SharePoint Library",
+      status: r.status,
+      tone: "ok" as const,
+      owner:
+        r.updated_by && r.updated_by !== r.released_by
+          ? `${r.released_by || "Engineering Lead"} (Updated by ${r.updated_by})`
+          : r.released_by || "Engineering Lead",
+      date: r.release_date,
+      href: fileHref(r.file, actor.user_id),
+      mine: isBySignedInUser(actor, r.released_by, r.updated_by, r.released_by_email, r.released_by_handle),
+      bucket: "released" as const,
+    })),
+  ];
+  const visibleM365Rows =
+    m365Tab === "released"
+      ? combinedM365Rows.filter((r) => r.bucket === "released")
+      : m365Tab === "approvals"
+      ? combinedM365Rows.filter((r) => r.bucket === "approvals")
+      : combinedM365Rows;
+
+  const repoEntries = Object.entries(repoData?.files || {});
+  const codeowners = repoData?.codeowners || [];
+
   return (
-    <div>
-      {/* Dedicated Single-Tool Space Header */}
-      <div className="tool-space-bar">
-        <div className="row" style={{ gap: 10 }}>
+    <div className="tool-space-shell">
+      {/* Single Full-Width Tool Space Topbar */}
+      <div className="tool-space-topbar">
+        <div className="row" style={{ gap: 12, flexWrap: "wrap", minWidth: 0 }}>
           <button
             type="button"
             className="btn"
-            style={{ fontSize: 12, padding: "5px 10px" }}
-            onClick={() => onViewModeChange("hub")}
+            style={{ fontSize: 12 }}
+            onClick={() => onViewModeChange?.("hub")}
           >
             ← All Tools
           </button>
           {activeTool && (
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row" style={{ gap: 9, minWidth: 0 }}>
               <ToolAppIcon id={activeTool.tool_id} size={22} />
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15.5 }}>{activeTool.name}</div>
-                <div className="muted mono" style={{ fontSize: 11 }}>
-                  {activeTool.account_email} · {activeTool.entra_role}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: 16 }}>
+                  {TOOL_SPACE_NAMES[activeTool.tool_id] || activeTool.name}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Connected as <b>{actor.name || actor.role}</b> ({accountEmail}) · Entra Role: <b>{entraRole}</b>
+                  {activeTool.scopes?.length ? ` · Scopes: ${activeTool.scopes.join(", ")}` : ""}
                 </div>
               </div>
             </div>
           )}
         </div>
-
-        <div className="tool-switcher-pills">
-          {coreTools.map((t) => (
-            <button
-              key={t.tool_id}
-              type="button"
-              className={`tool-option-pill btn-mode ${activeTool?.tool_id === t.tool_id ? "active" : ""}`}
-              onClick={() => {
-                onSelectTool(t.tool_id);
-                setM365Section("All");
-              }}
-            >
-              <ToolAppIcon id={t.tool_id} size={13} />
-              <span>{t.tool_id === "m365" ? "Microsoft 365" : t.name.replace("Microsoft ", "")}</span>
-            </button>
-          ))}
-          {activeTool && (
-            <button
-              type="button"
-              className={`btn ${activeTool.connected ? "" : "btn-primary"}`}
-              style={{ fontSize: 11.5, padding: "4px 9px" }}
-              disabled={busyTool === activeTool.tool_id}
-              onClick={() => handleConnectToggle(activeTool)}
-            >
-              {busyTool === activeTool.tool_id ? "..." : activeTool.connected ? "Disconnect" : "Connect"}
-            </button>
-          )}
-        </div>
+        <span className="badge ok">SSO Linked</span>
       </div>
 
-      {/* Explicit Options Inside Active Tool */}
-      {activeTool && activeTool.connected && activeTool.options && activeTool.options.length > 0 && (
-        <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
-          <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>Available options:</span>
-          {activeTool.tool_id === "m365" ? (
-            ["All", ...activeTool.options].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`tool-option-pill btn-mode ${m365Section === opt ? "active" : ""}`}
-                onClick={() => setM365Section(opt)}
-              >
-                {opt}
-              </button>
-            ))
-          ) : (
-            activeTool.options.map((opt) => (
-              <span key={opt} className="tool-option-pill">{opt}</span>
-            ))
-          )}
-        </div>
-      )}
-
-      {actionErr && <div className="badge bad" style={{ padding: "8px 10px", marginBottom: 10 }}>{actionErr}</div>}
-      {actionMsg && <div className="badge ok" style={{ padding: "8px 10px", marginBottom: 10 }}>{actionMsg}</div>}
-
-      {/* Manual Live App Workspace */}
-      {activeTool && !activeTool.connected && (
-        <div className="card" style={{ textAlign: "center", padding: "32px 20px" }}>
-          <div style={{ display: "inline-flex", marginBottom: 10 }}>
-            <ToolAppIcon id={activeTool.tool_id} size={34} />
-          </div>
-          <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Connect {activeTool.name}</h3>
-          <p className="muted" style={{ maxWidth: 460, margin: "0 auto 14px", fontSize: 13 }}>
-            {activeTool.description}
-          </p>
-          <p className="muted" style={{ fontSize: 12, marginBottom: 16 }}>
-            Automatically links with your signed-in account <span className="mono">{actor.email || actor.user_id}</span> ({actor.entra_role}).
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busyTool === activeTool.tool_id}
-            onClick={() => handleConnectToggle(activeTool)}
-          >
-            Connect {activeTool.name} using login credentials
-          </button>
-        </div>
-      )}
-
-      {activeTool && activeTool.connected && activeTool.tool_id === "m365" && (
-        <div className="connected-workspace">
-          {(m365Section === "All" || m365Section === "Calendar & Meetings") && (
-            <div className="card">
-              <div className="between" style={{ marginBottom: 8 }}>
-                <h4 style={{ margin: 0 }}>Calendar &amp; Booked Calls ({meetings.length})</h4>
-                <span className="badge ok">24/7 Always-On Calendar</span>
-              </div>
-              <form onSubmit={handleBookM365Call} className="row" style={{ gap: 6, marginBottom: 10 }}>
-                <input
-                  className="input"
-                  style={{ flex: 1, minWidth: 160 }}
-                  placeholder="Book a call anytime (e.g. Thermal Margin Review)..."
-                  value={newCallTitle}
-                  onChange={(e) => setNewCallTitle(e.target.value)}
-                />
-                <input
-                  className="input"
-                  style={{ width: 140 }}
-                  placeholder="Time / Day"
-                  value={newCallTime}
-                  onChange={(e) => setNewCallTime(e.target.value)}
-                />
-                <button type="submit" className="btn btn-primary" disabled={bookingBusy}>
-                  {bookingBusy ? "Booking..." : "+ Book & Auto-Prep"}
-                </button>
-              </form>
-              {meetings.length === 0 ? (
-                <div className="muted" style={{ fontSize: 12.5 }}>No scheduled meetings in your scope today.</div>
-              ) : (
-                <div style={{ display: "grid", gap: 8 }}>
-                  {meetings.map((m) => (
-                    <div key={m.meeting_id} className="meeting-row">
-                      <div className="between">
-                        <div className="row" style={{ gap: 8 }}>
-                          <span className="badge mono">{m.time}</span>
-                          <b style={{ fontSize: 13 }}>{m.title}</b>
-                        </div>
-                        <span className="badge">{m.platform}</span>
-                      </div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        Organizer: {m.organizer} · {m.prep_note}
-                      </div>
-                      <div>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ fontSize: 11.5, padding: "3px 9px" }}
-                          onClick={() => onAskPrompt(m.prep_prompt)}
-                        >
-                          Prep brief in Chat →
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {(m365Section === "All" || m365Section === "Word Editor") && (
-            <div className="card">
-              <div className="between" style={{ marginBottom: 8 }}>
-                <div>
-                  <h4 style={{ margin: 0 }}>Microsoft 365 Word Editor (.docx)</h4>
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    Edit directly in Word inside CosmoChute — saves live to SharePoint &amp; syncs across Teams, WayPoint, and Audit
-                    {wordLoadedBy ? ` · Loaded from ${wordLoadedBy}` : ""}.
-                  </div>
-                </div>
+      {/* ================== MICROSOFT 365 SPACE (UNIFIED FULL-WIDTH) ================== */}
+      {toolId === "m365" && (
+        <>
+          <div className="tool-space-filters">
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "all", label: `All Documents (${combinedM365Rows.length})` },
+                  { id: "released", label: `SharePoint Library (${registerRows.length})` },
+                  { id: "approvals", label: `Approvals (${docs.length})` },
+                  { id: "history", label: `Your Activity (${m365History.length})` },
+                ] as const
+              ).map((t) => (
                 <button
+                  key={t.id}
                   type="button"
-                  className="btn"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => {
-                    setWordDocId("KR-ICD-MECH-002");
-                    setWordRev("A");
-                    setWordTitle("New Engineering Technical Note");
-                    setWordBody("1. Summary\nWrite specification updates directly in Word here.\n");
-                    setWordLoadedBy("");
-                  }}
+                  className={`filter-pill ${m365Tab === t.id ? "active" : ""}`}
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => setM365Tab(t.id)}
                 >
-                  + New Word Doc
+                  {t.label}
                 </button>
-              </div>
-              <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
-                <input className="input" placeholder="Document ID (e.g. KR-ICD-MECH-001)" value={wordDocId} onChange={(e) => setWordDocId(e.target.value)} />
-                <div className="row" style={{ gap: 6 }}>
-                  <input className="input" style={{ width: 90 }} placeholder="Rev" value={wordRev} onChange={(e) => setWordRev(e.target.value)} />
-                  <select className="select" style={{ flex: 1 }} value={wordAccess} onChange={(e) => setWordAccess(e.target.value)}>
-                    <option value="general">general access</option>
-                    <option value="restricted">restricted access</option>
-                  </select>
-                </div>
-              </div>
-              <input className="input" style={{ marginBottom: 8 }} placeholder="Document Title" value={wordTitle} onChange={(e) => setWordTitle(e.target.value)} />
-              <textarea
-                className="textarea"
-                rows={6}
-                placeholder="Write or edit Word (.docx) document paragraphs here..."
-                value={wordBody}
-                onChange={(e) => setWordBody(e.target.value)}
-              />
-              {teamDirectory.length > 0 && (
-                <div className="row" style={{ gap: 5, flexWrap: "wrap", marginTop: 8 }}>
-                  <span className="muted" style={{ fontSize: 11.5, fontWeight: 600 }}>Notify @user:</span>
-                  {teamDirectory.map((tm) => {
-                    const active = wordMentions.includes(tm.handle);
-                    return (
-                      <button
-                        key={tm.user_id}
-                        type="button"
-                        className={`tool-option-pill btn-mode ${active ? "active" : ""}`}
-                        onClick={() => toggleWordMention(tm.handle)}
-                        title={`${tm.role} (${tm.email})`}
-                      >
-                        {tm.handle}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <div className="row" style={{ gap: 8, marginTop: 10 }}>
-                <button type="button" className="btn btn-primary" disabled={wordBusy} onClick={() => handleSaveWordDoc(false)}>
-                  {wordBusy ? "Saving..." : "Save directly to Microsoft 365"}
-                </button>
-                <button type="button" className="btn" disabled={wordBusy} onClick={() => handleSaveWordDoc(true)}>
-                  Submit as Revision for Approval
-                </button>
-              </div>
-            </div>
-          )}
-
-          {(m365Section === "All" || m365Section === "Pending Approvals") && docs.length > 0 && (
-            <div className="card">
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Document Approvals ({docs.length})</h4>
-              {docs.map((d) => (
-                <div key={d.id} className="card" style={{ marginBottom: 8 }}>
-                  <div className="between">
-                    <b>{d.doc_id} Rev {d.revision} · {d.title}</b>
-                    <span className={`badge ${d.status === "Released" ? "ok" : d.status === "Rejected" ? "bad" : "warn"}`}>
-                      {d.status}
-                    </span>
-                  </div>
-                  <div className="row" style={{ margin: "8px 0" }}>
-                    {d.stages.map((s, idx) => (
-                      <span key={s.name} className={`badge ${s.decision === "Approved" ? "ok" : s.decision === "Rejected" ? "bad" : idx === d.stage && d.status === "Pending" ? "warn" : ""}`}>
-                        {idx + 1}. {s.name}: {s.decision || (idx === d.stage && d.status === "Pending" ? "Awaiting" : "Queued")}
-                      </span>
-                    ))}
-                  </div>
-                  <ul style={{ margin: "0 0 8px 18px", padding: 0, fontSize: 12.5 }}>
-                    {d.summary.map((item, i) => <li key={i}>{item}</li>)}
-                  </ul>
-                  <div className="row">
-                    <a className="btn" href={fileHref(d.file, actor.user_id)} target="_blank" rel="noreferrer">Open File</a>
-                    {d.status === "Pending" && (
-                      <>
-                        <button className="btn" onClick={() => inspectDoc(d.id)}>Inspect Diff</button>
-                        <input
-                          className="input"
-                          style={{ maxWidth: 210 }}
-                          placeholder="Review note..."
-                          value={commentMap[d.id] || ""}
-                          onChange={(e) => setCommentMap({ ...commentMap, [d.id]: e.target.value })}
-                        />
-                        <button className="btn btn-ok" onClick={() => decideDoc(d.id, "approve")}>Approve Stage</button>
-                        <button className="btn btn-bad" onClick={() => decideDoc(d.id, "reject")}>Reject</button>
-                      </>
-                    )}
-                  </div>
-                </div>
               ))}
             </div>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Site: <span className="mono">/sites/KestrelKR1</span>
+            </span>
+          </div>
+
+          {m365Tab === "history" ? (
+            <ToolHistoryTable
+              items={m365History}
+              emptyText={`No recorded SharePoint / Word actions yet for ${accountEmail}.`}
+            />
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Document</th>
+                    <th>Title</th>
+                    <th>Scope</th>
+                    <th>Rev</th>
+                    <th>Status</th>
+                    <th>Owner / Approved By</th>
+                    <th>Date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleM365Rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="muted" style={{ textAlign: "center", padding: 18 }}>
+                        No SharePoint items in this view for {actor.role}.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleM365Rows.map((r) => (
+                      <tr key={r.key}>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {r.href ? (
+                            <a href={r.href} target="_blank" rel="noreferrer" className="mono" style={{ color: "var(--accent)", fontWeight: 700 }}>
+                              {r.docId}
+                            </a>
+                          ) : (
+                            <span className="mono"><b>{r.docId}</b></span>
+                          )}
+                        </td>
+                        <td>
+                          <b>{r.title}</b>
+                          {r.mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Yours</span>}
+                        </td>
+                        <td><span className="badge">{r.kind}</span></td>
+                        <td className="mono">{r.revision}</td>
+                        <td><span className={`badge ${r.tone}`}>{r.status}</span></td>
+                        <td style={{ fontSize: 12 }}>{r.owner}</td>
+                        <td className="muted mono" style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>{r.date}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ================== MICROSOFT TEAMS SPACE (CHANNEL CHATS + CALLS + CARDS + HISTORY) ================== */}
+      {toolId === "teams" && (
+        <>
+          <div className="tool-space-filters">
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "all", label: `All Activity (${teamsMessages.length + meetings.length + teamsCards.length})` },
+                  { id: "chats", label: `Channel Chats (${teamsMessages.length})` },
+                  { id: "meetings", label: `Meetings & Calls (${meetings.length})` },
+                  { id: "cards", label: `Adaptive Cards (${teamsCards.length})` },
+                  { id: "history", label: `Your Activity (${teamsHistory.length})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`filter-pill ${teamsTab === t.id ? "active" : ""}`}
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => setTeamsTab(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Team Space: <b>{actor.team_space_label}</b>
+            </span>
+          </div>
+
+          {teamsTab === "history" && (
+            <ToolHistoryTable
+              items={teamsHistory}
+              emptyText={`No recorded Teams actions yet for ${accountEmail}.`}
+            />
           )}
 
-          {(m365Section === "All" || m365Section === "Document Library") && (
-            <div className="card">
-              <div className="between" style={{ marginBottom: 8 }}>
-                <h4 style={{ margin: 0 }}>Released Document Library</h4>
+          {(teamsTab === "all" || teamsTab === "chats") && (
+            <div className="teams-feed">
+              {teamsMessages.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12.5 }}>No channel messages in your Team Space scope.</div>
+              ) : (
+                teamsMessages.map((m) => {
+                  const mine = isBySignedInUser(actor, m.sender_id, m.sender_email, m.sender_handle);
+                  return (
+                    <div key={m.msg_id} className="teams-msg-row">
+                      <div className="between" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <div className="row" style={{ gap: 7, flexWrap: "wrap" }}>
+                          <span className="badge">{m.channel}</span>
+                          <span style={{ fontWeight: 700, fontSize: 13 }}>{m.sender_name}</span>
+                          <span className="mono muted" style={{ fontSize: 11.5 }}>{m.sender_handle} ({m.sender_email})</span>
+                          {mine && <span className="badge ok" style={{ fontSize: 10 }}>You</span>}
+                        </div>
+                        <span className="muted mono" style={{ fontSize: 11 }}>{m.timestamp}</span>
+                      </div>
+                      <div style={{ fontSize: 13, lineHeight: 1.5 }}>{m.text}</div>
+                      {m.reply_by_ai && (
+                        <div className="teams-ai-reply">
+                          <b>Cosmo Assistant in Teams:</b> {m.reply_by_ai}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {(teamsTab === "all" || teamsTab === "meetings") && meetings.length > 0 && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Meeting / Call</th>
+                    <th>Organizer</th>
+                    <th>Auto-Prepared Brief</th>
+                    <th>Channel</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {meetings.map((m) => (
+                    <tr key={m.meeting_id}>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}><b>{m.time}</b></td>
+                      <td><b>{m.title}</b></td>
+                      <td style={{ whiteSpace: "nowrap" }}>{m.organizer}</td>
+                      <td style={{ fontSize: 12 }}>{m.prep_note}</td>
+                      <td><span className="badge ok">{m.platform}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {(teamsTab === "all" || teamsTab === "cards") && teamsCards.length > 0 && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Adaptive Card</th>
+                    <th>Summary</th>
+                    <th>Target</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {teamsCards.map((c) => {
+                    const mine = isBySignedInUser(actor, c.target_role, c.title);
+                    return (
+                      <tr key={c.card_id}>
+                        <td>
+                          <b>{c.title}</b>
+                          {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Assigned</span>}
+                        </td>
+                        <td style={{ fontSize: 12 }}>{c.summary}</td>
+                        <td className="mono">{c.target_role}</td>
+                        <td><span className="badge">{c.status}</span></td>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{c.created_at}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ================== WAYPOINT SPACE (UNIFIED FULL-WIDTH) ================== */}
+      {toolId === "waypoint" && (
+        <>
+          <div className="tool-space-filters">
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "requirements", label: `Requirements (${waypointReqs.length})` },
+                  { id: "crns", label: `CRNs & Allocations (${crs.length})` },
+                  { id: "tree", label: `Product Tree L-1–L6 (${productTree.length})` },
+                  { id: "interfaces", label: `Interfaces / ICDs (${waypointInterfaces.length})` },
+                  { id: "history", label: `Your History (${wpHistory.length})` },
+                ] as const
+              ).map((tabItem) => (
                 <button
+                  key={tabItem.id}
                   type="button"
-                  className="btn"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => setM365Section("Word Editor")}
+                  className={`filter-pill ${wpTab === tabItem.id ? "active" : ""}`}
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => setWpTab(tabItem.id)}
                 >
-                  + Create / Edit in Word
+                  {tabItem.label}
                 </button>
-              </div>
+              ))}
+            </div>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Project: <b>{waypointProjects.map((p) => p.name).join(" / ") || "Kestrel KR-1"}</b> · Role: <b>{waypointAllocations?.waypoint_role || "viewer"}</b> · Owned nodes: <b>{waypointAllocations?.owned_nodes.length || 0}</b>
+            </span>
+          </div>
+
+          {wpTab === "requirements" && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Req ID</th>
+                    <th>Product Node</th>
+                    <th>Shall Statement</th>
+                    <th>Type</th>
+                    <th>Verification</th>
+                    <th>Compliance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {waypointReqs.map((r) => (
+                    <tr key={r.req_id}>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}><b>{r.req_id}</b></td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>{r.product_id || r.subsystem}</td>
+                      <td style={{ fontSize: 12, minWidth: 260 }}>{r.shall_statement || r.title}</td>
+                      <td><span className="badge">{r.req_type || "mechanical"}</span></td>
+                      <td style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>
+                        {(r.verification_methods || []).join(", ")} ({r.verification_status || "open"})
+                      </td>
+                      <td>
+                        <span className={`badge ${r.compliance_status === "NC" ? "warn" : "ok"}`}>
+                          {r.compliance_status || "C"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {wpTab === "crns" && (
+            <>
               <div className="table-scroll">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Doc ID</th>
-                      <th>Title</th>
-                      <th>Rev</th>
+                      <th>CRN</th>
+                      <th>Type</th>
+                      <th>Requirement</th>
+                      <th>Reason / Delta</th>
+                      <th>Artifact</th>
+                      <th>Raised By</th>
                       <th>Status</th>
-                      <th>Released / Updated By</th>
-                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {registerRows.map((r) => (
-                      <tr key={`${r.doc_id}-${r.revision}`}>
-                        <td className="mono" style={{ whiteSpace: "nowrap" }}>{r.doc_id}</td>
-                        <td>{r.title}</td>
-                        <td style={{ whiteSpace: "nowrap" }}>{r.revision}</td>
-                        <td style={{ whiteSpace: "nowrap" }}><span className={`badge ${r.status === "Released" ? "ok" : ""}`}>{r.status}</span></td>
-                        <td style={{ whiteSpace: "nowrap", fontSize: 12 }}>
-                          <span className="badge mono" style={{ marginRight: 5 }}>{r.released_by_handle || "@ai"}</span>
-                          <span className="muted">{r.released_by || "Systems / AI Engineer"}</span>
-                        </td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <div className="row" style={{ gap: 6 }}>
-                            <button
-                              type="button"
-                              className="btn"
-                              style={{ fontSize: 11, padding: "3px 8px" }}
-                              onClick={() => handleOpenWordEditor(r)}
-                            >
-                              Edit in Word
-                            </button>
-                            <a href={fileHref(r.file, actor.user_id)} target="_blank" rel="noreferrer">Open</a>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {crs.map((cr) => {
+                      const mine = isBySignedInUser(actor, cr.staged_by);
+                      return (
+                        <tr key={cr.cr_id}>
+                          <td className="mono"><b>{cr.crn_label || cr.cr_id}</b></td>
+                          <td><span className="badge">{(cr.change_type || "deviation").toUpperCase()}</span></td>
+                          <td className="mono"><b>{cr.req_id}</b></td>
+                          <td style={{ fontSize: 12 }}>{cr.reason || cr.diff.delta_summary}</td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>{cr.artifact}</td>
+                          <td style={{ fontSize: 12 }}>
+                            {cr.staged_by}
+                            {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>You</span>}
+                          </td>
+                          <td>
+                            <span className={`badge ${cr.status === "Committed" || cr.status === "Submitted" ? "ok" : "warn"}`}>
+                              {cr.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+
+              {waypointAllocations && waypointAllocations.owned_nodes.length > 0 && (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Level</th>
+                        <th>Allocated Node</th>
+                        <th>Component Name</th>
+                        <th>Assignment</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {waypointAllocations.owned_nodes.map((n) => (
+                        <tr key={n.node_id}>
+                          <td className="mono"><b>{n.node_level}</b></td>
+                          <td className="mono"><b>{n.node_id}</b></td>
+                          <td>{n.name}</td>
+                          <td><span className="badge ok">Owned by {accountEmail}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {wpTab === "tree" && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Level</th>
+                    <th>Node ID</th>
+                    <th>Name</th>
+                    <th>Parent</th>
+                    <th>Owner</th>
+                    <th>Linked Documents</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {productTree.map((n) => (
+                    <tr key={n.node_id}>
+                      <td className="mono"><b>{n.node_level}</b></td>
+                      <td className="mono"><b>{n.node_id}</b></td>
+                      <td><b>{n.name}</b></td>
+                      <td className="mono">{n.parent_id || "Root"}</td>
+                      <td style={{ fontSize: 12 }}>{n.owner_role}</td>
+                      <td style={{ fontSize: 11.5 }}>
+                        {n.links && n.links.length > 0
+                          ? n.links.map((lk) => `${lk.section}: ${lk.label}`).join(" · ")
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
 
-          {(m365Section === "All" || m365Section === "Upload Draft") && (
-            <div className="card" style={{ marginBottom: 0 }}>
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Upload Revision to SharePoint</h4>
-              <input type="file" accept=".pdf,.docx" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} />
-              <div className="grid-2" style={{ marginTop: 8 }}>
-                <input className="input" placeholder="Document ID" value={docId} onChange={(e) => setDocId(e.target.value)} />
-                <input className="input" placeholder="Rev (e.g. D)" value={revision} onChange={(e) => setRevision(e.target.value)} />
-              </div>
-              <input className="input" style={{ marginTop: 8 }} placeholder="Title" value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} />
-              <select className="select" style={{ marginTop: 8 }} value={dataClass} onChange={(e) => setDataClass(e.target.value)}>
-                <option value="general">general</option>
-                <option value="restricted">restricted</option>
-              </select>
-              <button className="btn btn-primary" style={{ marginTop: 10 }} onClick={handleM365Upload}>
-                Upload &amp; Route Revision
-              </button>
+          {wpTab === "interfaces" && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>ICD ID</th>
+                    <th>From → To</th>
+                    <th>Type</th>
+                    <th>Maturity</th>
+                    <th>Criticality</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {waypointInterfaces.map((ic) => (
+                    <tr key={ic.icd_id}>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}><b>{ic.icd_id}</b></td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>{ic.from_node_id} → {ic.to_node_id}</td>
+                      <td>{ic.interface_type}</td>
+                      <td>{ic.maturity_rating}</td>
+                      <td>{ic.criticality_rating}</td>
+                      <td>
+                        <span className={`badge ${ic.status === "baselined" ? "ok" : "warn"}`}>
+                          {ic.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </div>
-      )}
 
-      {activeTool && activeTool.connected && activeTool.tool_id === "teams" && (
-        <div className="connected-workspace">
-          <div className="between" style={{ marginBottom: 12 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <ToolAppIcon id="teams" size={20} />
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>Inside Microsoft Teams · {actor.team_space_label}</div>
-                <div className="muted mono" style={{ fontSize: 11.5 }}>
-                  Connected as {activeTool.account_email}
-                </div>
-              </div>
-            </div>
-            <span className="badge ok">{teamsCards.length} Messages</span>
-          </div>
-
-          <form onSubmit={postTeamsUpdate} style={{ marginBottom: 12 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <input
-                className="input"
-                style={{ flex: 1 }}
-                placeholder={`Post to ${actor.team_space_label} (tag @ai, @system1, @ceo...)`}
-                value={teamsMsg}
-                onChange={(e) => setTeamsMsg(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary">Send to Teams</button>
-            </div>
-            {teamDirectory.length > 0 && (
-              <div className="row" style={{ gap: 5, flexWrap: "wrap", marginTop: 6 }}>
-                <span className="muted" style={{ fontSize: 11, fontWeight: 600 }}>Mention @team:</span>
-                {teamDirectory.map((tm) => (
-                  <button
-                    key={tm.user_id}
-                    type="button"
-                    className="tool-option-pill btn-mode"
-                    title={`${tm.role} (${tm.email})`}
-                    onClick={() => setTeamsMsg((prev) => (prev ? `${prev.trim()} ${tm.handle} ` : `${tm.handle} `))}
-                  >
-                    {tm.handle}
-                  </button>
-                ))}
-              </div>
-            )}
-          </form>
-
-          {teamsCards.length === 0 ? (
-            <div className="card muted">No channel cards posted to this Team Space yet. Post an update or run a workflow check.</div>
-          ) : (
-            teamsCards.map((c) => (
-              <div key={c.card_id} className="card" style={{ marginBottom: 8 }}>
-                <div className="between">
-                  <b>{c.title}</b>
-                  <span className="badge">{c.team_space}</span>
-                </div>
-                <div style={{ marginTop: 4, fontSize: 13 }}>{c.summary}</div>
-                <div className="muted mono" style={{ fontSize: 11, marginTop: 4 }}>{c.created_at}</div>
-              </div>
-            ))
+          {wpTab === "history" && (
+            <ToolHistoryTable
+              items={wpHistory}
+              emptyText={`No recorded WayPoint CRN or requirement checks yet for ${accountEmail}.`}
+            />
           )}
-        </div>
+        </>
       )}
 
-      {activeTool && activeTool.connected && activeTool.tool_id === "waypoint" && (
-        <div className="connected-workspace">
-          <div className="between" style={{ marginBottom: 12 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <ToolAppIcon id="waypoint" size={20} />
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>Inside WayPoint · Engineering Control</div>
-                <div className="muted mono" style={{ fontSize: 11.5 }}>
-                  {activeTool.account_email} · WayPoint Role: {actor.waypoint_role}
-                </div>
-              </div>
-            </div>
-            <span className="badge ok">Connected</span>
-          </div>
-
-          <div className="card">
-            <h4 style={{ marginTop: 0, marginBottom: 8 }}>Change Requests ({crs.length})</h4>
-            {crs.map((cr) => (
-              <div key={cr.cr_id} className="card" style={{ marginBottom: 8 }}>
-                <div className="between">
-                  <b>{cr.cr_id} · {cr.title}</b>
-                  <span className={`badge ${cr.status === "Committed" ? "ok" : cr.status === "Rejected" ? "bad" : "warn"}`}>{cr.status}</span>
-                </div>
-                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                  Requirement {cr.req_id} · Source {cr.artifact}
-                </div>
-                <div className="diff-grid">
-                  <div className="diff-box base">
-                    <b>Baseline</b>
-                    <div>{cr.diff.baseline}</div>
-                  </div>
-                  <div className="diff-box prop">
-                    <b>Proposed</b>
-                    <div>{cr.diff.proposed}</div>
-                  </div>
-                </div>
-                {cr.status === "Pre-Staged" && (
-                  <div className="row">
-                    <button className="btn" onClick={() => inspectCr(cr.cr_id)}>
-                      1. Inspect Diff {cr.inspected_by ? "✓" : ""}
-                    </button>
-                    <input
-                      className="input"
-                      style={{ maxWidth: 200 }}
-                      placeholder="Sign-off comment..."
-                      value={commentMap[cr.cr_id] || ""}
-                      onChange={(e) => setCommentMap({ ...commentMap, [cr.cr_id]: e.target.value })}
-                    />
-                    <button className="btn btn-ok" disabled={!cr.inspected_by} onClick={() => decideCr(cr.cr_id, "approve")}>
-                      2. Approve &amp; Commit
-                    </button>
-                    <button className="btn btn-bad" onClick={() => decideCr(cr.cr_id, "reject")}>Reject</button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <div className="grid-2">
-            <div className="card" style={{ marginBottom: 0 }}>
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Tracked Engineering Parameters</h4>
-              {parameters.map((p) => (
-                <div key={p.param_id} className="between" style={{ padding: "5px 0", borderBottom: "1px solid var(--line)", fontSize: 12.5 }}>
-                  <span>{p.name}</span>
-                  <span className={`badge ${p.status === "Nominal" || p.status === "Committed" ? "ok" : "warn"}`}>
-                    {p.current_value} / {p.limit_value} {p.unit} ({p.status})
-                  </span>
-                </div>
+      {/* ================== GITLAB SPACE (UNIFIED FULL-WIDTH) ================== */}
+      {toolId === "gitlab" && (
+        <>
+          <div className="tool-space-filters">
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "work", label: `Merge Requests & Issues (${mrs.length + issues.length})` },
+                  { id: "repos", label: `Repositories & CODEOWNERS (${repoEntries.length})` },
+                  { id: "history", label: `Your Activity (${gitlabHistory.length})` },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`filter-pill ${glTab === t.id ? "active" : ""}`}
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => setGlTab(t.id)}
+                >
+                  {t.label}
+                </button>
               ))}
             </div>
-            <div className="card" style={{ marginBottom: 0 }}>
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Program Milestones ({milestones.length})</h4>
-              {milestones.map((m) => (
-                <div key={m.milestone_id} style={{ padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
-                  <div className="between">
-                    <b style={{ fontSize: 13 }}>{m.title}</b>
-                    <span className={`badge ${m.status.includes("Risk") ? "warn" : "ok"}`}>{m.status}</span>
-                  </div>
-                  <div className="muted" style={{ fontSize: 11.5 }}>{m.milestone_id} · Due {m.due_date}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTool && activeTool.connected && activeTool.tool_id === "gitlab" && (
-        <div className="connected-workspace">
-          <div className="between" style={{ marginBottom: 12 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <ToolAppIcon id="gitlab" size={20} />
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>Inside GitLab · Kestrel KR-1 Repository</div>
-                <div className="muted mono" style={{ fontSize: 11.5 }}>{activeTool.account_email} · main protected</div>
-              </div>
-            </div>
-            <span className="badge ok">{mrs.length} MR(s) · {issues.length} Issue(s)</span>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Branch policy: <span className="mono">main</span> protected · CODEOWNERS enforced
+            </span>
           </div>
 
-          <div className="grid-2">
-            <div className="card" style={{ marginBottom: 0 }}>
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Open Merge Request</h4>
-              <select
-                className="select"
-                value={selectedFile}
-                onChange={(e) => {
-                  setSelectedFile(e.target.value);
-                  setContent((repo[e.target.value] || "").replace("F-25: 6.0", "F-25: 6.5"));
-                }}
-              >
-                {repoFiles.map((f) => <option key={f}>{f}</option>)}
-              </select>
-              <textarea className="textarea mono" rows={5} style={{ marginTop: 8 }} value={content} onChange={(e) => setContent(e.target.value)} />
-              <input className="input" style={{ marginTop: 8 }} value={branch} onChange={(e) => setBranch(e.target.value)} />
-              <input className="input" style={{ marginTop: 8 }} value={mrTitle} onChange={(e) => setMrTitle(e.target.value)} />
-              <input className="input" style={{ marginTop: 8 }} value={mrDesc} onChange={(e) => setMrDesc(e.target.value)} />
-              <button className="btn btn-primary" style={{ marginTop: 10 }} onClick={openMr}>Create Merge Request</button>
-            </div>
-
-            <div className="card" style={{ marginBottom: 0 }}>
-              <h4 style={{ marginTop: 0, marginBottom: 8 }}>Merge Requests &amp; Sync Issues</h4>
-              {mrs.map((m) => (
-                <div key={m.id} className="card" style={{ marginBottom: 8 }}>
-                  <div className="between">
-                    <b>{m.id} · {m.title}</b>
-                    <span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`}>{m.status}</span>
-                  </div>
-                  <div className="row" style={{ margin: "6px 0" }}>
-                    {m.checks.map((c) => (
-                      <span key={c.name} className={`badge ${c.ok ? "ok" : "bad"}`}>{c.ok ? "✓" : "✕"} {c.name}</span>
-                    ))}
-                  </div>
-                  {m.status === "Open" && (
-                    <div className="row">
-                      <button className="btn btn-ok" onClick={() => mrAction("approve", m.id)}>Approve</button>
-                      <button className="btn btn-primary" onClick={() => mrAction("merge", m.id)}>Merge</button>
-                    </div>
-                  )}
-                </div>
-              ))}
-              {issues.map((i) => (
-                <div key={i.id} style={{ fontSize: 12.5, padding: "6px 0", borderTop: "1px solid var(--line)" }}>
-                  <b>{i.id}: {i.title}</b>
-                  <div className="muted" style={{ fontSize: 11.5 }}>{i.body}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Automations inside Connected Tool */}
-      {activeTool && (
-        <div className="card" style={{ marginTop: 14, marginBottom: 0 }}>
-          <div className="between" style={{ marginBottom: 8 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <ToolAppIcon id={activeTool.tool_id} size={17} />
-              <h4 style={{ margin: 0, fontSize: 14 }}>Automations connected to {activeTool.name}</h4>
-            </div>
-            <button
-              type="button"
-              className="btn"
-              style={{ fontSize: 12 }}
-              onClick={() => onCreateAppWorkflow(activeTool.tool_id)}
-            >
-              + Create {activeTool.name} workflow
-            </button>
-          </div>
-          {workflows.filter((w) => w.nodes.some((n) => n.toolId === activeTool.tool_id)).length === 0 ? (
-            <div className="muted" style={{ fontSize: 12.5 }}>
-              No workflows use {activeTool.name} yet. Click &ldquo;+ Create {activeTool.name} workflow&rdquo; to build one with nodes.
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {workflows
-                .filter((w) => w.nodes.some((n) => n.toolId === activeTool.tool_id))
-                .map((wf) => (
-                  <div key={wf.workflow_id} className="between" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--bg-subtle)" }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{wf.name}</div>
-                      <div className="muted" style={{ fontSize: 11.5 }}>
-                        {wf.nodes.length} nodes · {wf.last_status || "Ready"}
-                      </div>
-                    </div>
-                    <div className="row" style={{ flexShrink: 0 }}>
-                      <button
-                        type="button"
-                        className={`badge ${wf.active ? "ok" : ""}`}
-                        style={{ cursor: "pointer" }}
-                        onClick={async () => {
-                          await apiPost("/api/workflows/save", {
-                            user: actor.user_id,
-                            workflow_id: wf.workflow_id,
-                            name: wf.name,
-                            description: wf.description,
-                            trigger_mode: wf.trigger_mode,
-                            active: !wf.active,
-                            nodes: wf.nodes,
-                            edges: wf.edges,
-                          });
-                          onStateChanged();
-                        }}
-                      >
-                        {wf.active ? "Active" : "Paused"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ fontSize: 11.5, padding: "4px 9px" }}
-                        onClick={async () => {
-                          const r = await apiPost<{ summary: string }>("/api/workflows/run", {
-                            user: actor.user_id,
-                            workflow_id: wf.workflow_id,
-                          });
-                          setActionMsg(r.summary);
-                          onStateChanged();
-                        }}
-                      >
-                        ▶ Run
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        style={{ fontSize: 11.5, padding: "4px 9px" }}
-                        onClick={() => onOpenWorkflow(wf.workflow_id)}
-                      >
-                        Edit nodes
-                      </button>
-                    </div>
-                  </div>
-                ))}
+          {glTab === "work" && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Kind</th>
+                    <th>Title &amp; Scope</th>
+                    <th>Branch / Ref</th>
+                    <th>CI &amp; Approvals</th>
+                    <th>Date</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mrs.map((m) => {
+                    const mine = isBySignedInUser(actor, m.author, ...Object.values(m.approvals));
+                    const checksOk = (m.checks || []).every((c) => c.ok);
+                    const approvers = Object.entries(m.approvals || {})
+                      .map(([k, v]) => `${k}: ${v ? "Approved" : "Pending"}`)
+                      .join(", ");
+                    return (
+                      <tr key={m.id}>
+                        <td className="mono"><b>{m.id}</b></td>
+                        <td><span className="badge">MR</span></td>
+                        <td>
+                          <b>{m.title}</b>
+                          {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Yours</span>}
+                          <div className="muted" style={{ fontSize: 11.5 }}>{m.description}</div>
+                        </td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{m.branch}</td>
+                        <td style={{ fontSize: 11.5 }}>
+                          <span className={`badge ${checksOk ? "ok" : "bad"}`} style={{ marginRight: 6 }}>
+                            {checksOk ? "CI Passed" : "CI Failed"}
+                          </span>
+                          <span>{approvers || m.author}</span>
+                        </td>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{m.created}</td>
+                        <td>
+                          <span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`}>{m.status}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {issues.map((iss) => (
+                    <tr key={iss.id}>
+                      <td className="mono"><b>{iss.id}</b></td>
+                      <td><span className="badge warn">Issue</span></td>
+                      <td>
+                        <b>{iss.title}</b>
+                        <div className="muted" style={{ fontSize: 11.5 }}>{iss.body}</div>
+                      </td>
+                      <td className="mono" style={{ fontSize: 11.5 }}>WayPoint Sync</td>
+                      <td style={{ fontSize: 11.5 }}>Tracked in CR-302</td>
+                      <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{iss.created}</td>
+                      <td><span className="badge warn">Open</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </div>
+
+          {glTab === "repos" && (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>File Path</th>
+                    <th>CODEOWNER</th>
+                    <th>Live Tracked Content</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {repoEntries.map(([fpath, content]) => {
+                    const matched = codeowners.find(([pat]) =>
+                      pat.endsWith("*") ? fpath.startsWith(pat.slice(0, -1)) : fpath === pat
+                    );
+                    const ownerRole = matched?.[1] || "role_systems_ai";
+                    const mine = isBySignedInUser(actor, ownerRole);
+                    return (
+                      <tr key={fpath}>
+                        <td className="mono" style={{ whiteSpace: "nowrap" }}><b>{fpath}</b></td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <span className="mono">{ownerRole}</span>
+                          {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Your scope</span>}
+                        </td>
+                        <td className="mono" style={{ fontSize: 11.5, whiteSpace: "pre-wrap" }}>{content}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {glTab === "history" && (
+            <ToolHistoryTable
+              items={gitlabHistory}
+              emptyText={`No recorded GitLab MR or repository actions yet for ${accountEmail}.`}
+            />
+          )}
+        </>
       )}
     </div>
   );

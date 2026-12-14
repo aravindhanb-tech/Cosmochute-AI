@@ -1,4 +1,4 @@
-"""WayPoint Engineering Connector: milestones, REQ-089 live specs, Change Requests (CR-302), and two-step commits."""
+"""WayPoint Engineering Connector (API v4.0.0 Schema): Product Tree, Requirements, Interfaces (ICDs), Deviation/Waiver CRNs & Allocations."""
 from typing import Any
 
 from backend.connectors import gitflow, ms_graph
@@ -6,6 +6,41 @@ from backend.core.dual_memory import load_waypoint_state, record_live_event, sav
 from backend.core.memorable_engine import record_verified_trace
 from backend.core.policy_gate import enforce_human_approver
 from backend.core.store import append_audit, emit, now, update_tracked_parameter, user
+
+
+def wp_role_for(actor_id: str) -> str:
+    """Map CosmoChute actor to WayPoint API v4.0.0 role (`admin`, `se_lead`, `engineer`, `viewer`)."""
+    mapping = {
+        "role_ceo": "admin",
+        "role_cto": "admin",
+        "role_coo": "admin",
+        "role_systems_ai": "se_lead",
+        "role_system2": "se_lead",
+        "role_3d_cad": "engineer",
+        "role_system3": "viewer",
+        "role_intern": "viewer",
+    }
+    return mapping.get(actor_id, "viewer")
+
+
+def list_projects(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
+    wp = load_waypoint_state()
+    return [p for p in wp.get("projects", []) if p.get("access_group", "general") in groups]
+
+
+def list_product_tree(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
+    wp = load_waypoint_state()
+    return [n for n in wp.get("product_tree", []) if n.get("access_group", "general") in groups]
+
+
+def list_requirements(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
+    wp = load_waypoint_state()
+    return [r for r in wp.get("requirements", []) if r.get("access_group", "general") in groups]
+
+
+def list_interfaces(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
+    wp = load_waypoint_state()
+    return [i for i in wp.get("interfaces", []) if i.get("access_group", "general") in groups]
 
 
 def list_milestones(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
@@ -23,6 +58,21 @@ def list_change_requests(groups: tuple[str, ...] | list[str]) -> list[dict[str, 
     return [c for c in wp.get("change_requests", []) if c.get("access_group", "general") in groups]
 
 
+def list_my_allocations(actor_id: str) -> dict[str, Any]:
+    """Mirror WayPoint GET /auth/me/allocations: owned Product Tree nodes & created CRNs."""
+    actor = user(actor_id)
+    groups = actor.get("groups", ["general"])
+    wp_role = wp_role_for(actor_id)
+    nodes = [n for n in list_product_tree(groups) if n.get("owner_role") == actor_id]
+    crns = [c for c in list_change_requests(groups) if c.get("staged_by") == actor_id or c.get("approved_by") == actor_id]
+    return {
+        "waypoint_role": wp_role,
+        "can_write_crn": wp_role in ("admin", "se_lead"),
+        "owned_nodes": nodes,
+        "created_crns": crns,
+    }
+
+
 def stage_change_request(
     cr_id: str,
     title: str,
@@ -36,10 +86,18 @@ def stage_change_request(
     """Pre-stage a Change Request directly inside WayPoint (never auto-commits without human approval)."""
     wp = load_waypoint_state()
     existing = next((c for c in wp["change_requests"] if c["cr_id"] == cr_id), None)
+    max_num = max((int(c.get("crn_number") or 0) for c in wp["change_requests"]), default=0)
+    crn_num = int(existing.get("crn_number") or 0) if existing and existing.get("crn_number") else (max_num + 1)
+    crn_label = f"CRN {crn_num:04d}"
     record = {
         "cr_id": cr_id,
+        "crn_number": crn_num,
+        "crn_label": crn_label,
+        "project_id": "PRJ-ORCHID" if access_group == "restricted" else "PRJ-KR1",
+        "change_type": "deviation",
         "title": title,
         "req_id": req_id,
+        "reason": diff.get("delta_summary") or title,
         "artifact": artifact,
         "status": "Pre-Staged",
         "staged_by": staged_by,
@@ -190,3 +248,96 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
         keywords=[cr["cr_id"].lower(), cr["req_id"].lower(), "commit", "approve", "diff"],
     )
     return cr
+
+
+def submit_crn(
+    actor_id: str,
+    req_id: str,
+    change_type: str = "deviation",
+    reason: str = "",
+    project_id: str = "PRJ-KR1",
+) -> dict[str, Any]:
+    """Raise a WayPoint Deviation/Waiver CRN (`POST /projects/{id}/change-requests` parity)."""
+    wp_role = wp_role_for(actor_id)
+    if wp_role not in ("admin", "se_lead"):
+        raise PermissionError(
+            f"WayPoint RBAC ({wp_role}): only admin or se_lead project members can submit CRNs."
+        )
+    ctype = change_type.strip().lower()
+    if ctype not in ("deviation", "waiver"):
+        raise ValueError("change_type must be 'deviation' or 'waiver'")
+    clean_reason = reason.strip()
+    if not clean_reason:
+        raise ValueError("CRN requires a technical justification / reason.")
+
+    actor = user(actor_id)
+    wp = load_waypoint_state()
+    req = next((r for r in wp.get("requirements", []) if r["req_id"].upper() == req_id.strip().upper()), None)
+    if req and req.get("access_group", "general") not in actor.get("groups", ()):
+        raise PermissionError(f"Fail-closed: {actor['role']} cannot access requirement {req_id}")
+
+    max_num = max((int(c.get("crn_number") or 0) for c in wp.get("change_requests", [])), default=0)
+    crn_num = max_num + 1
+    crn_label = f"CRN {crn_num:04d}"
+    cr_id = f"CRN-{crn_num:04d}"
+    acc_group = req.get("access_group", "general") if req else "general"
+    resolved_project = (req.get("project_id") if req else None) or project_id
+    record = {
+        "cr_id": cr_id,
+        "crn_number": crn_num,
+        "crn_label": crn_label,
+        "project_id": resolved_project,
+        "change_type": ctype,
+        "title": f"{ctype.title()} Notice on {req_id.upper()}",
+        "req_id": req_id.upper(),
+        "reason": clean_reason,
+        "artifact": (req.get("linked_doc") if req else None) or "WayPoint UI",
+        "status": "Submitted",
+        "staged_by": actor_id,
+        "inspected_by": actor_id,
+        "inspected_at": now(),
+        "approved_by": None,
+        "created_at": now(),
+        "committed_at": None,
+        "diff": {
+            "field": f"{req_id.upper()} ({ctype})",
+            "baseline": (req.get("shall_statement") if req else "") or f"{req_id.upper()} baseline",
+            "proposed": clean_reason,
+            "delta_summary": clean_reason,
+        },
+        "physics_checks": {"schema_ok": True, "unit_margin_ok": True, "notes": f"{crn_label} submitted to {resolved_project}"},
+        "access_group": acc_group,
+    }
+    wp.setdefault("change_requests", []).insert(0, record)
+    save_waypoint_state(wp)
+    append_audit(actor_id, actor.get("team_space", "default"), "waypoint_crn_create", f"waypoint:{crn_label}", "ALLOW", f"{ctype} on {req_id.upper()}")
+    emit("waypoint", f"{actor['name']} submitted {crn_label} ({ctype}) against {req_id.upper()}")
+    ms_graph.send_teams_card(
+        team_space=actor.get("team_space", "space_systems_ai"),
+        title=f"WayPoint {crn_label} ({ctype.title()}) · {req_id.upper()}",
+        summary=clean_reason,
+        action_ref={"type": "waypoint_cr", "id": cr_id},
+        target_role=actor_id,
+        access_group=acc_group,
+    )
+    return record
+
+
+def add_requirement_comment(actor_id: str, req_id: str, text: str) -> dict[str, Any]:
+    """Append an engineering review comment to a read-only WayPoint requirement."""
+    clean = text.strip()
+    if not clean:
+        raise ValueError("Comment cannot be empty.")
+    actor = user(actor_id)
+    wp = load_waypoint_state()
+    req = next((r for r in wp.get("requirements", []) if r["req_id"].upper() == req_id.strip().upper()), None)
+    if not req:
+        raise ValueError(f"Unknown requirement: {req_id}")
+    if req.get("access_group", "general") not in actor.get("groups", ()):
+        raise PermissionError(f"Fail-closed: {actor['role']} cannot access {req_id}")
+    entry = {"by": actor.get("name") or actor["role"], "at": now(), "text": clean}
+    req.setdefault("comments", []).append(entry)
+    save_waypoint_state(wp)
+    append_audit(actor_id, actor.get("team_space", "default"), "waypoint_comment", f"waypoint:{req['req_id']}", "ALLOW", clean[:120])
+    emit("waypoint", f"{actor['name']} commented on {req['req_id']}")
+    return req

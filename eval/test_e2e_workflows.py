@@ -284,6 +284,21 @@ def main() -> None:
     read_back = workflow.read_word_content("role_systems_ai", "KR-ICD-MECH-002", "A")
     assert "4.2 Nm" in read_back["body_text"] and read_back["released_by_handle"] == "@system1"
 
+    # Phase 1 Model Router, 3 Special States (dont_know / access_restricted / draft_action), & Feedback Log
+    assert bedrock_reasoner.route_model_by_data_class("restricted")["badge_label"].startswith("Local model")
+    assert bedrock_reasoner.route_model_by_data_class("general", use_cloud=True)["badge_label"].startswith("Cloud model")
+    dk = planner_harness.run_ask_mode("role_3d_cad", "What is the launch fairing radiation clearance?", use_llm=False)
+    assert dk["special_state"] == "dont_know" and "I don't know" in dk["answer"] and dk.get("topic_owner")
+    ar = planner_harness.run_ask_mode("role_system3", "What is KR-PLD-SPEC-007?", use_llm=False)
+    assert ar["special_state"] == "access_restricted" and "You don't have access" in ar["answer"]
+    dr = planner_harness.run_ask_mode("role_3d_cad", "Draft a change request for REQ-089", use_llm=False)
+    assert dr["type"] == "draft_action" and dr["draft"]["status"] == "Draft"
+    sent_pa = planner_harness.send_draft_for_approval("role_3d_cad", dr["draft"]["draft_id"], dr["draft"]["title"], dr["draft"]["target"], dr["draft"]["summary"])
+    assert sent_pa["ok"] is True and "Power Automate" in sent_pa["status"]
+    fb = store.record_feedback("role_3d_cad", "What torque for wheel hub bolts?", "3.5 Nm dry", "up", ["KR-ICD-MECH-001 Rev C"])
+    assert fb["ok"] is True and store.feedback_summary()["thumbs_up"] >= 1
+    assert len(store.feedback_summary()["unanswered_questions"]) >= 2
+
     # Reset back to clean baseline so user opens a fresh demo state
     store.reset()
     print(json.dumps({"e2e": "ALL_PASSED", "benchmark_summary": {k: bm[k] for k in ("token_savings_pct", "tool_savings_pct", "zero_llm_replay_pct", "plan_accuracy_pct", "rbac_exposure_count", "audit_chain_verified")}}, indent=2))

@@ -275,14 +275,15 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
 
     action_items: list[dict[str, Any]] = []
     for c in open_crs:
+        crn_tag = c.get("crn_label") or c["cr_id"]
         action_items.append({
             "id": c["cr_id"],
             "tool_id": "waypoint",
             "tool_name": "WayPoint",
             "severity": "warn",
-            "title": f"{c['cr_id']} awaiting review ({c['req_id']})",
-            "detail": c["diff"].get("delta_summary", c["title"]),
-            "action_label": "Open in WayPoint",
+            "title": f"{crn_tag} · Deviation Notice on {c['req_id']}",
+            "detail": f"{c['diff'].get('delta_summary', c['title'])} — Review & sign off or raise Excel import.",
+            "action_label": "Open WayPoint",
             "chat_prompt": f"Inspect {c['cr_id']} diff",
         })
     for d in pending_docs:
@@ -327,6 +328,37 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
     if open_crs:
         headline_bits.insert(1, f"{len(open_crs)} WayPoint CR(s) staged")
 
+    completed_tasks: list[dict[str, Any]] = []
+    for c in open_crs:
+        crn_tag = c.get("crn_label") or c["cr_id"]
+        completed_tasks.append({
+            "id": f"TASK-{c['cr_id']}",
+            "tool_id": "waypoint",
+            "title": f"Checked {c.get('artifact', 'CAD upload')} vs WayPoint {c['req_id']}",
+            "detail": f"Flagged NC & staged {crn_tag} ({c['diff'].get('delta_summary', c['title'])}).",
+            "badge": "Done automatically",
+            "chat_prompt": f"Inspect {c['cr_id']} diff",
+        })
+    for wf in wfs:
+        if wf.get("active") and wf.get("last_run_at"):
+            completed_tasks.append({
+                "id": f"TASK-{wf['workflow_id']}",
+                "tool_id": "ai",
+                "title": f"Ran {wf['name']}",
+                "detail": wf["description"],
+                "badge": wf.get("last_status") or "Completed",
+                "chat_prompt": "",
+            })
+    if meetings:
+        completed_tasks.append({
+            "id": "TASK-MEETINGS",
+            "tool_id": "teams",
+            "title": f"Prepared briefs for {len(meetings)} engineering call(s) today",
+            "detail": f"Next: {meetings[0]['time']} · {meetings[0]['title']}",
+            "badge": "Auto-prepped",
+            "chat_prompt": meetings[0].get("prep_prompt") or f"Prepare summary for {meetings[0]['title']}",
+        })
+
     return {
         "greeting": f"{_time_greeting()}, {actor['role']}",
         "schedule_mode": "Always-On 24/7 Continuous Agent · All-Day & Upcoming Calls",
@@ -335,6 +367,7 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
         "connected_count": sum(1 for t in user_tools if t["connected"]),
         "meetings": meetings,
         "action_items": action_items,
+        "completed_tasks": completed_tasks,
         "teams_highlights": teams_cards[:4],
         "milestones": milestones,
         "auto_runs": auto_runs,

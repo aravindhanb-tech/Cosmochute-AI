@@ -1,4 +1,27 @@
 "use client";
+import {
+  ArrowUp,
+  Bell,
+  Blocks,
+  Camera,
+  Check,
+  Columns2,
+  Copy,
+  Eye,
+  EyeOff,
+  LayoutGrid,
+  MessageSquare,
+  Moon,
+  MoreHorizontal,
+  PanelLeft,
+  Pencil,
+  Pin,
+  Plus,
+  Settings,
+  Sun,
+  Trash2,
+  X,
+} from "lucide-react";
 
 export function ToolAppIcon({ id, size = 18 }: { id: string; size?: number }) {
   if (id === "m365") {
@@ -57,19 +80,85 @@ export function ToolAppIcon({ id, size = 18 }: { id: string; size?: number }) {
       </svg>
     );
   }
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="4" y="4" width="16" height="16" rx="4" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
+  return <Blocks size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
 }
 
 export function CloseIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="18" y1="6" x2="6" y2="18" />
-      <line x1="6" y1="6" x2="18" y2="18" />
-    </svg>
-  );
+  return <X size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function PinIcon({ size = 12 }: { size?: number }) {
+  return <Pin size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SettingsIcon({ size = 14 }: { size?: number }) {
+  return <Settings size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SunIcon({ size = 14 }: { size?: number }) {
+  return <Sun size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function MoonIcon({ size = 14 }: { size?: number }) {
+  return <Moon size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function CopyIcon({ size = 14 }: { size?: number }) {
+  return <Copy size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function CheckIcon({ size = 14 }: { size?: number }) {
+  return <Check size={size} strokeWidth={2.2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function CameraIcon({ size = 14 }: { size?: number }) {
+  return <Camera size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function EditIcon({ size = 14 }: { size?: number }) {
+  return <Pencil size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function TrashIcon({ size = 14 }: { size?: number }) {
+  return <Trash2 size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function BellIcon({ size = 16 }: { size?: number }) {
+  return <Bell size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SidebarToggleIcon({ size = 16 }: { size?: number }) {
+  return <PanelLeft size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function PlusIcon({ size = 15 }: { size?: number }) {
+  return <Plus size={size} strokeWidth={2.1} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function ChatIcon({ size = 15 }: { size?: number }) {
+  return <MessageSquare size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function ToolsGridIcon({ size = 15 }: { size?: number }) {
+  return <LayoutGrid size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function ArrowUpIcon({ size = 16 }: { size?: number }) {
+  return <ArrowUp size={size} strokeWidth={2.3} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SplitColumnsIcon({ size = 14 }: { size?: number }) {
+  return <Columns2 size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function EyeIcon({ size = 16 }: { size?: number }) {
+  return <Eye size={size} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function EyeOffIcon({ size = 16 }: { size?: number }) {
+  return <EyeOff size={size} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function MoreDotsIcon({ size = 14 }: { size?: number }) {
+  return <MoreHorizontal size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
 }

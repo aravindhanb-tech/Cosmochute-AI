@@ -107,8 +107,9 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
 
         doc_path = ROOT_DIR / row["file"]
         passages, _ = read_document(doc_path) if doc_path.exists() else ([], [])
-        label_match = re.search(r"\b(F-\d{2}|s\d+[^,]*)", cite)
-        needle = label_match.group(1) if label_match else ""
+        item_match = re.search(r"\b(F-\d{2})\b", cite)
+        sec_match = re.search(r"\b(s\d+[^,]*)", cite)
+        needle = item_match.group(1) if item_match else (sec_match.group(1) if sec_match else "")
         highlighted = next(
             (p["text"] for p in passages if needle and (needle in p["label"] or needle in p["section"] or needle in p["text"])),
             passages[0]["text"] if passages else row["title"],
@@ -123,11 +124,14 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
         return {
             "allowed": True,
             "kind": "sharepoint_document",
+            "tool_name": "Microsoft 365 (SharePoint)",
             "doc_id": doc_id,
             "title": row["title"],
             "revision": row["revision"],
             "status": row["status"],
             "release_date": row["release_date"],
+            "released_by": row.get("released_by", "Engineering Lead"),
+            "updated_by": row.get("updated_by", row.get("released_by", "")),
             "access_group": row["access_group"],
             "highlighted_excerpt": highlighted,
             "highlight_terms": [t for t in [needle, "6.0", "6.5", "3.5", "52", "41%", "40%"] if t and t in highlighted],
