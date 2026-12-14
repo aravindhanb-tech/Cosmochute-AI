@@ -1,5 +1,6 @@
 "use client";
 import {
+  ArrowLeftRight,
   ArrowUp,
   Bell,
   Blocks,
@@ -9,8 +10,12 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GripVertical,
   LayoutGrid,
+  Maximize2,
   MessageSquare,
+  MessageSquarePlus,
+  Minimize2,
   Moon,
   MoreHorizontal,
   PanelLeft,
@@ -161,4 +166,24 @@ export function EyeOffIcon({ size = 16 }: { size?: number }) {
 
 export function MoreDotsIcon({ size = 14 }: { size?: number }) {
   return <MoreHorizontal size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function GripIcon({ size = 13 }: { size?: number }) {
+  return <GripVertical size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SwapIcon({ size = 14 }: { size?: number }) {
+  return <ArrowLeftRight size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function MaximizeIcon({ size = 14 }: { size?: number }) {
+  return <Maximize2 size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function MinimizeIcon({ size = 14 }: { size?: number }) {
+  return <Minimize2 size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function SplitChatIcon({ size = 14 }: { size?: number }) {
+  return <MessageSquarePlus size={size} strokeWidth={1.9} aria-hidden="true" style={{ flexShrink: 0 }} />;
 }

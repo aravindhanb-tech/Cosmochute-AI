@@ -155,6 +155,7 @@ export function MissionControlApp() {
   const [renameText, setRenameText] = useState("");
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [externalScope, setExternalScope] = useState<string | null>(null);
+  const [splitSessionId, setSplitSessionId] = useState<string | null>(null);
 
   // Connected Tools state (hub shows brief cards; clicking opens each tool's separate Space)
   const [tools, setTools] = useState<ToolConnection[]>([]);
@@ -319,6 +320,9 @@ export function MissionControlApp() {
       apiGet<ToolHistoryItem[]>("/api/tool/history", uid).catch(() => []),
     ]);
     setSessions(chatList);
+    if (activeSessionIdRef.current && !chatList.some((c) => c.session_id === activeSessionIdRef.current)) {
+      selectSession(null);
+    }
     setTools(toolList);
     setBriefing(briefRes);
     setMeetings(briefRes.meetings || []);
@@ -456,12 +460,22 @@ export function MissionControlApp() {
     setSessions((prev) =>
       prev.map((s) => (s.session_id === currentId ? { ...s, messages: nextMsgs } : s))
     );
-    const updated = await apiPost<ChatSession>("/api/chats/update", {
-      user: sessionUser.user_id,
-      session_id: currentId,
-      messages: nextMsgs,
-    });
-    setSessions((prev) => prev.map((s) => (s.session_id === updated.session_id ? updated : s)));
+    try {
+      const updated = await apiPost<ChatSession>("/api/chats/update", {
+        user: sessionUser.user_id,
+        session_id: currentId,
+        messages: nextMsgs,
+      });
+      setSessions((prev) => prev.map((s) => (s.session_id === updated.session_id ? updated : s)));
+    } catch {
+      const created = await apiPost<ChatSession>("/api/chats/create", {
+        user: sessionUser.user_id,
+        title: firstTitle || (nextMsgs[0]?.text || "New chat").slice(0, 48),
+        messages: nextMsgs,
+      });
+      selectSession(created.session_id);
+      setSessions((prev) => [created, ...prev.filter((s) => s.session_id !== currentId)]);
+    }
   }
 
   async function togglePinChat(s: ChatSession) {
@@ -673,13 +687,25 @@ export function MissionControlApp() {
           <>
             <button
               className="chat-row-btn"
-              onClick={() => {
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData("text/cosmo-session", s.session_id);
+                e.dataTransfer.setData("text/plain", s.session_id);
+                e.dataTransfer.effectAllowed = "copyMove";
+              }}
+              onClick={(e) => {
+                if (e.altKey) {
+                  setSplitSessionId(s.session_id);
+                  setTab("ask");
+                  setMenuSessionId(null);
+                  return;
+                }
                 selectSession(s.session_id);
                 setTab("ask");
                 setMenuSessionId(null);
                 if (window.innerWidth <= 768) setSidebarCollapsed(true);
               }}
-              title={s.title}
+              title={`${s.title} · Drag or Alt+Click to open in Split View`}
             >
               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.title}</span>
             </button>
@@ -718,6 +744,18 @@ export function MissionControlApp() {
                   }}
                 >
                   Rename
+                </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    setSplitSessionId(s.session_id);
+                    setTab("ask");
+                    setMenuSessionId(null);
+                    if (window.innerWidth <= 768) setSidebarCollapsed(true);
+                  }}
+                >
+                  Open in Split View
                 </button>
                 <button
                   type="button"
@@ -790,13 +828,19 @@ export function MissionControlApp() {
 
           <button
             type="button"
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData("text/cosmo-tool", "all");
+              e.dataTransfer.setData("text/plain", "all");
+              e.dataTransfer.effectAllowed = "copyMove";
+            }}
             className={`nav-btn ${tab === "tools" ? "active" : ""}`}
             onClick={() => {
               setTab("tools");
               setToolViewMode("hub");
               if (window.innerWidth <= 768) setSidebarCollapsed(true);
             }}
-            title="Connect tools"
+            title="Connect tools · Click to open or drag into Assistant for Split View"
           >
             <span className="nav-btn-left">
               <ToolsGridIcon size={15} />
@@ -902,7 +946,7 @@ export function MissionControlApp() {
                     Signed in with Microsoft
                   </div>
                 </div>
-                <span className="muted" style={{ fontSize: 12 }}>⋯</span>
+                <MoreDotsIcon size={14} />
               </>
             )}
           </button>
@@ -917,10 +961,7 @@ export function MissionControlApp() {
               onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
               aria-label="Open menu"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <line x1="9" y1="3" x2="9" y2="21" />
-              </svg>
+              <SidebarToggleIcon size={16} />
             </button>
             <span style={{ fontWeight: 700, fontSize: 14.5 }}>Cosmo Assistant</span>
           </div>
@@ -947,6 +988,9 @@ export function MissionControlApp() {
               profileName={effectiveName}
               profileAvatar={profileAvatar}
               messages={currentMessages}
+              sessions={sessions}
+              splitSessionId={splitSessionId}
+              onSplitSessionChange={(sid) => setSplitSessionId(sid)}
               tools={tools}
               briefing={briefing}
               waypointReqs={waypointReqs}

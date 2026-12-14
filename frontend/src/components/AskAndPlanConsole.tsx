@@ -8,6 +8,7 @@ import type {
   CalendarMeeting,
   ChatAttachment,
   ChatMessage,
+  ChatSession,
   DocumentInspectResult,
   GitIssue,
   MergeRequest,
@@ -28,8 +29,14 @@ import {
   CloseIcon,
   CopyIcon,
   EditIcon,
+  GripIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  MoreDotsIcon,
   PlusIcon,
+  SplitChatIcon,
   SplitColumnsIcon,
+  SwapIcon,
   ToolAppIcon,
 } from "./AppIcons";
 import { ArtifactInspectorPane } from "./ArtifactInspectorPane";
@@ -79,6 +86,9 @@ export function AskAndPlanConsole({
   profileName,
   profileAvatar,
   messages,
+  sessions = [],
+  splitSessionId = null,
+  onSplitSessionChange,
   tools,
   briefing,
   waypointReqs = [],
@@ -106,6 +116,9 @@ export function AskAndPlanConsole({
   profileName?: string;
   profileAvatar?: string | null;
   messages: ChatMessage[];
+  sessions?: ChatSession[];
+  splitSessionId?: string | null;
+  onSplitSessionChange?: (sid: string | null) => void;
   tools: ToolConnection[];
   briefing?: MorningBrief | null;
   waypointReqs?: WaypointRequirement[];
@@ -142,9 +155,20 @@ export function AskAndPlanConsole({
   const [splitToolId, setSplitToolId] = useState<string | null>(null);
   const [splitSecondToolId, setSplitSecondToolId] = useState<string | null>(null);
   const [draggingToolId, setDraggingToolId] = useState<string | null>(null);
+  const [externalDragActive, setExternalDragActive] = useState(false);
   const [dropTargetZone, setDropTargetZone] = useState<"right" | "pane1" | "pane2" | null>(null);
   const [chatSplitPct, setChatSplitPct] = useState<number>(54);
   const [resizingSplit, setResizingSplit] = useState(false);
+  const [focusedPane, setFocusedPane] = useState<"left" | "right">("left");
+  const [splitReversed, setSplitReversed] = useState(false);
+  const [splitMaximized, setSplitMaximized] = useState(false);
+  const [splitDotsOpen, setSplitDotsOpen] = useState(false);
+  const [splitMiniInput, setSplitMiniInput] = useState("");
+  const [splitAttachments, setSplitAttachments] = useState<ChatAttachment[]>([]);
+  const [splitToolMessages, setSplitToolMessages] = useState<Record<string, ChatMessage[]>>({});
+  const [splitDraftMsgs, setSplitDraftMsgs] = useState<ChatMessage[]>([]);
+  const [splitChatLoading, setSplitChatLoading] = useState(false);
+  const [splitError, setSplitError] = useState("");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [sentDrafts, setSentDrafts] = useState<Record<string, string>>({});
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
@@ -154,12 +178,16 @@ export function AskAndPlanConsole({
   const [toolsPopoverOpen, setToolsPopoverOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const splitFileInputRef = useRef<HTMLInputElement | null>(null);
   const splitLayoutRef = useRef<HTMLDivElement | null>(null);
+  const splitDotsRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const splitInputRef = useRef<HTMLTextAreaElement | null>(null);
   const attachRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const atRef = useRef<HTMLDivElement | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+  const splitBottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     try {
@@ -185,6 +213,13 @@ export function AskAndPlanConsole({
   }, [input]);
 
   useEffect(() => {
+    const el = splitInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [splitMiniInput]);
+
+  useEffect(() => {
     function handleOutside(e: MouseEvent) {
       if (attachRef.current && !attachRef.current.contains(e.target as Node)) {
         setAttachOpen(false);
@@ -195,10 +230,21 @@ export function AskAndPlanConsole({
       if (atRef.current && !atRef.current.contains(e.target as Node)) {
         setAtMenuOpen(false);
       }
+      if (splitDotsRef.current && !splitDotsRef.current.contains(e.target as Node)) {
+        setSplitDotsOpen(false);
+      }
     }
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
+
+  useEffect(() => {
+    if (splitSessionId) {
+      setSplitToolId("chat");
+      setSplitSecondToolId(null);
+      setFocusedPane("right");
+    }
+  }, [splitSessionId]);
 
   useEffect(() => {
     if (externalScope && TOOL_SCOPE_META[externalScope]) {
@@ -248,7 +294,14 @@ export function AskAndPlanConsole({
 
   function endToolDrag() {
     setDraggingToolId(null);
+    setExternalDragActive(false);
     setDropTargetZone(null);
+  }
+
+  function isWorkspaceDragEvent(e: React.DragEvent): boolean {
+    if (draggingToolId) return true;
+    const types = Array.from(e.dataTransfer?.types || []);
+    return types.includes("text/cosmo-tool") || types.includes("text/cosmo-session");
   }
 
   function extractDroppedTool(e: React.DragEvent): string | null {
@@ -264,17 +317,133 @@ export function AskAndPlanConsole({
   function handleWorkspaceDrop(e: React.DragEvent, target: "right" | "pane1" | "pane2") {
     e.preventDefault();
     e.stopPropagation();
-    const dropped = extractDroppedTool(e);
+    const droppedSession = e.dataTransfer.getData("text/cosmo-session").trim();
+    const droppedTool = extractDroppedTool(e);
     endToolDrag();
-    if (!dropped) return;
-    if (target === "pane2" && splitToolId) {
-      setSplitSecondToolId(dropped === splitToolId ? null : dropped);
+    setToolsPopoverOpen(false);
+
+    if (droppedSession) {
+      onSplitSessionChange?.(droppedSession);
+      setSplitToolId("chat");
+      setSplitSecondToolId(null);
+      setFocusedPane("right");
       return;
     }
-    if (splitSecondToolId === dropped) {
+    if (!droppedTool) return;
+    if (target === "pane2" && splitToolId && splitToolId !== "chat") {
+      setSplitSecondToolId(droppedTool === splitToolId ? null : droppedTool);
+      setFocusedPane("right");
+      return;
+    }
+    if (splitSecondToolId === droppedTool) {
       setSplitSecondToolId(null);
     }
-    setSplitToolId(dropped);
+    setSplitToolId(droppedTool);
+    setFocusedPane("right");
+  }
+
+  const splitSessionObj = splitSessionId ? sessions.find((s) => s.session_id === splitSessionId) || null : null;
+  const splitChatMessages =
+    splitToolId === "chat"
+      ? splitSessionObj
+        ? splitSessionObj.messages
+        : splitDraftMsgs
+      : splitToolId
+      ? splitToolMessages[splitToolId] || []
+      : [];
+
+  useEffect(() => {
+    splitBottomRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [splitChatMessages.length, splitChatLoading]);
+
+  async function submitSplitMiniPrompt() {
+    const rawMsg = splitMiniInput.trim();
+    const activeAtts = splitAttachments;
+    if ((!rawMsg && activeAtts.length === 0) || splitChatLoading || !splitToolId) return;
+
+    const clean =
+      rawMsg || `Analyze attached file${activeAtts.length > 1 ? "s" : ""}: ${activeAtts.map((a) => a.name).join(", ")}`;
+    const persistedAtts = activeAtts.map((a) => ({
+      name: a.name,
+      mime: a.mime,
+      size: a.size,
+      data: "",
+      previewUrl: a.previewUrl,
+    }));
+
+    setSplitMiniInput("");
+    setSplitAttachments([]);
+    setSplitError("");
+    setSplitChatLoading(true);
+
+    if (splitToolId === "chat") {
+      const nextWithUser: ChatMessage[] = [...splitChatMessages, { who: "me", text: clean, attachments: persistedAtts }];
+      if (!splitSessionObj) setSplitDraftMsgs(nextWithUser);
+      try {
+        let sid = splitSessionObj?.session_id || null;
+        if (!sid) {
+          const created = await apiPost<ChatSession>("/api/chats/create", {
+            user: actor.user_id,
+            title: clean.slice(0, 48),
+            messages: nextWithUser,
+          });
+          sid = created.session_id;
+          onSplitSessionChange?.(sid);
+        } else {
+          await apiPost<ChatSession>("/api/chats/update", {
+            user: actor.user_id,
+            session_id: sid,
+            messages: nextWithUser,
+          });
+        }
+        const res = await apiPost<AskResponse>("/api/chat", {
+          user: actor.user_id,
+          message: clean,
+          tool_scope: "all",
+          use_llm: true,
+          attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
+        });
+        const finalMsgs: ChatMessage[] = [...nextWithUser, { who: "bot", res }];
+        await apiPost<ChatSession>("/api/chats/update", {
+          user: actor.user_id,
+          session_id: sid,
+          messages: finalMsgs,
+        });
+        setSplitDraftMsgs([]);
+        onStateChanged();
+      } catch (e) {
+        setSplitError(e instanceof Error ? e.message : "Split chat failed");
+      } finally {
+        setSplitChatLoading(false);
+      }
+      return;
+    }
+
+    // Independent Window 2 conversation scoped strictly to splitToolId (never touches Window 1!)
+    const targetTool = splitToolId;
+    const withUser: ChatMessage[] = [
+      ...(splitToolMessages[targetTool] || []),
+      { who: "me", text: clean, tool_scope: targetTool, attachments: persistedAtts },
+    ];
+    setSplitToolMessages((prev) => ({ ...prev, [targetTool]: withUser }));
+    try {
+      const res = await apiPost<AskResponse>("/api/chat", {
+        user: actor.user_id,
+        message: clean,
+        tool_scope: targetTool,
+        use_llm: true,
+        attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
+      });
+      setSplitToolMessages((prev) => ({
+        ...prev,
+        [targetTool]: [...withUser, { who: "bot", res }],
+      }));
+      onStateChanged();
+    } catch (e) {
+      setSplitError(e instanceof Error ? e.message : "Request failed in split window");
+    } finally {
+      setSplitChatLoading(false);
+    }
   }
 
   function renderToolWorkspaceBody(toolId: string) {
@@ -641,7 +810,7 @@ export function AskAndPlanConsole({
     }
   }
 
-  async function handleFilesPicked(files: FileList | null) {
+  async function handleFilesPicked(files: FileList | null, forSplit = false) {
     if (!files) return;
     const next: ChatAttachment[] = [];
     for (const file of Array.from(files).slice(0, 4)) {
@@ -654,7 +823,184 @@ export function AskAndPlanConsole({
         previewUrl,
       });
     }
-    setAttachments((prev) => [...prev, ...next].slice(0, 4));
+    if (forSplit) {
+      setSplitAttachments((prev) => [...prev, ...next].slice(0, 4));
+    } else {
+      setAttachments((prev) => [...prev, ...next].slice(0, 4));
+    }
+  }
+
+  function renderBotAnswerBody(res: AskResponse) {
+    return (
+      <>
+        {res.tool_steps && res.tool_steps.length > 0 && (
+          <details className="claude-trace" open>
+            <summary className="muted" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+              Ran {res.tool_steps.length} check{res.tool_steps.length === 1 ? "" : "s"} · {res.recall_ms} ms
+              {res.zero_llm_replay ? " · Verified" : ""}
+            </summary>
+            <div style={{ marginTop: 6 }}>
+              {res.tool_steps.map((st) => (
+                <div key={st.id} className="claude-step">
+                  <div>
+                    <span
+                      className={`badge ${
+                        st.status === "deny"
+                          ? "bad"
+                          : st.status === "warn"
+                          ? "warn"
+                          : st.status === "replay"
+                          ? "ok"
+                          : ""
+                      }`}
+                      style={{ marginRight: 6 }}
+                    >
+                      {st.tool}
+                    </span>
+                    <span>{st.label}</span>
+                  </div>
+                  <div className="row" style={{ flexShrink: 0 }}>
+                    {st.source_ref && (
+                      <button
+                        type="button"
+                        className="cite-chip"
+                        style={{ padding: "2px 6px", fontSize: 11 }}
+                        onClick={() => inspectCitation(st.source_ref!)}
+                      >
+                        View source
+                      </button>
+                    )}
+                    <span className="mono muted" style={{ fontSize: 11 }}>
+                      {st.duration_ms}ms
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+
+        {res.special_state === "access_restricted" && (
+          <div className="card card-bad" style={{ marginBottom: 8 }}>
+            <div className="badge bad" style={{ marginBottom: 6 }}>Access restricted</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
+              You don&apos;t have access to this document. Ask the owner.
+            </div>
+            {res.fallback_owner && (
+              <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
+                Owner: {res.fallback_owner}
+              </div>
+            )}
+          </div>
+        )}
+
+        {res.special_state === "dont_know" && (
+          <div className="card" style={{ marginBottom: 8 }}>
+            <div className="badge warn" style={{ marginBottom: 6 }}>I don&apos;t know</div>
+            <div style={{ fontSize: 14, lineHeight: 1.55 }}>{res.answer}</div>
+            {res.topic_owner && (
+              <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
+                Suggested owner: <b>{res.topic_owner}</b>
+              </div>
+            )}
+          </div>
+        )}
+
+        {res.special_state !== "access_restricted" && res.special_state !== "dont_know" && (
+          <div style={{ whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.65 }}>
+            {renderFormattedText(res.answer)}
+          </div>
+        )}
+
+        {res.draft && (
+          <div className="draft-action-card">
+            <div className="between" style={{ marginBottom: 6 }}>
+              <b style={{ fontSize: 13.5 }}>{res.draft.title}</b>
+              <span className={`badge ${sentDrafts[res.draft.draft_id] ? "ok" : "warn"}`}>
+                {sentDrafts[res.draft.draft_id] || res.draft.status}
+              </span>
+            </div>
+            <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
+              Target: <span className="mono">{res.draft.target}</span> · {res.draft.summary}
+            </div>
+            <div className="between">
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                Approvals run in {res.draft.approval_channel}
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ fontSize: 12 }}
+                disabled={Boolean(sentDrafts[res.draft.draft_id])}
+                onClick={() =>
+                  handleSendForApproval(
+                    res.draft!.draft_id,
+                    res.draft!.title,
+                    res.draft!.target,
+                    res.draft!.summary
+                  )
+                }
+              >
+                {sentDrafts[res.draft.draft_id] ? "Sent for approval" : "Send for approval"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {res.artifact && (
+          <div className="artifact-launch-card">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{res.artifact.title}</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>{res.artifact.subtitle}</div>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              style={{ fontSize: 12, flexShrink: 0 }}
+              onClick={() => setActiveArtifact(res.artifact!)}
+            >
+              Preview matrix
+            </button>
+          </div>
+        )}
+
+        {res.sources && res.sources.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div className="sources-bar" style={{ marginTop: 0 }}>
+              <span className="sources-label">Sources:</span>
+              {res.sources.map((src) => {
+                const card = res.source_cards?.find((c) => c.cite === src);
+                const whoTag = card?.approved_by || card?.changed_by || card?.owner || "";
+                return (
+                  <button
+                    key={src}
+                    type="button"
+                    draggable={Boolean(card?.tool_id)}
+                    onDragStart={(e) => card?.tool_id && startToolDrag(e, card.tool_id)}
+                    onDragEnd={endToolDrag}
+                    className={`cite-chip ${selectedCite === src ? "active" : ""}`}
+                    onClick={() => inspectCitation(src)}
+                    title={
+                      card?.tool_id
+                        ? `${whoTag ? `${card.tool_name} · ${whoTag}` : src} · Drag to split workspace`
+                        : whoTag || src
+                    }
+                  >
+                    {card?.tool_id && <ToolAppIcon id={card.tool_id} size={12} />}
+                    <span>{src}</span>
+                    {whoTag && (
+                      <span className="muted" style={{ fontSize: 10.5 }}>
+                        · {whoTag}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </>
+    );
   }
 
   async function ask(qText?: string) {
@@ -756,25 +1102,49 @@ export function AskAndPlanConsole({
   const scopeMeta = TOOL_SCOPE_META[selectedScope] || TOOL_SCOPE_META.all;
   const signedDisplayName = profileName?.trim() || actor.name || actor.role;
 
+  const isDragOverLayout = Boolean(draggingToolId) || externalDragActive;
+
   return (
     <div
       ref={splitLayoutRef}
-      className={`claude-split-layout ${splitToolId ? "has-split" : ""}`}
-      onDragOver={(e) => {
-        if (!splitToolId && draggingToolId) {
+      className={`claude-split-layout ${splitToolId ? "has-split" : ""} ${splitReversed ? "split-reversed" : ""}`}
+      onDragEnter={(e) => {
+        if (isWorkspaceDragEvent(e)) {
           e.preventDefault();
-          setDropTargetZone("right");
+          setExternalDragActive(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (isWorkspaceDragEvent(e)) {
+          e.preventDefault();
+          setExternalDragActive(true);
+          if (!splitToolId) setDropTargetZone("right");
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setExternalDragActive(false);
+          setDropTargetZone(null);
         }
       }}
       onDrop={(e) => {
         if (!splitToolId) {
           handleWorkspaceDrop(e, "right");
+        } else {
+          endToolDrag();
         }
       }}
     >
       <div
-        className="claude-chat-col"
-        style={splitToolId ? { flex: `0 0 ${chatSplitPct}%`, width: `${chatSplitPct}%` } : undefined}
+        className={`claude-chat-col ${splitToolId && focusedPane === "left" ? "pane-focused" : ""}`}
+        style={
+          splitToolId && splitMaximized
+            ? { display: "none" }
+            : splitToolId
+            ? { flex: `0 0 ${chatSplitPct}%`, width: `${chatSplitPct}%` }
+            : undefined
+        }
+        onMouseDown={() => splitToolId && setFocusedPane("left")}
       >
         <div className="claude-scroll">
           <div className="claude-inner">
@@ -804,115 +1174,129 @@ export function AskAndPlanConsole({
               const otherSender =
                 entry.sender_name && entry.sender_name !== signedDisplayName ? entry.sender_name : null;
               const isEditing = editingIdx === idx;
-              return (
-                <div key={idx} className={`msg-turn-user ${otherSender ? "has-other-sender" : "claude-self"}`}>
-                  {otherSender && (
-                    <div className="turn-header">
-                      <span className="turn-avatar-user" aria-hidden="true">
-                        {userInitials(otherSender)}
-                      </span>
-                      <span className="turn-name">{otherSender}</span>
-                    </div>
-                  )}
-
-                  {(entry.tool_scope && TOOL_SCOPE_META[entry.tool_scope]) || (entry.mentions && entry.mentions.length > 0) ? (
-                    <div className="row" style={{ gap: 5, flexWrap: "wrap", marginBottom: 4 }}>
-                      {entry.tool_scope && TOOL_SCOPE_META[entry.tool_scope] && (
-                        <span className="badge" style={{ fontSize: 10.5, padding: "1px 6px", gap: 4 }}>
-                          <ToolAppIcon id={entry.tool_scope} size={11} />
-                          <span>{TOOL_SCOPE_META[entry.tool_scope].mention}</span>
-                        </span>
-                      )}
-                      {(entry.mentions || []).map((m) => (
-                        <span key={m} className="badge ok" style={{ fontSize: 10.5, padding: "1px 6px" }}>
-                          {m}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {entry.attachments && entry.attachments.length > 0 && (
-                    <div className="row" style={{ marginBottom: 6 }}>
-                      {entry.attachments.map((att, ai) =>
-                        att.previewUrl ? (
-                          <img
-                            key={ai}
-                            src={att.previewUrl}
-                            alt={att.name}
-                            style={{ maxWidth: 160, maxHeight: 110, borderRadius: 8, border: "1px solid var(--line)" }}
-                          />
-                        ) : (
-                          <span key={ai} className="badge">
-                            {att.name}
-                          </span>
-                        )
-                      )}
-                    </div>
-                  )}
-
-                  {isEditing ? (
-                    <div style={{ display: "grid", gap: 8 }}>
-                      <textarea
-                        className="input"
-                        rows={2}
-                        style={{ minHeight: 54, resize: "vertical", padding: "6px 8px", width: "100%" }}
-                        value={editingText}
-                        autoFocus
-                        onChange={(e) => setEditingText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            saveEditedMessage(idx);
-                          } else if (e.key === "Escape") {
-                            setEditingIdx(null);
-                            setEditingText("");
-                          }
-                        }}
-                      />
-                      <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ height: 28, fontSize: 12 }}
-                          onClick={() => {
-                            setEditingIdx(null);
-                            setEditingText("");
+              if (isEditing) {
+                return (
+                  <div key={idx} className="user-turn-shell editing">
+                    <div className="msg-turn-user editing">
+                      <div style={{ display: "grid", gap: 10 }}>
+                        <textarea
+                          className="msg-edit-textarea"
+                          rows={2}
+                          value={editingText}
+                          autoFocus
+                          onFocus={(e) => {
+                            e.currentTarget.style.height = "auto";
+                            e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 220)}px`;
                           }}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          style={{ height: 28, fontSize: 12 }}
-                          disabled={!editingText.trim() || loading}
-                          onClick={() => saveEditedMessage(idx)}
-                        >
-                          Save &amp; Send
-                        </button>
+                          onChange={(e) => {
+                            setEditingText(e.target.value);
+                            e.target.style.height = "auto";
+                            e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              saveEditedMessage(idx);
+                            } else if (e.key === "Escape") {
+                              setEditingIdx(null);
+                              setEditingText("");
+                            }
+                          }}
+                        />
+                        <div className="row" style={{ gap: 8, justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ height: 30, fontSize: 12.5, borderRadius: 999, padding: "0 14px" }}
+                            onClick={() => {
+                              setEditingIdx(null);
+                              setEditingText("");
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ height: 30, fontSize: 12.5, borderRadius: 999, padding: "0 16px" }}
+                            disabled={!editingText.trim() || loading}
+                            onClick={() => saveEditedMessage(idx)}
+                          >
+                            Send
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  ) : (
-                    <div className="between" style={{ alignItems: "flex-start", gap: 8 }}>
+                  </div>
+                );
+              }
+              return (
+                <div key={idx} className={`user-turn-shell ${otherSender ? "has-other-sender" : ""}`}>
+                  <div className="user-turn-bubble-wrap">
+                    {!otherSender && (
+                      <button
+                        type="button"
+                        className="user-msg-edit-btn"
+                        aria-label="Edit message"
+                        title="Edit message"
+                        onClick={() => {
+                          setEditingIdx(idx);
+                          setEditingText(entry.text || "");
+                        }}
+                      >
+                        <EditIcon size={12} />
+                      </button>
+                    )}
+                    <div className={`msg-turn-user ${otherSender ? "has-other-sender" : "claude-self"}`}>
+                      {otherSender && (
+                        <div className="turn-header">
+                          <span className="turn-avatar-user" aria-hidden="true">
+                            {userInitials(otherSender)}
+                          </span>
+                          <span className="turn-name">{otherSender}</span>
+                        </div>
+                      )}
+
+                      {(entry.tool_scope && TOOL_SCOPE_META[entry.tool_scope]) || (entry.mentions && entry.mentions.length > 0) ? (
+                        <div className="row" style={{ gap: 5, flexWrap: "wrap", marginBottom: 4 }}>
+                          {entry.tool_scope && TOOL_SCOPE_META[entry.tool_scope] && (
+                            <span className="badge" style={{ fontSize: 10.5, padding: "1px 6px", gap: 4 }}>
+                              <ToolAppIcon id={entry.tool_scope} size={11} />
+                              <span>{TOOL_SCOPE_META[entry.tool_scope].mention}</span>
+                            </span>
+                          )}
+                          {(entry.mentions || []).map((m) => (
+                            <span key={m} className="badge ok" style={{ fontSize: 10.5, padding: "1px 6px" }}>
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {entry.attachments && entry.attachments.length > 0 && (
+                        <div className="row" style={{ marginBottom: 6 }}>
+                          {entry.attachments.map((att, ai) =>
+                            att.previewUrl ? (
+                              <img
+                                key={ai}
+                                src={att.previewUrl}
+                                alt={att.name}
+                                style={{ maxWidth: 160, maxHeight: 110, borderRadius: 8, border: "1px solid var(--line)" }}
+                              />
+                            ) : (
+                              <span key={ai} className="badge">
+                                {att.name}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      )}
+
                       <div className="turn-body-text" style={{ paddingLeft: 0 }}>
                         {entry.text}
                       </div>
-                      {!otherSender && (
-                        <button
-                          type="button"
-                          className="user-msg-edit-btn"
-                          aria-label="Edit message"
-                          title="Edit message"
-                          onClick={() => {
-                            setEditingIdx(idx);
-                            setEditingText(entry.text || "");
-                          }}
-                        >
-                          <EditIcon size={12} />
-                        </button>
-                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             }
@@ -925,181 +1309,9 @@ export function AskAndPlanConsole({
                 <div className="turn-assistant-body">
                   {entry.res && (
                     <>
-                    {/* Live Tool Execution Trace inside chat */}
-                    {entry.res.tool_steps && entry.res.tool_steps.length > 0 && (
-                      <details className="claude-trace" open>
-                        <summary className="muted" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
-                          Ran {entry.res.tool_steps.length} check{entry.res.tool_steps.length === 1 ? "" : "s"} · {entry.res.recall_ms} ms
-                          {entry.res.zero_llm_replay ? " · Verified" : ""}
-                        </summary>
-                        <div style={{ marginTop: 6 }}>
-                          {entry.res.tool_steps.map((st) => (
-                            <div key={st.id} className="claude-step">
-                              <div>
-                                <span
-                                  className={`badge ${
-                                    st.status === "deny"
-                                      ? "bad"
-                                      : st.status === "warn"
-                                      ? "warn"
-                                      : st.status === "replay"
-                                      ? "ok"
-                                      : ""
-                                  }`}
-                                  style={{ marginRight: 6 }}
-                                >
-                                  {st.tool}
-                                </span>
-                                <span>{st.label}</span>
-                              </div>
-                              <div className="row" style={{ flexShrink: 0 }}>
-                                {st.source_ref && (
-                                  <button
-                                    type="button"
-                                    className="cite-chip"
-                                    style={{ padding: "2px 6px", fontSize: 11 }}
-                                    onClick={() => inspectCitation(st.source_ref!)}
-                                  >
-                                    View source
-                                  </button>
-                                )}
-                                <span className="mono muted" style={{ fontSize: 11 }}>
-                                  {st.duration_ms}ms
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    )}
+                    {renderBotAnswerBody(entry.res)}
 
-                    {/* Special State: Access restricted */}
-                    {entry.res.special_state === "access_restricted" && (
-                      <div className="card card-bad" style={{ marginBottom: 8 }}>
-                        <div className="badge bad" style={{ marginBottom: 6 }}>Access restricted</div>
-                        <div style={{ fontSize: 14, fontWeight: 600 }}>
-                          You don&apos;t have access to this document. Ask the owner.
-                        </div>
-                        {entry.res.fallback_owner && (
-                          <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
-                            Owner: {entry.res.fallback_owner}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Special State: I don't know */}
-                    {entry.res.special_state === "dont_know" && (
-                      <div className="card" style={{ marginBottom: 8 }}>
-                        <div className="badge warn" style={{ marginBottom: 6 }}>I don&apos;t know</div>
-                        <div style={{ fontSize: 14, lineHeight: 1.55 }}>{entry.res.answer}</div>
-                        {entry.res.topic_owner && (
-                          <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
-                            Suggested owner: <b>{entry.res.topic_owner}</b>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Structured AI Answer */}
-                    {entry.res.special_state !== "access_restricted" && entry.res.special_state !== "dont_know" && (
-                      <div style={{ whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.65 }}>
-                        {renderFormattedText(entry.res.answer)}
-                      </div>
-                    )}
-
-                    {/* Special State: Draft action -> Send for approval in Power Automate (never Apply / Release) */}
-                    {entry.res.draft && (
-                      <div className="draft-action-card">
-                        <div className="between" style={{ marginBottom: 6 }}>
-                          <b style={{ fontSize: 13.5 }}>{entry.res.draft.title}</b>
-                          <span className={`badge ${sentDrafts[entry.res.draft.draft_id] ? "ok" : "warn"}`}>
-                            {sentDrafts[entry.res.draft.draft_id] || entry.res.draft.status}
-                          </span>
-                        </div>
-                        <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
-                          Target: <span className="mono">{entry.res.draft.target}</span> · {entry.res.draft.summary}
-                        </div>
-                        <div className="between">
-                          <span className="muted" style={{ fontSize: 11.5 }}>
-                            Approvals run in {entry.res.draft.approval_channel}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            style={{ fontSize: 12 }}
-                            disabled={Boolean(sentDrafts[entry.res.draft.draft_id])}
-                            onClick={() =>
-                              handleSendForApproval(
-                                entry.res!.draft!.draft_id,
-                                entry.res!.draft!.title,
-                                entry.res!.draft!.target,
-                                entry.res!.draft!.summary
-                              )
-                            }
-                          >
-                            {sentDrafts[entry.res.draft.draft_id] ? "Sent for approval" : "Send for approval"}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Composable Artifact Preview Card (ChatGSFC / LibreChat style) */}
-                    {entry.res.artifact && (
-                      <div className="artifact-launch-card">
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 13 }}>{entry.res.artifact.title}</div>
-                          <div className="muted" style={{ fontSize: 11.5 }}>{entry.res.artifact.subtitle}</div>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ fontSize: 12, flexShrink: 0 }}
-                          onClick={() => setActiveArtifact(entry.res!.artifact!)}
-                        >
-                          Preview matrix
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Enriched Sources chips with Connected Tool icon + Owner / Approver / Changed-by */}
-                    {entry.res.sources && entry.res.sources.length > 0 && (
-                      <div style={{ marginTop: 10 }}>
-                        <div className="sources-bar" style={{ marginTop: 0 }}>
-                          <span className="sources-label">Sources:</span>
-                          {entry.res.sources.map((src) => {
-                            const card = entry.res?.source_cards?.find((c) => c.cite === src);
-                            const whoTag = card?.approved_by || card?.changed_by || card?.owner || "";
-                            return (
-                              <button
-                                key={src}
-                                type="button"
-                                draggable={Boolean(card?.tool_id)}
-                                onDragStart={(e) => card?.tool_id && startToolDrag(e, card.tool_id)}
-                                onDragEnd={endToolDrag}
-                                className={`cite-chip ${selectedCite === src ? "active" : ""}`}
-                                onClick={() => inspectCitation(src)}
-                                title={
-                                  card?.tool_id
-                                    ? `${whoTag ? `${card.tool_name} · ${whoTag}` : src} · Drag to split workspace`
-                                    : whoTag || src
-                                }
-                              >
-                                {card?.tool_id && <ToolAppIcon id={card.tool_id} size={12} />}
-                                <span>{src}</span>
-                                {whoTag && (
-                                  <span className="muted" style={{ fontSize: 10.5 }}>
-                                    · {whoTag}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Answer Actions: Copy + Parallel Split Multi-View */}
+                    {/* Answer Actions: Copy Only */}
                     <div className="feedback-row">
                       <button
                         type="button"
@@ -1110,25 +1322,6 @@ export function AskAndPlanConsole({
                       >
                         {copiedIdx === idx ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                         <span>{copiedIdx === idx ? "Copied" : "Copy"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`feedback-btn ${splitToolId ? "active-up" : ""}`}
-                        title="Open side-by-side Split view beside this answer"
-                        onClick={() => {
-                          const inferredTool =
-                            entry.res?.source_cards?.[0]?.tool_id ||
-                            (selectedScope !== "all" ? selectedScope : "all");
-                          if (splitToolId) {
-                            setSplitToolId(null);
-                            setSplitSecondToolId(null);
-                          } else {
-                            setSplitToolId(inferredTool);
-                          }
-                        }}
-                      >
-                        <SplitColumnsIcon size={12} />
-                        <span>{splitToolId ? "Close split" : "Split view"}</span>
                       </button>
                     </div>
                   </>
@@ -1326,37 +1519,65 @@ export function AskAndPlanConsole({
                 <PlusIcon size={15} />
               </button>
 
-              {/* Single Connected Tool Filter Pill (All tools by default, or select 1 tool) */}
+              {/* Single Connected Tool Filter Pill (Draggable + Individual Draggable Icons) */}
               <div ref={toolsRef} style={{ position: "relative" }}>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   className="composer-tools-pill"
                   onClick={() => {
                     setToolsPopoverOpen(!toolsPopoverOpen);
                     setAttachOpen(false);
                     setAtMenuOpen(false);
                   }}
-                  title="Answer across all tools or scope to one connected tool"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setToolsPopoverOpen(!toolsPopoverOpen);
+                    }
+                  }}
+                  title="Click to scope tool, or drag any tool icon onto the workspace to open a Split window"
                 >
                   <span className="tool-mini-stack">
                     {selectedScope === "all" ? (
                       coreTools.slice(0, 4).map((t) => (
-                        <span key={t.tool_id} style={{ opacity: t.connected ? 1 : 0.4 }}>
+                        <span
+                          key={t.tool_id}
+                          draggable
+                          onDragStart={(e) => {
+                            e.stopPropagation();
+                            startToolDrag(e, t.tool_id);
+                          }}
+                          onDragEnd={endToolDrag}
+                          style={{ opacity: t.connected ? 1 : 0.4, cursor: "grab", display: "inline-flex" }}
+                          title={`Drag ${t.name} to open a Split window`}
+                        >
                           <ToolAppIcon id={t.tool_id} size={13} />
                         </span>
                       ))
                     ) : (
-                      <ToolAppIcon id={selectedScope} size={13} />
+                      <span
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          startToolDrag(e, selectedScope);
+                        }}
+                        onDragEnd={endToolDrag}
+                        style={{ cursor: "grab", display: "inline-flex" }}
+                        title={`Drag ${scopeMeta.label} to open a Split window`}
+                      >
+                        <ToolAppIcon id={selectedScope} size={13} />
+                      </span>
                     )}
                   </span>
                   <span>
                     {selectedScope === "all" ? `All tools (${connectedCount})` : scopeMeta.mention}
                   </span>
-                </button>
+                </div>
                 {toolsPopoverOpen && (
-                  <div className="composer-popover" style={{ width: 264 }}>
+                  <div className="composer-popover" style={{ width: 292 }}>
                     <div className="muted" style={{ fontSize: 11, fontWeight: 600, padding: "4px 8px" }}>
-                      SCOPE CHAT TO CONNECTED TOOL
+                      SCOPE TOOL OR OPEN MULTI-WINDOW SPLIT
                     </div>
                     <div className="tool-pop-row">
                       <button
@@ -1380,7 +1601,7 @@ export function AskAndPlanConsole({
                         draggable
                         onDragStart={(e) => startToolDrag(e, t.tool_id)}
                         onDragEnd={endToolDrag}
-                        title={`Drag ${t.name} onto the assistant workspace to split`}
+                        title={`Drag ${t.name} onto the workspace to open a Split window`}
                       >
                         <button
                           type="button"
@@ -1392,40 +1613,37 @@ export function AskAndPlanConsole({
                             applyMentionScope(t.tool_id);
                           }}
                         >
+                          <GripIcon size={13} />
                           <ToolAppIcon id={t.tool_id} size={16} />
                           <div style={{ minWidth: 0, textAlign: "left" }}>
                             <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>
                               {TOOL_SCOPE_META[t.tool_id]?.mention || t.name}
                             </div>
                             <div className="muted" style={{ fontSize: 10.5 }}>
-                              {selectedScope === t.tool_id ? "Active filter" : "Ask only this tool"}
+                              {selectedScope === t.tool_id ? "Active filter" : "Click to ask · Drag or Split"}
                             </div>
                           </div>
                         </button>
-                        {selectedScope === t.tool_id && <span className="badge ok" style={{ fontSize: 10 }}>Active</span>}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 24, height: 24 }}
+                          title={`Open ${t.name} in Split window`}
+                          aria-label={`Open ${t.name} in Split window`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setToolsPopoverOpen(false);
+                            setSplitToolId(t.tool_id);
+                            setFocusedPane("right");
+                          }}
+                        >
+                          <SplitColumnsIcon size={13} />
+                        </button>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-
-              {/* Side-by-Side Split View Toggle (Claude Duet / ChatGPT Canvas style) */}
-              <button
-                type="button"
-                className={`composer-tools-pill ${splitToolId ? "active" : ""}`}
-                onClick={() => {
-                  if (splitToolId) {
-                    setSplitToolId(null);
-                    setSplitSecondToolId(null);
-                  } else {
-                    setSplitToolId(selectedScope || "all");
-                  }
-                }}
-                title="Open side-by-side Split view across connected tools"
-              >
-                <SplitColumnsIcon size={13} />
-                <span>{splitToolId ? "Close split" : "Split view"}</span>
-              </button>
             </div>
 
             <div className="row" style={{ gap: 8 }}>
@@ -1445,8 +1663,8 @@ export function AskAndPlanConsole({
       </div>
       </div>
 
-      {/* Visual Drop Overlay when dragging a tool from chat while Multi-View is closed */}
-      {!splitToolId && draggingToolId && (
+      {/* Visual Drop Overlay when dragging a tool or chat from anywhere over Assistant */}
+      {!splitToolId && isDragOverLayout && (
         <div
           className={`split-drop-overlay ${dropTargetZone === "right" ? "over" : ""}`}
           onDragOver={(e) => {
@@ -1457,18 +1675,18 @@ export function AskAndPlanConsole({
           onDragLeave={() => setDropTargetZone(null)}
           onDrop={(e) => handleWorkspaceDrop(e, "right")}
         >
-          <ToolAppIcon id={draggingToolId} size={28} />
+          <ToolAppIcon id={draggingToolId || "all"} size={28} />
           <div style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)" }}>
-            Drop {TOOL_SCOPE_META[draggingToolId]?.label || draggingToolId} here
+            Drop {draggingToolId ? TOOL_SCOPE_META[draggingToolId]?.label || draggingToolId : "tool or chat"} here
           </div>
           <div className="muted" style={{ fontSize: 12 }}>
-            Splits the assistant answer workspace side-by-side with live tool records
+            Opens side-by-side Split view right beside your Assistant conversation
           </div>
         </div>
       )}
 
       {/* Draggable Vertical Resizer Divider */}
-      {splitToolId && (
+      {splitToolId && !splitMaximized && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -1481,14 +1699,18 @@ export function AskAndPlanConsole({
         />
       )}
 
-      {/* Adaptive Right Split View Pane (Claude Duet / ChatGPT Workspace Split) */}
+      {/* Adaptive Right Split View Pane (Claude Duet / ChatGPT Dots Workspace Split) */}
       {splitToolId && (
-        <aside className="multi-view-panel" aria-label="Split View Workspace">
+        <aside
+          className={`multi-view-panel ${focusedPane === "right" ? "pane-focused" : ""}`}
+          aria-label="Split View Workspace"
+          onMouseDown={() => setFocusedPane("right")}
+        >
           {/* Primary Split Pane (Pane 1) */}
           <div
             className={`multi-view-pane-block ${dropTargetZone === "pane1" ? "drop-active" : ""}`}
             onDragOver={(e) => {
-              if (draggingToolId) {
+              if (isWorkspaceDragEvent(e)) {
                 e.preventDefault();
                 setDropTargetZone("pane1");
               }
@@ -1497,65 +1719,313 @@ export function AskAndPlanConsole({
             onDrop={(e) => handleWorkspaceDrop(e, "pane1")}
           >
             <div className="between" style={{ padding: "8px 12px", borderBottom: "1px solid var(--line)", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
-              <div className="row" style={{ gap: 6, minWidth: 0, flexWrap: "wrap" }}>
-                <ToolAppIcon id={splitToolId} size={15} />
+              <div className="row" style={{ gap: 7, minWidth: 0 }}>
+                {splitToolId === "chat" ? <SplitChatIcon size={15} /> : <ToolAppIcon id={splitToolId} size={15} />}
                 <span style={{ fontSize: 12.5, fontWeight: 700 }}>
-                  {TOOL_SCOPE_META[splitToolId]?.label || splitToolId}
+                  {splitToolId === "chat"
+                    ? splitSessionObj?.title || "2nd Split Chat"
+                    : TOOL_SCOPE_META[splitToolId]?.label || splitToolId}
                 </span>
-                <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+              </div>
+
+              <div className="row" style={{ gap: 4, position: "relative" }} ref={splitDotsRef}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Split view options"
+                  title="Split view options"
+                  onClick={() => setSplitDotsOpen((o) => !o)}
+                >
+                  <MoreDotsIcon size={15} />
+                </button>
+                {splitDotsOpen && (
+                  <div className="split-dots-menu">
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        setSplitDotsOpen(false);
+                        setSplitSecondToolId(null);
+                        onSplitSessionChange?.(null);
+                        setSplitDraftMsgs([]);
+                        setSplitToolId("chat");
+                      }}
+                    >
+                      <span className="row" style={{ gap: 7 }}>
+                        <SplitChatIcon size={14} />
+                        <span>New 2nd Chat in Split</span>
+                      </span>
+                    </button>
+                    {splitToolId !== "chat" && (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          setSplitDotsOpen(false);
+                          if (splitSecondToolId) {
+                            setSplitSecondToolId(null);
+                          } else {
+                            const nextSecond =
+                              coreTools.find((t) => t.tool_id !== splitToolId)?.tool_id || "waypoint";
+                            setSplitSecondToolId(nextSecond);
+                          }
+                        }}
+                      >
+                        <span className="row" style={{ gap: 7 }}>
+                          <SplitColumnsIcon size={14} />
+                          <span>{splitSecondToolId ? "Hide 2nd Tool Pane" : "Stack 2nd Tool Below"}</span>
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        setSplitDotsOpen(false);
+                        setSplitReversed((r) => !r);
+                      }}
+                    >
+                      <span className="row" style={{ gap: 7 }}>
+                        <SwapIcon size={14} />
+                        <span>Swap Panes (Left / Right)</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        setSplitDotsOpen(false);
+                        setSplitMaximized((m) => !m);
+                      }}
+                    >
+                      <span className="row" style={{ gap: 7 }}>
+                        {splitMaximized ? <MinimizeIcon size={14} /> : <MaximizeIcon size={14} />}
+                        <span>{splitMaximized ? "Minimize to Split View" : "Maximize Window"}</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {splitMaximized && (
                   <button
                     type="button"
-                    className={`filter-pill ${splitToolId === "all" ? "active" : ""}`}
-                    style={{ padding: "2px 8px", fontSize: 11 }}
-                    onClick={() => setSplitToolId("all")}
+                    className="icon-btn"
+                    aria-label="Minimize to Split View"
+                    title="Minimize to Split View"
+                    onClick={() => setSplitMaximized(false)}
                   >
-                    All tools
+                    <MinimizeIcon size={14} />
                   </button>
-                  {coreTools.map((t) => (
+                )}
+
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close split window"
+                  title="Close split window"
+                  onClick={() => {
+                    if (splitSecondToolId) {
+                      setSplitToolId(splitSecondToolId);
+                      setSplitSecondToolId(null);
+                    } else {
+                      setSplitToolId(null);
+                      setSplitMaximized(false);
+                      onSplitSessionChange?.(null);
+                    }
+                  }}
+                >
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+            </div>
+
+            {/* Window 2 Scrollable Workspace + Independent Conversation */}
+            <div className="claude-scroll" style={{ padding: "12px 14px 8px" }}>
+              <div className="claude-inner" style={{ gap: 12 }}>
+                {splitToolId !== "chat" && (
+                  <details className="claude-trace" open>
+                    <summary className="muted" style={{ cursor: "pointer", fontSize: 12, fontWeight: 700 }}>
+                      Live {TOOL_SCOPE_META[splitToolId]?.label || splitToolId} records
+                    </summary>
+                    <div style={{ marginTop: 8, display: "grid", gap: 10 }}>
+                      {renderToolWorkspaceBody(splitToolId)}
+                    </div>
+                  </details>
+                )}
+
+                {splitChatMessages.length === 0 ? (
+                  <div className="muted" style={{ fontSize: 12.5, padding: "10px 4px", textAlign: "center" }}>
+                    {splitToolId === "chat"
+                      ? "Start an independent 2nd chat here (separate from Window 1)."
+                      : `Ask ${TOOL_SCOPE_META[splitToolId]?.label || splitToolId} questions here — runs independently in this window only.`}
+                  </div>
+                ) : (
+                  splitChatMessages.map((m, mi) =>
+                    m.who === "me" ? (
+                      <div key={mi} className="user-turn-shell">
+                        <div className="user-turn-bubble-wrap">
+                          <div className="msg-turn-user claude-self">
+                            {m.attachments && m.attachments.length > 0 && (
+                              <div className="row" style={{ marginBottom: 6 }}>
+                                {m.attachments.map((att, ai) =>
+                                  att.previewUrl ? (
+                                    <img
+                                      key={ai}
+                                      src={att.previewUrl}
+                                      alt={att.name}
+                                      style={{ maxWidth: 140, maxHeight: 90, borderRadius: 8, border: "1px solid var(--line)" }}
+                                    />
+                                  ) : (
+                                    <span key={ai} className="badge">{att.name}</span>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            <div className="turn-body-text" style={{ paddingLeft: 0 }}>{m.text}</div>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={mi} className="msg-turn-assistant">
+                        <div className="turn-header">
+                          <ToolAppIcon id="ai" size={20} />
+                          <span className="turn-name">Cosmo Assistant</span>
+                        </div>
+                        <div className="turn-assistant-body">
+                          {m.res && renderBotAnswerBody(m.res)}
+                        </div>
+                      </div>
+                    )
+                  )
+                )}
+
+                {splitChatLoading && (
+                  <div className="msg-assistant muted" style={{ fontSize: 13 }}>
+                    Checking authorized sources...
+                  </div>
+                )}
+
+                {splitError && (
+                  <div className="badge bad" style={{ padding: "8px 10px" }}>
+                    {splitError}
+                  </div>
+                )}
+
+                <div ref={splitBottomRef} />
+              </div>
+            </div>
+
+            {/* Identical Composer Box in Window 2 (Independent from Window 1) */}
+            <div className="claude-composer-dock">
+              <div className="claude-composer-box">
+                <input
+                  ref={splitFileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf,.docx,.doc,.xlsx,.xls,.step,.stp,.csv,.txt,.json,.yaml,.yml,.md"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    handleFilesPicked(e.target.files, true);
+                    e.target.value = "";
+                  }}
+                />
+
+                {splitAttachments.length > 0 && (
+                  <div className="composer-attachments">
+                    {splitAttachments.map((att, i) => (
+                      <div key={`${att.name}-${i}`} className="att-chip">
+                        {att.previewUrl ? (
+                          <img src={att.previewUrl} alt={att.name} className="att-thumb" />
+                        ) : (
+                          <span className="mono" style={{ fontSize: 11, fontWeight: 700 }}>FILE</span>
+                        )}
+                        <span style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {att.name}
+                        </span>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          onClick={() => setSplitAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                          aria-label="Remove attachment"
+                        >
+                          <CloseIcon size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="claude-input-row">
+                  <textarea
+                    ref={splitInputRef}
+                    rows={1}
+                    className="claude-input"
+                    placeholder={
+                      splitToolId === "chat"
+                        ? `Ask Cosmo Assistant in 2nd window (${actor.role})...`
+                        : `Ask directly inside ${TOOL_SCOPE_META[splitToolId]?.label || splitToolId} or paste text...`
+                    }
+                    value={splitMiniInput}
+                    onChange={(e) => setSplitMiniInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitSplitMiniPrompt();
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="composer-toolbar">
+                  <div className="composer-left-tools">
                     <button
-                      key={t.tool_id}
                       type="button"
-                      draggable
-                      onDragStart={(e) => startToolDrag(e, t.tool_id)}
-                      onDragEnd={endToolDrag}
-                      className={`filter-pill ${splitToolId === t.tool_id ? "active" : ""}`}
-                      style={{ padding: "2px 8px", fontSize: 11 }}
-                      onClick={() => setSplitToolId(t.tool_id)}
+                      className="composer-tool-btn"
+                      onClick={() => splitFileInputRef.current?.click()}
+                      aria-label="Upload files or images"
+                      title="Upload files or images"
                     >
-                      {TOOL_SCOPE_META[t.tool_id]?.short || t.name}
+                      <PlusIcon size={15} />
                     </button>
-                  ))}
+                    <span className="composer-tools-pill" style={{ cursor: "default" }}>
+                      {splitToolId === "chat" ? (
+                        <SplitChatIcon size={13} />
+                      ) : (
+                        <ToolAppIcon id={splitToolId} size={13} />
+                      )}
+                      <span>
+                        {splitToolId === "chat"
+                          ? "2nd Chat"
+                          : TOOL_SCOPE_META[splitToolId]?.mention || splitToolId}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="send-circle-btn"
+                      disabled={splitChatLoading || (!splitMiniInput.trim() && splitAttachments.length === 0)}
+                      onClick={submitSplitMiniPrompt}
+                      aria-label="Send in split window"
+                      title="Send in split window"
+                    >
+                      <ArrowUpIcon size={16} />
+                    </button>
+                  </div>
                 </div>
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Close primary split pane"
-                title="Close split pane"
-                onClick={() => {
-                  if (splitSecondToolId) {
-                    setSplitToolId(splitSecondToolId);
-                    setSplitSecondToolId(null);
-                  } else {
-                    setSplitToolId(null);
-                  }
-                }}
-              >
-                <CloseIcon size={14} />
-              </button>
-            </div>
-            <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", padding: "10px 12px", display: "grid", gap: 10, alignContent: "start" }}>
-              {renderToolWorkspaceBody(splitToolId)}
             </div>
           </div>
 
           {/* Optional Parallel 2nd Tool Pane (Pane 2) */}
-          {splitSecondToolId ? (
+          {splitToolId !== "chat" && (splitSecondToolId ? (
             <div
               className={`multi-view-pane-block ${dropTargetZone === "pane2" ? "drop-active" : ""}`}
               style={{ borderBottom: 0 }}
               onDragOver={(e) => {
-                if (draggingToolId) {
+                if (isWorkspaceDragEvent(e)) {
                   e.preventDefault();
                   setDropTargetZone("pane2");
                 }
@@ -1564,26 +2034,11 @@ export function AskAndPlanConsole({
               onDrop={(e) => handleWorkspaceDrop(e, "pane2")}
             >
               <div className="between" style={{ padding: "8px 12px", borderBottom: "1px solid var(--line)", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
-                <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                <div className="row" style={{ gap: 7, minWidth: 0 }}>
                   <ToolAppIcon id={splitSecondToolId} size={15} />
                   <span style={{ fontSize: 12.5, fontWeight: 700 }}>
                     {TOOL_SCOPE_META[splitSecondToolId]?.label || splitSecondToolId}
                   </span>
-                  <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
-                    {coreTools
-                      .filter((t) => t.tool_id !== splitToolId)
-                      .map((t) => (
-                        <button
-                          key={t.tool_id}
-                          type="button"
-                          className={`filter-pill ${splitSecondToolId === t.tool_id ? "active" : ""}`}
-                          style={{ padding: "2px 8px", fontSize: 11 }}
-                          onClick={() => setSplitSecondToolId(t.tool_id)}
-                        >
-                          {TOOL_SCOPE_META[t.tool_id]?.short || t.name}
-                        </button>
-                      ))}
-                  </div>
                 </div>
                 <button
                   type="button"
@@ -1599,11 +2054,11 @@ export function AskAndPlanConsole({
                 {renderToolWorkspaceBody(splitSecondToolId)}
               </div>
             </div>
-          ) : (
+          ) : isDragOverLayout ? (
             <div
               className={`multi-view-drop-footer ${dropTargetZone === "pane2" ? "over" : ""}`}
               onDragOver={(e) => {
-                if (draggingToolId) {
+                if (isWorkspaceDragEvent(e)) {
                   e.preventDefault();
                   setDropTargetZone("pane2");
                 }
@@ -1612,28 +2067,10 @@ export function AskAndPlanConsole({
               onDrop={(e) => handleWorkspaceDrop(e, "pane2")}
             >
               <span className="muted" style={{ fontSize: 11.5 }}>
-                {draggingToolId
-                  ? `Drop ${TOOL_SCOPE_META[draggingToolId]?.short || draggingToolId} here to open a 2nd parallel tool`
-                  : "Drag a tool from chat here to compare 2 tools side-by-side:"}
+                Drop here to open a 2nd split window for this tool
               </span>
-              <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
-                {coreTools
-                  .filter((t) => t.tool_id !== splitToolId)
-                  .map((t) => (
-                    <button
-                      key={t.tool_id}
-                      type="button"
-                      className="filter-pill"
-                      style={{ padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
-                      onClick={() => setSplitSecondToolId(t.tool_id)}
-                    >
-                      <ToolAppIcon id={t.tool_id} size={11} />
-                      <span>+ {TOOL_SCOPE_META[t.tool_id]?.short || t.name}</span>
-                    </button>
-                  ))}
-              </div>
             </div>
-          )}
+          ) : null)}
         </aside>
       )}
 
