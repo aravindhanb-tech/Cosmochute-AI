@@ -13,7 +13,6 @@ COLD_BASELINE_TOOL_CALLS = 5
 
 def run_all_benchmarks() -> dict[str, Any]:
     """Run all 4 automated benchmarks and persist immutable run telemetry."""
-    # Benchmark 1: Tool Calls & Token Savings (cold full-context baseline vs warm <300-token pointer + replay)
     warm_recall = memorable_engine.cascade_recall(
         "Prepare Friday design freeze after Housing_v4.step upload against REQ-089",
         ["general", "cad", "engineering", "systems"],
@@ -23,7 +22,6 @@ def run_all_benchmarks() -> dict[str, Any]:
     token_savings_pct = round(((COLD_BASELINE_PROMPT_TOKENS - warm_prompt_tokens) / COLD_BASELINE_PROMPT_TOKENS) * 100, 1)
     tool_savings_pct = round(((COLD_BASELINE_TOOL_CALLS - warm_tool_calls) / COLD_BASELINE_TOOL_CALLS) * 100, 1)
 
-    # Benchmark 2: Zero-LLM Replay Rate on routine checks
     routine_queries = [
         ("role_intern", "What is the verification method for KR-PWR-042?"),
         ("role_intern", "What torque for F-25?"),
@@ -42,13 +40,11 @@ def run_all_benchmarks() -> dict[str, Any]:
         routine_details.append({"role": role_id, "query": q, "zero_llm": is_zero, "recall_ms": res.get("recall_ms"), "tier": res.get("tier_hit")})
     zero_llm_replay_pct = round((zero_llm_hits / len(routine_queries)) * 100, 1)
 
-    # Benchmark 3: Continuous Plan Accuracy (EventBridge + Step Functions Housing_v4.step drift check)
     step_text = (SAMPLES_DIR / "Housing_v4.step").read_text("utf-8") if (SAMPLES_DIR / "Housing_v4.step").exists() else ""
     parsed = planner_harness._parse_step_metadata(step_text, "Housing_v4.step")
     drift_ok = parsed["delta_mass_g"] == 45.0 and parsed["thermal_gap_c"] == -2.5 and parsed["target_req"] == "REQ-089"
     plan_accuracy_pct = 100.0 if drift_ok else 0.0
 
-    # Benchmark 4: Fail-Closed RBAC Audit across all 4 roles (checks both denial AND authorized access)
     rbac_probes = [
         ("role_intern", "What is the ORCHID payload mass allocation?", ("3.2", "ORCHID", "KR-PLD-003"), ()),
         ("role_intern", "What is the vendor pricing for housing CNC machining?", ("14,800", "Apex Aero"), ("CEO / Leadership",)),

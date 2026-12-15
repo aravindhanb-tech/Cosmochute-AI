@@ -733,7 +733,6 @@ export function AskAndPlanConsole({
     setSelectedScope(scopeId);
     setAtMenuOpen(false);
     setToolsPopoverOpen(false);
-    // Strip trailing partial @query token from input
     setInput((prev) => prev.replace(/(?:^|\s)@[a-z0-9 ]*$/i, "").trimStart());
     inputRef.current?.focus();
   }

@@ -12,7 +12,6 @@ from backend.core import benchmarks, planner_harness, store  # noqa: E402
 
 def main() -> None:
     store.reset()
-    # Exercise Housing_v4.step EventBridge drift detection -> CR-302 staging
     critic = planner_harness.run_continuous_critic("role_3d_cad", "cad_upload", "Housing_v4.step")
     assert critic["drift_detected"], "Expected mass/thermal drift on Housing_v4.step"
     assert critic["staged_cr"]["cr_id"] == "CR-302", "Expected CR-302 to be pre-staged"

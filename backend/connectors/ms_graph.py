@@ -54,130 +54,17 @@ def send_teams_card(
 
 
 def _seed_teams_cards() -> list[dict[str, Any]]:
-    return [
-        {
-            "card_id": "CARD-KR1-302",
-            "team_space": "space_systems_ai",
-            "target_role": "role_systems_ai",
-            "access_group": "systems",
-            "title": "CR-302 · Housing_v4.step Mass & Thermal Drift",
-            "summary": "+45.0 g mass drift (1845.0 g vs 1825.0 g max) & -2.5 C thermal gap vs REQ-089. Pre-staged for two-step Inspect Diff -> Approve.",
-            "action_ref": {"type": "waypoint_cr", "id": "CR-302"},
-            "created_at": "2026-12-14 09:15:00",
-            "status": "Action Required",
-        },
-        {
-            "card_id": "CARD-KR1-ICD",
-            "team_space": "space_cad_mech",
-            "target_role": "role_3d_cad",
-            "access_group": "general",
-            "title": "KR-ICD-MECH-001 Rev C Released in SharePoint",
-            "summary": "Wheel hub M4 stainless fastener F-24 (3.5 Nm) & F-25 (6.0 Nm) verified and published to SharePoint library.",
-            "action_ref": {"type": "doc_approval", "id": "KR-ICD-MECH-001"},
-            "created_at": "2026-12-14 08:40:00",
-            "status": "Released",
-        },
-        {
-            "card_id": "CARD-EXEC-FREEZE",
-            "team_space": "space_executive",
-            "target_role": "role_ceo",
-            "access_group": "exec_strategy",
-            "title": "Friday Design Freeze — Executive Readiness Card",
-            "summary": "1 open thermal/mass CR (CR-302) gated by Systems & Leadership before baseline lock.",
-            "action_ref": {"type": "exec_brief"},
-            "created_at": "2026-12-14 09:00:00",
-            "status": "Active",
-        },
-    ]
+    return []  # demo data removed; live Teams data comes from ms_oauth (Microsoft Graph)
+
+
+
 
 
 def _seed_teams_messages() -> list[dict[str, Any]]:
-    return [
-        {
-            "msg_id": "MSG-901",
-            "channel": "#kr1-mechanical",
-            "team_space": "space_cad_mech",
-            "access_group": "general",
-            "sender_id": "role_3d_cad",
-            "sender_name": "CAD & Mechanical Engineer (System 1)",
-            "sender_email": "system1@cosmochute.com",
-            "sender_handle": "@system1",
-            "text": "Uploaded Housing_v4.step to SharePoint after adding the mounting rib. @ai please cross-check REQ-089 mass and thermal margin.",
-            "reply_by_ai": "Cosmo Assistant checked REQ-089: +45.0 g over 1825.0 g cap and -2.5 C thermal margin gap. Pre-staged CR-302 in WayPoint.",
-            "mentions": ["@ai"],
-            "timestamp": "2026-12-14 09:14:22",
-        },
-        {
-            "msg_id": "MSG-902",
-            "channel": "#kr1-avionics-systems",
-            "team_space": "space_systems_ai",
-            "access_group": "systems",
-            "sender_id": "role_systems_ai",
-            "sender_name": "Systems / AI Engineer",
-            "sender_email": "ai@cosmochute.com",
-            "sender_handle": "@ai",
-            "text": "@system2 Reviewing CR-302 against ICD-MECH-001 and Housing thermal pad thickness before Friday Design Freeze.",
-            "reply_by_ai": "Linked WayPoint CR-302 <-> GitLab Issue ISS-101 <-> SharePoint KR-ICD-MECH-001 Rev C.",
-            "mentions": ["@system2"],
-            "timestamp": "2026-12-14 09:22:10",
-        },
-        {
-            "msg_id": "MSG-903",
-            "channel": "#kr1-avionics-systems",
-            "team_space": "space_systems_ai",
-            "access_group": "systems",
-            "sender_id": "role_system2",
-            "sender_name": "Avionics & Power Engineer (System 2)",
-            "sender_email": "system2@cosmochute.com",
-            "sender_handle": "@system2",
-            "text": "Confirmed KR-PWR-042 lunar hibernation SoC stays at >= 20% with 12W heater draw. Shared KR-TN-PWR-003 Rev A.",
-            "reply_by_ai": "",
-            "mentions": ["@ai", "@cto"],
-            "timestamp": "2026-12-14 08:55:04",
-        },
-        {
-            "msg_id": "MSG-904",
-            "channel": "#kr1-mechanical",
-            "team_space": "space_cad_mech",
-            "access_group": "general",
-            "sender_id": "role_system3",
-            "sender_name": "Integration & Test Engineer (System 3)",
-            "sender_email": "system3@cosmochute.com",
-            "sender_handle": "@system3",
-            "text": "Completed dry torque verification on wheel hub bolts F-24 (3.5 Nm) and F-25 (6.0 Nm) in Bay 2.",
-            "reply_by_ai": "",
-            "mentions": ["@system1"],
-            "timestamp": "2026-12-14 08:18:45",
-        },
-        {
-            "msg_id": "MSG-905",
-            "channel": "#orchid-payload",
-            "team_space": "space_executive",
-            "access_group": "restricted",
-            "sender_id": "role_cto",
-            "sender_name": "CTO / Chief Architect",
-            "sender_email": "cto@cosmochute.com",
-            "sender_handle": "@cto",
-            "text": "ORCHID payload mass stays strictly capped at 3.2 kg flight mass and 18 W peak power per KR-PLD-001 / KR-PLD-SPEC-007 Rev A.",
-            "reply_by_ai": "ACL enforced: Restricted payload docs isolated from non-cleared spaces.",
-            "mentions": ["@ceo", "@ai"],
-            "timestamp": "2026-12-14 08:05:12",
-        },
-        {
-            "msg_id": "MSG-906",
-            "channel": "#leadership-ops",
-            "team_space": "space_executive",
-            "access_group": "vendor_pricing",
-            "sender_id": "role_coo",
-            "sender_name": "COO / Operations",
-            "sender_email": "coo@cosmochute.com",
-            "sender_handle": "@coo",
-            "text": "@ceo CNC supplier lead-time quote uploaded for Kestrel housing batch before 4:15 PM budget check.",
-            "reply_by_ai": "",
-            "mentions": ["@ceo"],
-            "timestamp": "2026-12-14 07:45:00",
-        },
-    ]
+    return []  # demo data removed; live Teams data comes from ms_oauth (Microsoft Graph)
+
+
+
 
 
 def list_teams_cards(groups: tuple[str, ...] | list[str], team_space: str | None = None) -> list[dict[str, Any]]:

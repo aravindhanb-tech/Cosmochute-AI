@@ -123,7 +123,6 @@ def pdf_blocks(path):
                     table = [cells]
                 elif cells != table[0]:  # header repeats on page 2
                     if carry:
-                        # wrapped text sits above its row in the revision history
                         cells[-1] = " ".join(carry) + " " + cells[-1]
                         carry.clear()
                     table.append(cells)

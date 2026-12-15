@@ -31,7 +31,6 @@ Globals:
         AURORA_DB_NAME: !Ref AuroraDbName
 
 Resources:
-  # 1. INGRESS & EVENT BUS (API Gateway + EventBridge + SQS)
   AgenticHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -89,7 +88,6 @@ Resources:
                 - ArtifactUploaded
                 - RequirementChanged
 
-  # 2. STEP FUNCTIONS HARNESS LAMBDAS (Zero Docker ZIP)
   PolicyGateFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -112,7 +110,6 @@ Resources:
     Properties:
       Handler: backend.lambdas.step_result_extractor.handler
 
-  # Decoupled Central AWS Bedrock Gateway + Direct Tool Connectors (SpaceX/Boeing Pattern)
   BedrockGatewayFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -149,7 +146,6 @@ Resources:
         - LambdaInvokePolicy:
             FunctionName: !Ref ResultExtractorFunction
 
-  # 3. SHARED MEMORY & GRAPH STORE (Amazon Aurora PostgreSQL Serverless v2)
   AuroraSecret:
     Type: AWS::SecretsManager::Secret
     Properties:

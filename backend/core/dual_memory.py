@@ -15,6 +15,8 @@ from backend.qa.readers import read_document
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
+    if not path.exists():
+        return []
     with open(path, newline="", encoding="utf-8-sig") as f:
         return [{k: (v or "").strip() for k, v in row.items()} for row in csv.DictReader(f)]
 

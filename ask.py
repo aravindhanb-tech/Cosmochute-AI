@@ -54,7 +54,6 @@ def quote(s):
     return "'" + s.replace("'", "''") + "'"
 
 
-# ---------------------------------------------------------------- exact IDs
 
 def by_requirement_id(db, req_id, question):
     """Answer straight from the requirements table. Returns [(text, cite)]."""
@@ -99,7 +98,6 @@ def by_document_id(db, doc_id):
              f"{doc_id} Rev {rev}, document register")]
 
 
-# ---------------------------------------------------------------- free text
 
 def words(text):
     # single letters ("c", "a") match units and revision letters everywhere, so they don't count
@@ -191,7 +189,6 @@ def best_matches(scored, threshold=0.5):
 ID_ANY = re.compile(f"{DOC_ID.pattern}|{REQ_ID.pattern}|{ITEM_ID.pattern}", re.I)
 
 
-# ---------------------------------------------------------------- glue
 
 class DB(sqlite3.Connection):
     pass  # plain sqlite connection that lets us cache the spelling vocabulary on it

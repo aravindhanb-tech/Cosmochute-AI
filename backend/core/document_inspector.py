@@ -17,6 +17,8 @@ CR_RE = re.compile(r"\b(CR-\d{3})\b", re.I)
 
 
 def _read_csv(name: str) -> list[dict[str, str]]:
+    if not (DATA_DIR / name).exists():
+        return []
     with open(DATA_DIR / name, newline="", encoding="utf-8-sig") as f:
         return [{k: (v or "").strip() for k, v in row.items()} for row in csv.DictReader(f)]
 
@@ -39,7 +41,6 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
     params = list_tracked_parameters(groups)
     crs = waypoint.list_change_requests(groups)
 
-    # 1. CAD STEP artifact (Housing_v4.step) or WayPoint CR (CR-302)
     m_cr = CR_RE.search(cite)
     if "Housing_v4.step" in cite or m_cr:
         cr_id = m_cr.group(1).upper() if m_cr else "CR-302"
@@ -62,7 +63,6 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": "Housing_v4.step"},
         }
 
-    # 2. WayPoint Requirement (REQ-089)
     if "REQ-089" in cite.upper():
         wp = dual_memory.load_waypoint_state()
         wr = next((r for r in wp.get("requirements", []) if r["req_id"] == "REQ-089"), None)
@@ -94,7 +94,6 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": "REQ-089"},
         }
 
-    # 3. Document (KR-ICD-MECH-001, KR-TN-PWR-003, KR-PLD-SPEC-007)
     m_doc = DOC_RE.search(cite)
     if m_doc:
         doc_id = m_doc.group(1).upper()
@@ -141,7 +140,6 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             "preview": preview,
         }
 
-    # 4. Kestrel Requirement (KR-PWR-042, KR-SYS-002, KR-PLD-003, ...)
     m_req = REQ_RE.search(cite)
     if m_req:
         req_id = m_req.group(1).upper()
@@ -172,11 +170,11 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": req_id},
         }
 
-    # 5. Durable SOP / Vendor Pricing (SOP-001, VND-001, EXEC-001)
     m_sop = SOP_RE.search(cite)
     if m_sop:
         fact_id = m_sop.group(1).upper()
-        sops = json.loads((DATA_DIR / "durable_sops.json").read_text("utf-8")).get("sops", [])
+        sop_file = DATA_DIR / "durable_sops.json"
+        sops = json.loads(sop_file.read_text("utf-8")).get("sops", []) if sop_file.exists() else []
         sop = next((s for s in sops if s["fact_id"] == fact_id), None)
         if not sop or sop["access_group"] not in groups:
             return _denied(ident.actor_id, ident.team_space, fact_id, sop["access_group"] if sop else "restricted")
@@ -195,7 +193,6 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": sop["fact_id"]},
         }
 
-    # 6. WayPoint Milestone fallback
     if "MS-" in cite.upper():
         ms_list = waypoint.list_milestones(groups)
         ms = next((m for m in ms_list if m["milestone_id"] in cite.upper()), None)

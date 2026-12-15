@@ -1,4 +1,6 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+
+export const microsoftLoginHref = (): string => `${API_BASE}/api/auth/microsoft/login`;
 
 function authHeaders(hasBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {};

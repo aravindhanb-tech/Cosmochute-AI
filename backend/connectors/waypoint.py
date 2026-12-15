@@ -1,4 +1,3 @@
-"""WayPoint Engineering Connector (API v4.0.0 Schema): Product Tree, Requirements, Interfaces (ICDs), Deviation/Waiver CRNs & Allocations."""
 from typing import Any
 
 from backend.connectors import gitflow, ms_graph
@@ -117,7 +116,6 @@ def stage_change_request(
     else:
         wp["change_requests"].insert(0, record)
 
-    # Flag milestone at risk when spec drift is pre-staged
     for m in wp.get("milestones", []):
         if req_id in m.get("linked_reqs", []):
             m["status"] = "At Risk — CR Pending"
@@ -195,7 +193,6 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
     cr["committed_at"] = now()
     cr["comment"] = comment or "Approved via two-step Inspect Diff -> Approve"
 
-    # Update live requirement / milestone / tracked parameters in WayPoint
     for req in wp.get("requirements", []):
         if req["req_id"] == cr["req_id"]:
             proposed = cr["diff"].get("proposed_values", {})

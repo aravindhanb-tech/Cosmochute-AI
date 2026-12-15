@@ -25,8 +25,10 @@ def on_release(req: dict, old: dict | None) -> None:
         access_group=req["data_class"],
     )
 
-    with open(DATA_DIR / "requirements.csv", newline="", encoding="utf-8") as f:
-        linked = [r["req_id"] for r in csv.DictReader(f) if req["doc_id"] in r["text"]]
+    linked = []
+    if (DATA_DIR / "requirements.csv").exists():
+        with open(DATA_DIR / "requirements.csv", newline="", encoding="utf-8") as f:
+            linked = [r["req_id"] for r in csv.DictReader(f) if req["doc_id"] in r["text"]]
     for r in linked:
         emit("waypoint", f"{r} now traces to {doc}")
 

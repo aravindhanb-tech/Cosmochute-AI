@@ -121,7 +121,6 @@ export function MissionControlApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"profile" | "appearance" | "history">("profile");
 
-  // User Preferences & Account Edit state
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [dataMode, setDataMode] = useState<string>("Local model – internal data");
   const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
@@ -157,7 +156,6 @@ export function MissionControlApp() {
   const [externalScope, setExternalScope] = useState<string | null>(null);
   const [splitSessionId, setSplitSessionId] = useState<string | null>(null);
 
-  // Connected Tools state (hub shows brief cards; clicking opens each tool's separate Space)
   const [tools, setTools] = useState<ToolConnection[]>([]);
   const [selectedTool, setSelectedTool] = useState<string>("m365");
   const [toolViewMode, setToolViewMode] = useState<"hub" | "app">("hub");
@@ -386,7 +384,6 @@ export function MissionControlApp() {
     try {
       localStorage.removeItem(`cosmo-avatar-${sessionUser.user_id}`);
     } catch {
-      // Ignore
     }
   }
 
@@ -891,7 +888,11 @@ export function MissionControlApp() {
               <div style={{ padding: "6px 9px", borderBottom: "1px solid var(--line)", marginBottom: 4 }}>
                 <div style={{ fontSize: 12, fontWeight: 600 }}>{effectiveName}</div>
                 {actor.email && (
-                  <div className="muted mono" style={{ fontSize: 11 }}>
+                  <div
+                    className="muted mono"
+                    style={{ fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                    title={actor.email}
+                  >
                     {actor.email}
                   </div>
                 )}

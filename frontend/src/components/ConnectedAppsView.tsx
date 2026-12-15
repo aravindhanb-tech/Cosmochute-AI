@@ -23,6 +23,7 @@ import type {
   WaypointRequirement,
 } from "@/lib/types";
 import { ToolAppIcon } from "./AppIcons";
+import { MicrosoftLivePanel } from "./MicrosoftLivePanel";
 
 const TOOL_SPACE_NAMES: Record<string, string> = {
   m365: "Microsoft 365 Space",
@@ -381,7 +382,6 @@ export function ConnectedAppsView({
     return "";
   }
 
-  /* ======================== ALL TOOLS BRIEF HUB ======================== */
   if (viewMode === "hub") {
     return (
       <div className="apps-hub-shell">
@@ -506,7 +506,6 @@ export function ConnectedAppsView({
     );
   }
 
-  /* ======================== FULL-WIDTH SINGLE TOOL SPACE ======================== */
   const toolId = activeTool?.tool_id || "m365";
   const accountEmail = activeTool?.account_email || actor.email || actor.user_id;
   const entraRole = activeTool?.entra_role || actor.entra_role || actor.role;
@@ -589,6 +588,8 @@ export function ConnectedAppsView({
         </div>
         <span className="badge ok">SSO Linked</span>
       </div>
+
+      {(toolId === "m365" || toolId === "teams") && <MicrosoftLivePanel actor={actor} focus={toolId} />}
 
       {/* ================== MICROSOFT 365 SPACE (UNIFIED FULL-WIDTH) ================== */}
       {toolId === "m365" && (

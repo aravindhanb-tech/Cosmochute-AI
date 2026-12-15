@@ -9,292 +9,12 @@ from backend.connectors import gitflow, ms_graph, waypoint, workflow as sp_workf
 from backend.core import policy_gate, tools
 from backend.core.store import append_audit, emit, get_db, load, now, user
 
-DEFAULT_WORKFLOWS: list[dict[str, Any]] = [
-    {
-        "workflow_id": "WF-CAD-DRIFT",
-        "owner_id": "shared",
-        "name": "CAD Drift -> CR -> Teams",
-        "description": "Checks Housing_v4.step against WayPoint REQ-089, stages CR-302, notifies Microsoft Teams, and opens GitLab sync.",
-        "trigger_mode": "file_upload",
-        "active": True,
-        "nodes": [
-            {
-                "id": "n1",
-                "toolId": "m365",
-                "kind": "Trigger",
-                "action": "on_file_upload",
-                "title": "SharePoint Upload",
-                "subtitle": "Housing_v4.step uploaded",
-                "config": {"pattern": "*.step", "artifact": "Housing_v4.step"},
-                "x": 36,
-                "y": 150,
-                "inputs": ["File upload event"],
-                "outputs": ["STEP mass & thermal values"],
-            },
-            {
-                "id": "n2",
-                "toolId": "ai",
-                "kind": "Check",
-                "action": "parse_and_authorize",
-                "title": "Permissions & Parse",
-                "subtitle": "Verify role + extract tolerances",
-                "config": {"check": "extract_cad_tolerances"},
-                "x": 300,
-                "y": 150,
-                "inputs": ["Uploaded artifact"],
-                "outputs": ["Mass & thermal telemetry"],
-            },
-            {
-                "id": "n3",
-                "toolId": "waypoint",
-                "kind": "Check",
-                "action": "check_requirement",
-                "title": "WayPoint REQ-089",
-                "subtitle": "Compare against baseline limits",
-                "config": {"req_id": "REQ-089"},
-                "x": 564,
-                "y": 150,
-                "inputs": ["Parsed telemetry"],
-                "outputs": ["Drift verdict & deltas"],
-            },
-            {
-                "id": "n4",
-                "toolId": "waypoint",
-                "kind": "Action",
-                "action": "stage_cr",
-                "title": "Stage CR-302",
-                "subtitle": "Draft side-by-side approval diff",
-                "config": {"cr_id": "CR-302"},
-                "x": 828,
-                "y": 66,
-                "inputs": ["Drift alert"],
-                "outputs": ["Pre-staged CR-302"],
-            },
-            {
-                "id": "n5",
-                "toolId": "teams",
-                "kind": "Notify",
-                "action": "send_channel_card",
-                "title": "Microsoft Teams Card",
-                "subtitle": "Send 1-click Inspect Diff card",
-                "config": {"channel": "Systems & AI Control Plane"},
-                "x": 828,
-                "y": 236,
-                "inputs": ["Pre-staged CR-302"],
-                "outputs": ["Team channel card"],
-            },
-            {
-                "id": "n6",
-                "toolId": "gitlab",
-                "kind": "Sync",
-                "action": "check_sync_issue",
-                "title": "GitLab Config Sync",
-                "subtitle": "Track downstream config YAML",
-                "config": {"branch": "main"},
-                "x": 1090,
-                "y": 150,
-                "inputs": ["Committed baseline"],
-                "outputs": ["CODEOWNERS MR check"],
-            },
-        ],
-        "edges": [
-            {"id": "e1", "from": "n1", "to": "n2", "label": "on upload"},
-            {"id": "e2", "from": "n2", "to": "n3", "label": "parsed"},
-            {"id": "e3", "from": "n3", "to": "n4", "label": "if drift"},
-            {"id": "e4", "from": "n3", "to": "n5", "label": "notify"},
-            {"id": "e5", "from": "n4", "to": "n6", "label": "on commit"},
-            {"id": "e6", "from": "n5", "to": "n6", "label": "approved"},
-        ],
-    },
-    {
-        "workflow_id": "WF-DOC-RELEASE",
-        "owner_id": "shared",
-        "name": "SharePoint Revision Release",
-        "description": "Extracts diffs from SharePoint document drafts, routes multi-stage review, and alerts GitLab CODEOWNERS.",
-        "trigger_mode": "doc_upload",
-        "active": True,
-        "nodes": [
-            {
-                "id": "r1",
-                "toolId": "m365",
-                "kind": "Trigger",
-                "action": "on_doc_draft",
-                "title": "M365 Draft Submitted",
-                "subtitle": "KR-ICD-MECH-001 Rev D",
-                "config": {"doc_id": "KR-ICD-MECH-001"},
-                "x": 40,
-                "y": 150,
-                "inputs": ["DOCX / PDF upload"],
-                "outputs": ["Revision tables & notes"],
-            },
-            {
-                "id": "r2",
-                "toolId": "ai",
-                "kind": "Analyze",
-                "action": "extract_diff",
-                "title": "Diff Extractor",
-                "subtitle": "Compare against released baseline",
-                "config": {"mode": "table_diff"},
-                "x": 310,
-                "y": 150,
-                "inputs": ["Draft + released doc"],
-                "outputs": ["Parameter delta summary"],
-            },
-            {
-                "id": "r3",
-                "toolId": "teams",
-                "kind": "Gate",
-                "action": "route_approval",
-                "title": "Multi-Stage Sign-Off",
-                "subtitle": "CAD -> Systems -> CEO review",
-                "config": {"stages": 3},
-                "x": 580,
-                "y": 150,
-                "inputs": ["Diff summary"],
-                "outputs": ["Human approval decision"],
-            },
-            {
-                "id": "r4",
-                "toolId": "m365",
-                "kind": "Action",
-                "action": "promote_release",
-                "title": "Promote Released Rev",
-                "subtitle": "Supersede previous revision",
-                "config": {"supersede": True},
-                "x": 850,
-                "y": 72,
-                "inputs": ["Final sign-off"],
-                "outputs": ["Updated document register"],
-            },
-            {
-                "id": "r5",
-                "toolId": "gitlab",
-                "kind": "Sync",
-                "action": "check_sync_issue",
-                "title": "CODEOWNERS Sync MR",
-                "subtitle": "Verify config YAML alignment",
-                "config": {"file": "config/torque_table.yaml"},
-                "x": 850,
-                "y": 230,
-                "inputs": ["Parameter delta"],
-                "outputs": ["Synced repository issue"],
-            },
-        ],
-        "edges": [
-            {"id": "re1", "from": "r1", "to": "r2", "label": "extract"},
-            {"id": "re2", "from": "r2", "to": "r3", "label": "route"},
-            {"id": "re3", "from": "r3", "to": "r4", "label": "approved"},
-            {"id": "re4", "from": "r3", "to": "r5", "label": "sync config"},
-        ],
-    },
-    {
-        "workflow_id": "WF-HYBRID-GUARDRAIL",
-        "owner_id": "shared",
-        "name": "Hybrid AI & Guardrail Flow",
-        "description": "Routes incoming prompts and attachments through role permissions into verified lookup or AI planning synthesis.",
-        "trigger_mode": "chat_prompt",
-        "active": True,
-        "nodes": [
-            {
-                "id": "h1",
-                "toolId": "teams",
-                "kind": "Trigger",
-                "action": "chat_or_teams",
-                "title": "User Prompt / File",
-                "subtitle": "Chat or attached image / file",
-                "config": {"channel": "Assistant & Teams"},
-                "x": 40,
-                "y": 150,
-                "inputs": ["Prompt + files"],
-                "outputs": ["Normalized query"],
-            },
-            {
-                "id": "h2",
-                "toolId": "ai",
-                "kind": "Gate",
-                "action": "permission_filter",
-                "title": "Permission Filter",
-                "subtitle": "Enforce role & group ACL",
-                "config": {"fail_closed": True},
-                "x": 310,
-                "y": 150,
-                "inputs": ["User session"],
-                "outputs": ["Scoped workspace context"],
-            },
-            {
-                "id": "h3",
-                "toolId": "waypoint",
-                "kind": "Path A",
-                "action": "check_requirement",
-                "title": "Deterministic Check",
-                "subtitle": "Verified requirement & spec lookup",
-                "config": {"zero_llm": True},
-                "x": 590,
-                "y": 70,
-                "inputs": ["Exact ID / spec query"],
-                "outputs": ["Cited source record"],
-            },
-            {
-                "id": "h4",
-                "toolId": "ai",
-                "kind": "Path B",
-                "action": "ai_synthesize",
-                "title": "AI Planner Reasoning",
-                "subtitle": "Open planning & multi-step guidance",
-                "config": {"provider": "Bedrock / Hybrid"},
-                "x": 590,
-                "y": 232,
-                "inputs": ["Novel / planning prompt"],
-                "outputs": ["Structured step plan"],
-            },
-            {
-                "id": "h5",
-                "toolId": "m365",
-                "kind": "Output",
-                "action": "cite_source",
-                "title": "Source Drawer Answer",
-                "subtitle": "Verified reply + inspectable badge",
-                "config": {"inspectable": True},
-                "x": 870,
-                "y": 150,
-                "inputs": ["Verified answer"],
-                "outputs": ["Interactive UI reply"],
-            },
-        ],
-        "edges": [
-            {"id": "he1", "from": "h1", "to": "h2", "label": "authorize"},
-            {"id": "he2", "from": "h2", "to": "h3", "label": "verified spec"},
-            {"id": "he3", "from": "h2", "to": "h4", "label": "novel / plan"},
-            {"id": "he4", "from": "h3", "to": "h5", "label": "cite"},
-            {"id": "he5", "from": "h4", "to": "h5", "label": "synthesize"},
-        ],
-    },
-]
+DEFAULT_WORKFLOWS: list[dict[str, Any]] = []  # demo workflows removed
 
 
 def seed_default_workflows() -> None:
-    ts = now()
-    with get_db() as conn:
-        for wf in DEFAULT_WORKFLOWS:
-            conn.execute(
-                """insert or replace into workflows
-                   (workflow_id, owner_id, name, description, trigger_mode, active,
-                    nodes_json, edges_json, last_run_at, last_status, created_at, updated_at)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, null, 'Ready', ?, ?)""",
-                (
-                    wf["workflow_id"],
-                    wf["owner_id"],
-                    wf["name"],
-                    wf["description"],
-                    wf["trigger_mode"],
-                    1 if wf["active"] else 0,
-                    json.dumps(wf["nodes"]),
-                    json.dumps(wf["edges"]),
-                    ts,
-                    ts,
-                ),
-            )
-        conn.commit()
+    """Demo workflows removed; users create their own."""
+    return None
 
 
 def _row_to_workflow(row: Any) -> dict[str, Any]:
@@ -398,7 +118,6 @@ def run_workflow(user_id: str, workflow_id: str) -> dict[str, Any]:
         action = node.get("action", "")
         cfg = node.get("config", {}) or {}
         if tid in user_tools and not user_tools[tid]["connected"]:
-            # Auto-connect smoothly using actor credentials when running an automation node
             tools.set_connection(user_id, tid, True)
             user_tools[tid]["connected"] = True
 
@@ -505,7 +224,6 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
             })
         return nid
 
-    # Determine trigger node
     if any(k in q for k in ("upload", "cad", "step", "sharepoint", "m365", "microsoft 365", "doc")):
         add_node("m365", "Trigger", "on_file_upload", "SharePoint Trigger", "Watch file & doc revisions", {"pattern": "*.*"})
     elif "teams" in q:
@@ -515,10 +233,8 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
     else:
         add_node("waypoint", "Trigger", "check_requirement", "WayPoint Trigger", "Watch requirement & milestone state", {"req_id": "REQ-089"})
 
-    # Always add an AI / Role Permission node in the pipeline
     add_node("ai", "Check", "parse_and_authorize", "Role Check & AI Analysis", "Verify permissions & evaluate deltas", {"fail_closed": True})
 
-    # Add destination app nodes mentioned in the prompt
     if "waypoint" in q and nodes[0]["toolId"] != "waypoint":
         add_node("waypoint", "Action", "stage_cr", "WayPoint Check / CR", "Compare baseline & stage CR", {"req_id": "REQ-089"})
     if ("sharepoint" in q or "m365" in q or "microsoft 365" in q) and nodes[0]["toolId"] != "m365":
@@ -528,7 +244,6 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
     if "gitlab" in q and nodes[0]["toolId"] != "gitlab":
         add_node("gitlab", "Sync", "check_sync_issue", "GitLab Config Sync", "Flag repo YAML & MR checks", {"branch": "main"})
 
-    # Ensure at least 3 connected nodes
     if len(nodes) < 3:
         add_node("teams", "Notify", "send_channel_card", "Notify Microsoft Teams", "Send status summary to team", {"message": f"Workflow completed: {prompt[:80]}"})
 

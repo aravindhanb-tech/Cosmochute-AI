@@ -20,92 +20,8 @@ def _time_greeting() -> str:
 
 
 def seed_calendar_events() -> None:
-    """Seed default company meetings & engineering calls into persistent calendar_events if empty."""
-    with get_db() as conn:
-        cnt = conn.execute("select count(*) from calendar_events").fetchone()[0]
-        if cnt > 0:
-            return
-        ts = now()
-        seeds = [
-            (
-                "MTG-101",
-                "Kestrel KR-1 Morning Mechanical & CAD Sync",
-                "09:30 AM",
-                "Today",
-                "Microsoft Teams",
-                "CAD & Mechanical Lead",
-                "general",
-                "Auto-checked Housing_v4.step tolerances & WayPoint REQ-089 baseline.",
-                "Prepare summary for Kestrel KR-1 Morning Mechanical & CAD Sync",
-                "system",
-                1,
-                ts,
-            ),
-            (
-                "MTG-102",
-                "Friday Design Freeze Readiness & CR Sign-Off",
-                "11:00 AM",
-                "Today",
-                "Microsoft Teams",
-                "Systems / AI Engineer",
-                "systems",
-                "CR-302 (+45.0 g, -2.5 C gap) & pending SharePoint revisions queued for two-step diff inspection.",
-                "Summarize active milestones and design freeze blockers",
-                "system",
-                1,
-                ts,
-            ),
-            (
-                "MTG-103",
-                "ORCHID Payload Thermal & Mass Envelope Review",
-                "02:00 PM",
-                "Today",
-                "Microsoft Teams",
-                "CEO / Leadership",
-                "restricted",
-                "Confirmed ORCHID payload 3.2 kg mass & 18 W peak power allocation limits.",
-                "What is the ORCHID payload mass allocation?",
-                "system",
-                1,
-                ts,
-            ),
-            (
-                "MTG-104",
-                "Supplier CNC Machining & Executive Budget Check",
-                "04:15 PM",
-                "Today",
-                "Microsoft Teams",
-                "COO / Operations",
-                "vendor_pricing",
-                "Vendor machining pricing dossier and design freeze cost impact pre-loaded.",
-                "What is the vendor pricing for housing CNC machining?",
-                "system",
-                1,
-                ts,
-            ),
-            (
-                "MTG-105",
-                "Sub-Assembly Fastener Torque & Lab QA Walkthrough",
-                "03:00 PM",
-                "Today",
-                "Microsoft Teams",
-                "Integration & Test Engineer",
-                "general",
-                "Verified released F-24 (3.5 Nm) and F-25 (6.0 Nm) fastener torque values.",
-                "What torque for the wheel motor mount?",
-                "system",
-                1,
-                ts,
-            ),
-        ]
-        conn.executemany(
-            """insert into calendar_events
-               (event_id, title, meeting_time, day_scope, platform, organizer, access_group,
-                prep_note, prep_prompt, booked_by, auto_prepared, created_at)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            seeds,
-        )
-        conn.commit()
+    """Demo meetings removed; live calendar comes from Microsoft Graph (ms_oauth.upcoming_events)."""
+    return None
 
 
 def _visible_calendar_events(actor: dict[str, Any], crs: list[dict[str, Any]], pending_docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -119,7 +35,6 @@ def _visible_calendar_events(actor: dict[str, Any], crs: list[dict[str, Any]], p
         rows = conn.execute("select * from calendar_events order by rowid desc").fetchall()
 
     visible: list[dict[str, Any]] = []
-    # Keep deterministic ordering: newly booked user calls first, then core daily calls
     booked_custom = [r for r in rows if r["booked_by"] != "system"]
     core_rows = [r for r in rows if r["booked_by"] == "system"]
     core_rows.reverse()
@@ -171,7 +86,6 @@ def book_calendar_call(
     clean_org = (organizer or "").strip() or actor["role"]
     req_group = access_group if access_group in groups else "general"
 
-    # Run 4-layer recall + live digital thread snapshot to auto-prepare the call brief
     recall = memorable_engine.cascade_recall(clean_title, groups)
     open_crs = [c for c in waypoint.list_change_requests(groups) if c["status"] == "Pre-Staged"]
     milestones = waypoint.list_milestones(groups)

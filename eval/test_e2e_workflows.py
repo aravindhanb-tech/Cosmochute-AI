@@ -16,7 +16,6 @@ from backend.qa.readers import read_document  # noqa: E402
 def main() -> None:
     store.reset()
 
-    # 0b. Verify persistent chat history CRUD (create, rename, pin, delete)
     c1 = chats.create_session("role_systems_ai", "Test thread", [{"who": "me", "text": "hello"}])
     c1 = chats.update_session("role_systems_ai", c1["session_id"], title="Renamed thread", pinned=True)
     listed = chats.list_sessions("role_systems_ai")
@@ -24,7 +23,6 @@ def main() -> None:
     chats.delete_session("role_systems_ai", c1["session_id"])
     assert not any(x["session_id"] == c1["session_id"] for x in chats.list_sessions("role_systems_ai"))
 
-    # 0. Verify all 7 role accounts in DB & fail-closed credential checks
     roles_dir = auth.public_role_directory()
     assert len(roles_dir) == 7
     assert all("passcode" not in r for r in roles_dir), "Public role directory must not expose passcodes"
@@ -46,7 +44,6 @@ def main() -> None:
     except PermissionError:
         pass
 
-    # 1. Memorable Graph, Tracked Parameters & Bedrock Gateway verification
     graph = memorable_engine.graph_snapshot(["general", "cad", "engineering", "systems"])
     assert graph["stats"]["active_procedures"] >= 5
     assert graph["stats"]["pruned_hub_artifacts"] >= 1, "Expected >15% hub artifact to be pruned"
@@ -56,7 +53,6 @@ def main() -> None:
     params = store.list_tracked_parameters(["general"])
     assert any(p["param_id"] == "PRM-HSG-MASS" and p["current_value"] == 1800.0 for p in params)
 
-    # 2. Engineering Intern scoped lookup + Claude Code trace + Document Inspector RBAC
     intern_ok = planner_harness.run_ask_mode("role_intern", "What torque for wheel hub bolts?", use_llm=False)
     assert "3.5" in intern_ok["answer"] and intern_ok["zero_llm_replay"] is True
     assert intern_ok["recall_ms"] < 60.0
@@ -76,14 +72,12 @@ def main() -> None:
     intern_orchid = planner_harness.run_ask_mode("role_intern", "What is the ORCHID payload mass allocation?", use_llm=False)
     assert "3.2" not in intern_orchid["answer"] and "I don't know" in intern_orchid["answer"]
 
-    # 3. 3D CAD Engineer uploads Housing_v4.step -> EventBridge detects drift -> CR-302 Pre-Staged
     critic = planner_harness.run_continuous_critic("role_3d_cad", "cad_upload", "Housing_v4.step")
     assert critic["drift_detected"] is True
     assert critic["mass_drift_g"] == 45.0
     assert critic["thermal_gap_c"] == -2.5
     assert critic["staged_cr"]["cr_id"] == "CR-302"
 
-    # 4. Two-step human governance on CR-302 (cannot approve without inspecting diff!)
     try:
         waypoint.decide_change_request("role_systems_ai", "CR-302", "approve")
         raise AssertionError("Should have blocked approval before diff inspection")
@@ -94,12 +88,10 @@ def main() -> None:
     committed = waypoint.decide_change_request("role_systems_ai", "CR-302", "approve", "Thermal pad added")
     assert committed["status"] == "Committed"
 
-    # 5. CEO Executive Brief
     ceo_brief = planner_harness.run_ask_mode("role_ceo", "Summarize active milestones and design freeze blockers", use_llm=False)
     assert "Executive Milestone & Drift Brief" in ceo_brief["answer"]
     assert ceo_brief["zero_llm_replay"] is True
 
-    # 6. SharePoint 3-stage document release (Rev D) + GitLab MR/CI checks
     rev_d_bytes = (SAMPLES_DIR / "KR-ICD-MECH-001_RevD.docx").read_bytes()
     apr = workflow.submit("role_3d_cad", "KR-ICD-MECH-001_RevD.docx", rev_d_bytes, "KR-ICD-MECH-001", "D", "general")
     workflow.decide("role_3d_cad", apr["id"], "approve")
@@ -117,7 +109,6 @@ def main() -> None:
     )
     assert any(not c["ok"] for c in bad_mr["checks"])
 
-    # 7. MCP JSON-RPC tool invocation
     mcp_init = mcp_server.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert mcp_init["result"]["serverInfo"]["name"] == "cosmochute-agentic-os-mcp"
     mcp_recall = mcp_server.handle_jsonrpc(
@@ -130,7 +121,6 @@ def main() -> None:
     )
     assert mcp_recall["result"]["structuredContent"]["recall_ms"] < 60.0
 
-    # 8. Dual-Horizon Memory quarantine & 4 Cloud Benchmarks
     dual = dual_memory.dual_memory_snapshot(["general"])
     assert len(dual["durable_facts"]["quarantined_injections"]) >= 1
 
@@ -142,7 +132,6 @@ def main() -> None:
     assert bm["rbac_exposure_count"] == 0
     assert bm["audit_chain_verified"] is True
 
-    # 9. Phase 1 Live Connector Clients, Strict Bearer Mode, Webhooks, Idempotency & XLSX Parser
     import os
     import zipfile
     os.environ["DEV_MOCK_AUTH"] = "false"
@@ -155,7 +144,6 @@ def main() -> None:
     assert auth_policy.resolve_actor_from_request({"Authorization": f"Bearer {ai_login['token']}"}, explicit_actor="role_ceo") == "role_systems_ai"
     os.environ["DEV_MOCK_AUTH"] = "true"
 
-    # Graph validationToken handshake + duplicate webhook deduplication
     vcode, vtype, vbody = sharepoint_client.handle_graph_webhook({"validationToken": "verify-me-2026"}, b"")
     assert vcode == 200 and vtype == "text/plain" and vbody == "verify-me-2026"
     note_raw = json.dumps({"value": [{"subscriptionId": "sub-1", "changeType": "updated", "resource": "drives/d1/items/Housing_v4.step"}]}).encode("utf-8")
@@ -163,7 +151,6 @@ def main() -> None:
     _, _, g2 = sharepoint_client.handle_graph_webhook({}, note_raw)
     assert g1["results"][0]["deduplicated"] is False and g2["results"][0]["deduplicated"] is True
 
-    # GitLab idempotent issue creation & webhook deduplication
     gi1 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
     gi2 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
     assert gi1["deduplicated"] is False and gi2["deduplicated"] is True
@@ -171,19 +158,16 @@ def main() -> None:
     assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is False
     assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is True
 
-    # Teams DM isolation check
     try:
         teams_client.handle_action_callback({"Authorization": f"Bearer {ai_login['token']}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})
         raise AssertionError("Private 1:1 DM callbacks must be rejected")
     except PermissionError:
         pass
 
-    # WayPoint webhook ingestion + deduplication
     wp_raw = json.dumps({"event_id": "wp-ev-100", "req_id": "REQ-089", "event_type": "requirement_updated"}).encode("utf-8")
     assert waypoint_client.handle_webhook({}, wp_raw)["deduplicated"] is False
     assert waypoint_client.handle_webhook({}, wp_raw)["deduplicated"] is True
 
-    # Stdlib XLSX parser check
     xlsx_path = STATE_DIR / "test_spec.xlsx"
     with zipfile.ZipFile(xlsx_path, "w") as zf:
         zf.writestr("xl/worksheets/sheet1.xml", (
@@ -196,14 +180,12 @@ def main() -> None:
     xls_passages, _ = read_document(xlsx_path)
     assert any("HousingMass" in p["text"] and "1825g" in p["text"] for p in xls_passages)
 
-    # Custom tool add & workflow execution
     added = tools.add_custom_tool("role_systems_ai", "Confluence Specs", "Engineering Docs")
     assert any(t["name"] == "Confluence Specs" and t["connected"] for t in added)
     assert all(len(t.get("options", [])) >= 3 for t in added if t.get("builtin"))
     wfs = automations.list_workflows("role_systems_ai")
     assert len(wfs) >= 3 and automations.run_workflow("role_systems_ai", wfs[0]["workflow_id"])["ok"] is True
 
-    # Proactive Morning Briefing & Calendar Meeting RBAC
     ai_brief = briefing.build_morning_brief("role_systems_ai")
     assert ai_brief["connected_count"] >= 4 and len(ai_brief["meetings"]) >= 1
     assert len(ai_brief["action_items"]) >= 1
@@ -214,7 +196,6 @@ def main() -> None:
     ceo_meetings_txt = json.dumps(ceo_brief["meetings"])
     assert "ORCHID" in ceo_meetings_txt and "Vendor" in ceo_meetings_txt
 
-    # 4-Layer Memorable Architecture + >=60% AWS Bedrock Token Savings + 24/7 Call Booking
     layers = memorable_engine.four_layer_snapshot(["general", "cad", "engineering", "systems"])
     assert layers["layer1_traces"]["session_count"] >= 3
     assert layers["layer2_synthesis"]["dead_ends_removed_total"] >= 1
@@ -225,7 +206,6 @@ def main() -> None:
     assert layers["quartermaster_harness"]["tool_call_reduction_pct"] >= 35.0
     assert layers["quartermaster_harness"]["multiplayer_cross_role_shares"] >= 1
 
-    # gstack Pre-Prompt Hook (/v1/recall) + SessionEnd Hook (/v1/extract) + Multiplayer Cross-Role Share
     hook_recall = memorable_engine.pre_prompt_hook_recall(
         "What torque for wheel hub bolts F-24?",
         "role_system2",
@@ -248,7 +228,6 @@ def main() -> None:
     )
     assert extracted["ok"] is True and extracted["dead_ends_removed"] == 1 and extracted["promoted_proc_id"].startswith("PROC-")
 
-    # Quartermaster Initial-Miss Continuity Recovery (paraphrased parameter query)
     qm_res = planner_harness.run_ask_mode("role_systems_ai", "Check housing_mass_budget prm-hsg-mass status right now", use_llm=False)
     assert qm_res["recovered_from_miss"] is True and "PRM-HSG-MASS" in qm_res["answer"]
 
@@ -258,7 +237,6 @@ def main() -> None:
     assert any(m["title"] == "24/7 Thermal Contingency Sync" for m in updated_brief["meetings"])
     assert updated_brief["memory_stats"]["token_savings_pct"] >= 60.0
 
-    # 7-User @Directory + Released-By Attribution + Direct In-App Word Editor (.docx) & Fail-Closed RBAC
     handles = {u["handle"] for u in roles_dir}
     assert handles == {"@ai", "@system1", "@system2", "@system3", "@ceo", "@cto", "@coo"}
     reg_docs = workflow.register()
@@ -284,7 +262,6 @@ def main() -> None:
     read_back = workflow.read_word_content("role_systems_ai", "KR-ICD-MECH-002", "A")
     assert "4.2 Nm" in read_back["body_text"] and read_back["released_by_handle"] == "@system1"
 
-    # Phase 1 Model Router, 3 Special States (dont_know / access_restricted / draft_action), & Feedback Log
     assert bedrock_reasoner.route_model_by_data_class("restricted")["badge_label"].startswith("Local model")
     assert bedrock_reasoner.route_model_by_data_class("general", use_cloud=True)["badge_label"].startswith("Cloud model")
     dk = planner_harness.run_ask_mode("role_3d_cad", "What is the launch fairing radiation clearance?", use_llm=False)
@@ -299,7 +276,6 @@ def main() -> None:
     assert fb["ok"] is True and store.feedback_summary()["thumbs_up"] >= 1
     assert len(store.feedback_summary()["unanswered_questions"]) >= 2
 
-    # Reset back to clean baseline so user opens a fresh demo state
     store.reset()
     print(json.dumps({"e2e": "ALL_PASSED", "benchmark_summary": {k: bm[k] for k in ("token_savings_pct", "tool_savings_pct", "zero_llm_replay_pct", "plan_accuracy_pct", "rbac_exposure_count", "audit_chain_verified")}}, indent=2))
 

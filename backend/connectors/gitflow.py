@@ -17,67 +17,18 @@ REQ_LINK_RE = re.compile(r"(?:KR-[A-Z]+-\d{3}|REQ-\d{3})")
 
 
 def _seed_mrs() -> list[dict[str, Any]]:
-    return [
-        {
-            "id": "!1",
-            "author": "role_3d_cad",
-            "branch": "feat/kr-icd-mech-001-rev-c",
-            "title": "Update wheel hub fastener F-24 & F-25 torque limits",
-            "description": "Align config/torque_table.yaml with KR-ICD-MECH-001 Rev C (KR-MECH-005).",
-            "changes": {"config/torque_table.yaml": "# KR-ICD-MECH-001 Rev C\nF-24: 3.5\nF-25: 6.0\n"},
-            "created": "2026-12-13 17:40:00",
-            "checks": [
-                {"name": "secret-scan", "ok": True, "detail": "no secrets"},
-                {"name": "config-format", "ok": True, "detail": "all values numeric"},
-                {"name": "requirement-link", "ok": True, "detail": "links KR-MECH-005"},
-            ],
-            "approvals": {"role_systems_ai": "2026-12-13 18:05:00"},
-            "status": "Merged",
-        },
-        {
-            "id": "!2",
-            "author": "role_systems_ai",
-            "branch": "sync/req-089-housing-v4-limits",
-            "title": "Sync housing_limits.yaml thermal margin check for REQ-089 / CR-302",
-            "description": "Linked to WayPoint REQ-089 and CR-302 after Housing_v4.step mass/thermal drift.",
-            "changes": {"config/housing_limits.yaml": "baseline_mass_g: 1800.0\nmax_mass_g: 1825.0\nmin_thermal_margin_c: 5.0\n"},
-            "created": "2026-12-14 09:20:00",
-            "checks": [
-                {"name": "secret-scan", "ok": True, "detail": "no secrets"},
-                {"name": "config-format", "ok": True, "detail": "all values numeric"},
-                {"name": "requirement-link", "ok": True, "detail": "links REQ-089"},
-            ],
-            "approvals": {"role_3d_cad": None},
-            "status": "Open",
-        },
-    ]
+    return []  # demo data removed
 
 
 def _seed_issues() -> list[dict[str, Any]]:
-    return [
-        {
-            "id": "ISS-101",
-            "title": "Verify Housing_v4.step mass (+45.0 g) & thermal conduction margin (-2.5 C) against REQ-089",
-            "body": "Auto-linked from WayPoint CR-302 and SharePoint Housing_v4.step CAD upload.",
-            "created": "2026-12-14 09:16:00",
-            "status": "Open",
-        }
-    ]
+    return []  # demo data removed
 
 
 def init_repo() -> None:
-    save(
-        "repo",
-        {
-            "config/torque_table.yaml": "# assembly check limits (Nm), from KR-ICD-MECH-001\nF-15: 5.5\nF-22: 10.0\nF-24: 3.5\nF-25: 6.0\n",
-            "config/housing_limits.yaml": "# governed by WayPoint REQ-089\nbaseline_mass_g: 1800.0\nmax_mass_g: 1825.0\nmin_thermal_margin_c: 5.0\n",
-            "flight/nav_limits.yaml": "max_speed_cm_s: 8\nobstacle_height_cm: 20\n",
-            "platform/assistant_config.yaml": "released_only: true\nzero_llm_replay: true\nbedrock_private_link: true\n",
-            ".gitlab-ci.yml": "stages: [test, secret-scan, requirement-link]\n",
-        },
-    )
-    save("mrs", _seed_mrs())
-    save("issues", _seed_issues())
+    """Demo repository removed; connect GitLab (GITLAB_* in .env) for live data."""
+    save("repo", {})
+    save("mrs", [])
+    save("issues", [])
 
 
 def list_mrs() -> list[dict[str, Any]]:

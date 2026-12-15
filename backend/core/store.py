@@ -400,27 +400,8 @@ def user(user_id: str) -> dict[str, Any]:
 
 
 def seed_tracked_parameters() -> None:
-    """Seed SpaceX-style numeric engineering parameters tracked across CAD, WayPoint, and ICDs."""
-    rows = [
-        ("PRM-HSG-MASS", "Avionics Housing Mass", "MECH", 1800.0, 1800.0, 1825.0, "g", "WayPoint REQ-089 Rev C", "Nominal", "general"),
-        ("PRM-HSG-THM", "Housing Thermal Conduction Margin", "THM", 5.0, 5.2, 5.0, "C", "WayPoint REQ-089 Rev C", "Nominal", "general"),
-        ("PRM-ROVER-MASS", "Total Rover Mass Limit", "SYS", 45.0, 42.4, 45.0, "kg", "KR-SYS-002 Rev B", "Nominal", "general"),
-        ("PRM-F25-TRQ", "Motor Mount Fastener F-25 Torque", "MECH", 6.0, 6.0, 6.5, "Nm", "KR-ICD-MECH-001 Rev C", "Nominal", "general"),
-        ("PRM-F24-TRQ", "Wheel Hub Fastener F-24 Torque", "MECH", 3.5, 3.5, 3.5, "Nm", "KR-ICD-MECH-001 Rev C", "Nominal", "general"),
-        ("PRM-COM-RATE", "Science Downlink Rate", "COM", 256.0, 256.0, 256.0, "kbps", "KR-COM-005 Rev A", "Nominal", "general"),
-        ("PRM-ORCHID-MASS", "ORCHID Payload Mass Allocation", "PLD", 3.2, 3.2, 3.2, "kg", "KR-PLD-003 Rev A", "Nominal", "restricted"),
-        ("PRM-ORCHID-PWR", "ORCHID Peak Power Cap", "PLD", 18.0, 18.0, 18.0, "W", "KR-PLD-001 Rev A", "Nominal", "restricted"),
-    ]
-    ts = now()
-    with get_db() as conn:
-        for r in rows:
-            conn.execute(
-                """insert or replace into tracked_parameters
-                   (param_id, name, subsystem, baseline_value, current_value, limit_value, unit, source_ref, status, access_group, updated_at)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (*r, ts),
-            )
-        conn.commit()
+    """Demo parameters removed."""
+    return None
 
 
 def list_tracked_parameters(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
@@ -520,10 +501,8 @@ def ensure_initialized() -> None:
 def reset() -> None:
     """Restore clean seed pack, WayPoint state, GitLab repo, and baseline DB tables."""
     with _LOCK:
-        for d in (DATA_DIR, DOCS_DIR):
-            shutil.rmtree(d, ignore_errors=True)
-        shutil.copytree(SEED_DIR / "data", DATA_DIR, dirs_exist_ok=True)
-        shutil.copytree(SEED_DIR / "docs", DOCS_DIR, dirs_exist_ok=True)
+        # Demo pack removed: reset only clears runtime state; role definitions (data/users.json) are kept.
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
         (DOCS_DIR / "drafts").mkdir(parents=True, exist_ok=True)
 
         STATE_DIR.mkdir(parents=True, exist_ok=True)

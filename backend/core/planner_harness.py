@@ -168,6 +168,11 @@ def _scoped_tool_answer(
         matched_cards = [c for c in cards if not tokens or any(t in (c["title"] + " " + c["summary"] + " " + c.get("target_role", "")).lower() for t in tokens)] or cards
         matched_meetings = [m for m in meetings if not tokens or any(t in (m["title"] + " " + m.get("prep_note", "")).lower() for t in tokens)] or meetings
         lines = ["Microsoft Teams — Channel Updates & Meetings (Scoped):"]
+        if not matched_cards and not matched_meetings:
+            lines = [
+                "No Microsoft Teams data available yet. Live Teams channels and meetings appear once you sign in "
+                "with Microsoft and your tenant admin has granted consent for the Teams/Calendar permissions."
+            ]
         for c in matched_cards[:4]:
             lines.append(f"- [{c['status']}] {c['title']}: {c['summary']}")
         for m in matched_meetings[:3]:
@@ -931,7 +936,6 @@ def run_ask_mode(
     tool_steps: list[dict[str, Any]] = []
     effective_scope, question = _resolve_tool_scope(question, tool_scope)
 
-    # State 1: Fail-closed RBAC & Team Space check
     ident = policy_gate.authorize(actor_id, "ask_mode", "dual_memory")
     trace_steps.append({"state": "PolicyGate", "status": "ALLOW", "role": ident.role, "team_space": ident.team_space, "tool_scope": effective_scope})
     tool_steps.append({
@@ -981,7 +985,6 @@ def run_ask_mode(
     if attachments:
         return _process_chat_attachments(actor_id, question, attachments, ident, use_llm)
 
-    # Guardrail check: Vendor pricing / executive scope graceful fallback
     blocked = policy_gate.check_query_guardrails(actor_id, question)
     if blocked is not None:
         from backend.core import store
@@ -1091,7 +1094,6 @@ def run_ask_mode(
             "tool_steps": tool_steps,
         }
 
-    # Create a custom node workflow directly via chat
     if CREATE_WORKFLOW_RE.search(question):
         from backend.core import automations
         created_wf = automations.create_workflow_from_chat(actor_id, question)
@@ -1126,7 +1128,6 @@ def run_ask_mode(
             "tool_steps": tool_steps,
         }
 
-    # Execute a saved node workflow via chat
     if RUN_WORKFLOW_RE.search(question):
         from backend.core import automations
         all_wfs = automations.list_workflows(actor_id)
@@ -1164,7 +1165,6 @@ def run_ask_mode(
                 "tool_steps": tool_steps,
             }
 
-    # Check if user asks for pending approvals
     if APPROVAL_WORDS.search(question):
         docs = workflow.pending_for(actor_id)
         crs = [c for c in waypoint.list_change_requests(ident.groups) if c["status"] == "Pre-Staged"] if "systems" in ident.groups or "exec_strategy" in ident.groups else []
@@ -1226,12 +1226,53 @@ def run_ask_mode(
             "tool_steps": tool_steps,
         }
 
+    if effective_scope in ("m365", "teams"):
+        from backend.connectors import ms_oauth
+        try:
+            live = ms_oauth.live_answer(actor_id, question, effective_scope)
+        except Exception as exc:
+            live = None
+            tool_steps.append({
+                "id": "ms_graph_live_error",
+                "tool": TOOL_SCOPE_LABELS[effective_scope],
+                "label": "Live Microsoft Graph lookup failed — using cached workspace data",
+                "detail": str(exc)[:200],
+                "status": "deny",
+                "duration_ms": 0.0,
+                "source_ref": None,
+            })
+        if live:
+            tool_steps.append({
+                "id": "ms_graph_live",
+                "tool": TOOL_SCOPE_LABELS[effective_scope],
+                "label": "Read live data from your Microsoft account (Graph API)",
+                "detail": "Delegated Entra ID sign-in",
+                "status": "ok",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "source_ref": None,
+            })
+            return {
+                "type": "text",
+                "answer": live["answer"],
+                "sources": live["sources"],
+                "source_cards": [],
+                "data_mode": "Microsoft 365 – live tenant data",
+                "mode": "ms_graph_live",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": effective_scope,
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 2,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+
     if effective_scope != "all":
         scoped_res = _scoped_tool_answer(actor_id, ident, question, effective_scope, tool_steps, trace_steps, t0)
         if scoped_res is not None:
             return scoped_res
 
-    # State 2: Scoped index + gstack Pre-Prompt Hook (/v1/recall)
     db = dual_memory.build_durable_index(ident.groups)
     pre_hook = QuartermasterHarnessAdapter.before_prompt_hook(actor_id, question, ident.groups)
     recall: memorable_engine.RecallResult = pre_hook["recall_obj"]
@@ -1256,7 +1297,6 @@ def run_ask_mode(
         "source_ref": None,
     })
 
-    # CEO / Leadership Executive Brief synthesis when asking about milestones/blockers
     if ident.actor_id == "role_ceo" and EXEC_BRIEF_WORDS.search(question):
         milestones = waypoint.list_milestones(ident.groups)
         crs = waypoint.list_change_requests(ident.groups)
@@ -1295,7 +1335,6 @@ def run_ask_mode(
             "tool_steps": tool_steps,
         }
 
-    # State 3: Exact lookup + FTS5/Semantic search + Quartermaster Initial-Miss Continuity Guard
     exact, items = _exact_lookup(db, question, ident.groups)
     doc_ids = [d.upper() for d in DOC_ID.findall(question)]
     req_ids = [r.upper() for r in REQ_ID.findall(DOC_ID.sub(" ", question))]
@@ -1334,7 +1373,6 @@ def run_ask_mode(
     notes += [t for t, c in exact if not c]
 
     if not hits and not [t for t, c in exact if not c]:
-        # Check if user explicitly named a restricted document they lack access to
         if doc_ids:
             reg = workflow.register()
             restricted_match = next((r for r in reg if r["doc_id"] == doc_ids[0] and r["access_group"] not in ident.groups), None)
@@ -1397,7 +1435,6 @@ def run_ask_mode(
                 "tool_steps": tool_steps,
             }
 
-        # Hybrid AI Planner route for workflow planning, tool questions, or general workspace guidance
         roma_plan = _roma_decompose_and_plan(question, ident.role, recall, ident.groups)
         milestones = waypoint.list_milestones(ident.groups)
         open_crs = [c for c in waypoint.list_change_requests(ident.groups) if c["status"] == "Pre-Staged"]
@@ -1450,7 +1487,6 @@ def run_ask_mode(
             "tool_steps": tool_steps,
         }
 
-    # State 4: Checked Replay (0 LLM tokens when deterministic recall verified) vs AI Bridge
     should_use_llm = use_llm and not recall.replay_ready and bedrock_reasoner.active_llm_provider() != "zero_llm_deterministic"
     synth = bedrock_reasoner.synthesize_answer(
         question=question,
@@ -1489,7 +1525,6 @@ def run_ask_mode(
         "source_ref": synth["sources"][0] if synth["sources"] else None,
     })
 
-    # State 5: result.ok Joiner -> promote verified trace into Memorable 4-Layer Engine
     roma_plan = _roma_decompose_and_plan(question, ident.role, recall, ident.groups)
     acc_grp = "restricted" if any("KR-PLD-" in s or "ORCHID" in s for s in synth["sources"]) else "general"
     route_meta = bedrock_reasoner.route_model_by_data_class(acc_grp, use_cloud=not zero_llm)
@@ -1679,7 +1714,6 @@ def run_continuous_critic(
             "latency_ms": latency,
         }
 
-    # Scheduled EventBridge Cron Goal Critic scan
     emit("eventbridge", "EventBridge Cron: evaluating active company milestones against live WayPoint, SharePoint & GitLab state")
     pending_crs = [c for c in wp.get("change_requests", []) if c["status"] == "Pre-Staged"]
     pending_docs = workflow.pending_for("role_systems_ai") + workflow.pending_for("role_ceo")

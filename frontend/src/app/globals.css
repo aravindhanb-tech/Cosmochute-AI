@@ -152,7 +152,6 @@ mark {
   border-radius: 3px;
 }
 
-/* Sign-In Page (compact on desktop, laptop, and small mobile viewports) */
 .signin-wrap {
   height: 100dvh;
   max-height: 100dvh;
@@ -275,7 +274,6 @@ mark {
   background: var(--surface-soft);
 }
 
-/* Main App Shell: Full-height locked workspace, Left Sidebar (expanded 252px or collapsed 56px icon rail) */
 .app-shell {
   height: 100dvh;
   max-height: 100dvh;
@@ -427,7 +425,6 @@ mark {
   background: var(--accent);
 }
 
-/* Chat History list inside expanded sidebar */
 .chat-history-scroll {
   flex: 1;
   min-height: 0;
@@ -553,7 +550,6 @@ mark {
   z-index: 60;
 }
 
-/* Bottom Account Profile + Settings Dropdown */
 .sidebar-account {
   position: relative;
   margin-top: auto;
@@ -604,7 +600,10 @@ mark {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 0;
-  width: 224px;
+  right: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   background: var(--surface-elevated);
   border: 1px solid var(--line-strong);
   border-radius: 10px;
@@ -640,7 +639,6 @@ mark {
   color: var(--bad);
 }
 
-/* Right Main Column */
 .content-col {
   flex: 1;
   min-width: 0;
@@ -693,7 +691,6 @@ mark {
   padding: 12px 18px;
 }
 
-/* Centered Claude Code Conversation Canvas + Adaptive Multi-View Split */
 .claude-split-layout {
   position: relative;
   flex: 1;
@@ -1022,7 +1019,6 @@ mark {
   width: 100%;
 }
 
-/* On-demand Slide-over Drawer & Modal */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -1069,7 +1065,6 @@ mark {
   max-height: 88dvh;
 }
 
-/* Composer + & Connect Tools Toolbar */
 .composer-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -1197,7 +1192,6 @@ mark {
   cursor: pointer;
 }
 
-/* Connected Apps View */
 .tool-app-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1224,7 +1218,6 @@ mark {
   padding: 14px;
 }
 
-/* Settings Appearance Switch */
 .theme-segmented {
   display: inline-flex;
   padding: 2px;
@@ -1251,7 +1244,6 @@ mark {
   box-shadow: var(--shadow);
 }
 
-/* Interactive Node-Based Workflows Canvas */
 .wf-shell {
   display: flex;
   flex-direction: column;
@@ -1654,7 +1646,6 @@ table.data-table th {
   display: none;
 }
 
-/* Tablet & Mobile responsive rules */
 @media (max-width: 768px) {
   .mobile-drawer-btn {
     display: inline-flex;
@@ -1696,7 +1687,6 @@ table.data-table th {
   }
 }
 
-/* Compact mobile Sign-In & single-column cards */
 @media (max-width: 640px) {
   .signin-topbar {
     height: 42px;
@@ -1747,7 +1737,6 @@ table.data-table th {
   }
 }
 
-/* Dedicated Tool Space Header & Available Options */
 .tool-hub-options {
   display: flex;
   flex-wrap: wrap;
@@ -1797,7 +1786,6 @@ table.data-table th {
   flex-wrap: wrap;
 }
 
-/* Proactive Morning Briefing */
 .brief-shell {
   margin-top: 14px;
   text-align: left;
@@ -2090,7 +2078,6 @@ table.data-table th {
   }
 }
 
-/* Clean Claude-Code / ChatGPT User Message Bubble + Hover-Only Bottom Edit Action */
 .user-turn-shell {
   display: flex;
   flex-direction: column;
@@ -2295,7 +2282,6 @@ table.data-table th {
   }
 }
 
-/* Clean Formatted In-UI Document Paper Reader (No Chrome PDF Printer Toolbar) */
 .doc-paper {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -2350,7 +2336,6 @@ table.data-table th {
   white-space: pre-wrap;
 }
 
-/* Pill ON/OFF Toggle Switch & Profile Avatar Upload */
 .toggle-switch {
   width: 40px;
   height: 22px;
@@ -2408,7 +2393,6 @@ table.data-table th {
   border-radius: 999px;
 }
 
-/* Quick Prompt Chips on Clean Assistant Home */
 .quick-prompt-grid {
   display: flex;
   flex-wrap: wrap;
@@ -2436,7 +2420,6 @@ table.data-table th {
   background: var(--surface-soft);
 }
 
-/* Top-Right Notification Button & Right-Side Notification Drawer */
 .notif-trigger-btn {
   display: inline-flex;
   align-items: center;

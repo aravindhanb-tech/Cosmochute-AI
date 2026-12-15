@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from backend.connectors import gitflow, gitlab_client, mcp_server, ms_graph, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.connectors import gitflow, gitlab_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
 from backend.core.config import DOCS_DIR, ROOT_DIR, get_config
 
@@ -107,10 +107,22 @@ ROUTES_GET = {
     "/api/benchmarks": lambda q: benchmarks.latest_benchmarks(10),
     "/api/mcp/tools": lambda q: {"tools": mcp_server.MCP_TOOLS},
     "/api/feedback/summary": lambda q: store.feedback_summary(),
+    "/api/auth/microsoft/status": lambda q: ms_oauth.status(),
+    "/api/m365/me": lambda q: ms_oauth.me(q["user"]),
+    "/api/m365/overview": lambda q: ms_oauth.workspace_overview(q["user"]),
+    "/api/m365/sites": lambda q: ms_oauth.list_sharepoint_sites(q["user"], q.get("search", "*")),
+    "/api/m365/files": lambda q: ms_oauth.list_site_files(q["user"], q.get("site_id", ""), q.get("drive_id", "")),
+    "/api/m365/search": lambda q: ms_oauth.search_files(q["user"], q.get("q", "*")),
+    "/api/m365/teams": lambda q: ms_oauth.list_joined_teams(q["user"]),
+    "/api/m365/channels": lambda q: ms_oauth.list_team_channels(q["user"], q["team_id"]),
+    "/api/m365/messages": lambda q: ms_oauth.list_channel_messages(q["user"], q["team_id"], q["channel_id"]),
+    "/api/m365/events": lambda q: ms_oauth.upcoming_events(q["user"]),
 }
 
 ROUTES_POST = {
     "/api/auth/login": lambda b: auth.login(b["identifier"], b["passcode"]),
+    "/api/auth/microsoft/exchange": lambda b: ms_oauth.exchange_one_time_code(b.get("ms_code", "")),
+    "/api/auth/microsoft/signout": lambda b: ms_oauth.sign_out(b["user"]),
     "/api/auth/update_profile": lambda b: auth.update_profile(
         b["user"],
         display_name=b.get("display_name"),
@@ -235,8 +247,8 @@ ROUTES_POST = {
 }
 
 
-_PUBLIC_GET = {"/api/health", "/api/connectors/status", "/api/bedrock/status", "/api/auth/roles", "/api/auth/verify", "/api/users", "/api/mcp/tools", "/api/benchmarks"}
-_PUBLIC_POST = {"/api/auth/login", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
+_PUBLIC_GET = {"/api/auth/microsoft/status", "/api/health", "/api/connectors/status", "/api/bedrock/status", "/api/auth/roles", "/api/auth/verify", "/api/users", "/api/mcp/tools", "/api/benchmarks"}
+_PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/login", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -267,12 +279,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:
         url = urlparse(self.path)
         if url.path in ("/", "/index.html"):
             return self.send(200, {"service": "cosmochute-backend", "status": "ok"})
         if url.path.startswith("/file/"):
             return self._serve_file(url)
+        if url.path == "/api/auth/microsoft/login":
+            try:
+                return self._redirect(ms_oauth.build_login_redirect())
+            except PermissionError as e:
+                return self._redirect(ms_oauth.error_redirect(str(e)))
+        if url.path == "/api/auth/callback":
+            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            try:
+                return self._redirect(ms_oauth.handle_callback(q))
+            except Exception as e:
+                return self._redirect(ms_oauth.error_redirect(str(e)))
         if url.path in ROUTES_GET:
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:

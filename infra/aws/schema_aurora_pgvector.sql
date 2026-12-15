@@ -4,7 +4,6 @@
 create extension if not exists vector;
 create extension if not exists pg_trgm;
 
--- 0. ROLE ACCOUNTS & CREDENTIAL STORE (Fail-Closed RBAC)
 create table if not exists auth_users (
     user_id                 text primary key,
     email                   text unique not null,
@@ -103,7 +102,6 @@ create table if not exists live_context_events (
     created_at      timestamptz not null default now()
 );
 
--- SpaceX-style numeric engineering parameter tracker across CAD, WayPoint, and ICDs
 create table if not exists tracked_parameters (
     param_id        text primary key,
     name            text not null,
@@ -126,7 +124,6 @@ create policy tracked_parameters_rbac_select on tracked_parameters
         access_group = any (string_to_array(coalesce(current_setting('app.allowed_groups', true), 'general'), ','))
     );
 
--- 3. MEMORABLE 4-LAYER PROCEDURAL MEMORY (Scrubbed Cross-Agent Store)
 create table if not exists procedural_traces (
     trace_id            text primary key,
     role_space          text not null,
@@ -172,7 +169,6 @@ create table if not exists procedure_edges (
     primary key (from_proc, to_proc, condition_key)
 );
 
--- 4. IMMUTABLE AUDIT LEDGER & BENCHMARK TELEMETRY
 create table if not exists audit_ledger (
     seq         bigserial primary key,
     created_at  timestamptz not null default now(),
@@ -202,7 +198,6 @@ create table if not exists benchmark_runs (
     details_json         jsonb not null
 );
 
--- 5. ACCOUNT-LINKED TOOLS, WORKFLOW AUTOMATIONS, & WEBHOOK IDEMPOTENCY
 create table if not exists tool_connections (
     user_id       text not null,
     tool_id       text not null,
@@ -249,7 +244,6 @@ create table if not exists processed_events (
     created_at   timestamptz not null default now()
 );
 
--- 6. 4-LAYER MEMORABLE TRACES (gstack + Quartermaster Multiplayer Harness) & 24/7 CALENDAR
 create table if not exists session_traces (
     trace_id               text primary key,
     actor_id               text not null,

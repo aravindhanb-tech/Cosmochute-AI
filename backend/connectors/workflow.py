@@ -55,6 +55,8 @@ STAGES = {
 
 
 def register() -> list[dict[str, str]]:
+    if not (DATA_DIR / "document_register.csv").exists():
+        return []
     with open(DATA_DIR / "document_register.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     owners = {**_BASE_DOC_OWNERS, **load("doc_owners", {})}
@@ -140,7 +142,6 @@ def save_word_document(
     if data_class not in actor["groups"]:
         raise PermissionError(f"Fail-closed: {actor['role']} cannot write {data_class} documents.")
 
-    # Build a real .docx document readable by read_document() and Word
     d = Document()
     d.add_heading(f"{doc_id} Rev {revision} — {clean_title}", level=1)
     tbl = d.add_table(rows=4, cols=2)
@@ -175,14 +176,12 @@ def save_word_document(
             )
         return {"ok": True, "mode": "approval_routed", "approval": req, "released_by": f"{actor['role']} ({actor_handle})"}
 
-    # Direct live save to Microsoft 365 SharePoint library + register
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
     target_path = DOCS_DIR / f"{doc_id}_Rev{revision}.docx"
     target_path.write_bytes(docx_bytes)
     rel_file = f"docs/{target_path.name}"
 
-    with open(DATA_DIR / "document_register.csv", newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+    rows = register()
     updated = False
     for r in rows:
         if r["doc_id"] == doc_id and r["revision"] == revision:

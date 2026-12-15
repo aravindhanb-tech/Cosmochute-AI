@@ -13,9 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py ask.py synonyms.csv ./
 COPY backend ./backend
 COPY data ./data
-COPY docs ./docs
-COPY samples ./samples
-COPY seed ./seed
+RUN mkdir -p docs/drafts
 COPY eval ./eval
 
 EXPOSE 8010
