@@ -2,17 +2,12 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost, microsoftLoginHref } from "@/lib/api";
 import type { RoleUser } from "@/lib/types";
-import { EyeIcon, EyeOffIcon } from "./AppIcons";
 
 export function SignInPage({
   onSignedIn,
 }: {
   onSignedIn: (user: RoleUser, token: string) => void;
 }) {
-  const [identifier, setIdentifier] = useState("");
-  const [passcode, setPasscode] = useState("");
-  const [showPass, setShowPass] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [ssoNote, setSsoNote] = useState("");
   const [msConfigured, setMsConfigured] = useState<boolean | null>(null);
@@ -48,29 +43,11 @@ export function SignInPage({
   function handleMicrosoftSignIn() {
     setError("");
     if (msConfigured === false) {
-      setSsoNote("Microsoft sign-in isn't configured yet (MICROSOFT_TENANT_ID / CLIENT_ID / CLIENT_SECRET in .env).");
+      setSsoNote("Microsoft sign-in isn't configured on the backend yet.");
       return;
     }
     setMsBusy(true);
     window.location.href = microsoftLoginHref();
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    setSsoNote("");
-    setLoading(true);
-    try {
-      const res = await apiPost<{ ok: boolean; token: string; user: RoleUser }>("/api/auth/login", {
-        identifier,
-        passcode,
-      });
-      onSignedIn(res.user, res.token);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid work email or password.");
-    } finally {
-      setLoading(false);
-    }
   }
 
   return (
@@ -102,7 +79,7 @@ export function SignInPage({
               <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
               <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
             </svg>
-            {msBusy ? "Connecting to Microsoft..." : "Continue with Microsoft"}
+            {msBusy ? "Connecting to Microsoft..." : "Sign in with Microsoft"}
           </button>
 
           {ssoNote && (
@@ -111,72 +88,14 @@ export function SignInPage({
             </div>
           )}
 
-          <div className="signin-divider">
-            <span>OR</span>
-          </div>
-
-          <form onSubmit={handleSubmit}>
-            <div style={{ marginBottom: 12 }}>
-              <label htmlFor="signin-email" className="signin-label">
-                Work email
-              </label>
-              <input
-                id="signin-email"
-                type="email"
-                className="input signin-input"
-                placeholder="name@demo.com"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                autoComplete="username"
-                required
-              />
+          {error && (
+            <div className="badge bad" style={{ width: "100%", padding: "8px 10px", marginTop: 12, borderRadius: 8 }}>
+              {error}
             </div>
-
-            <div style={{ marginBottom: 16 }}>
-              <label htmlFor="signin-pass" className="signin-label">
-                Password
-              </label>
-              <div className="pw-field">
-                <input
-                  id="signin-pass"
-                  type={showPass ? "text" : "password"}
-                  className="input signin-input"
-                  placeholder="Enter your password"
-                  value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  autoComplete="current-password"
-                  required
-                />
-                <button
-                  type="button"
-                  className="pw-eye-btn"
-                  onClick={() => setShowPass(!showPass)}
-                  aria-label={showPass ? "Hide password" : "Show password"}
-                  title={showPass ? "Hide password" : "Show password"}
-                >
-                  {showPass ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-                </button>
-              </div>
-            </div>
-
-            {error && (
-              <div className="badge bad" style={{ width: "100%", padding: "8px 10px", marginBottom: 12, borderRadius: 8 }}>
-                {error}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              style={{ width: "100%", height: 40, fontSize: 13.5 }}
-              disabled={loading}
-            >
-              {loading ? "Signing in..." : "Continue with email"}
-            </button>
-          </form>
+          )}
 
           <p className="muted" style={{ margin: "16px 0 0", fontSize: 11.5, textAlign: "center" }}>
-            Role-scoped document permissions &amp; audit logging
+            Delegated, read-only Microsoft 365 access · role-scoped permissions &amp; audit logging
           </p>
         </div>
       </main>

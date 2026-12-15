@@ -22,6 +22,7 @@ env:
   # Tests must never pick up live credentials; connector tests use an in-memory transport.
   GITHUB_TOKEN: ""
   GITHUB_WEBHOOK_SECRET: ""
+  MICROSOFT_CLIENT_SECRET: ""
 
 jobs:
   backend:
@@ -45,6 +46,14 @@ jobs:
           fi
       - name: GitHub connector tests
         run: python eval/test_github_connector.py
+      - name: Microsoft 365 connector tests (delegated sign-in, allow-list, read-only Graph)
+        run: python eval/test_m365_connector.py
+      - name: No app-only Microsoft token path
+        run: |
+          if grep -rnI --include=*.py -e "client_credentials" -e "get_app_access_token" backend ; then
+            echo "::error::Microsoft Graph must use the signed-in user's delegated token only."
+            exit 1
+          fi
 
   frontend:
     name: Frontend · typecheck & build

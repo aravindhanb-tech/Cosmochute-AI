@@ -110,7 +110,16 @@ jobs:
             --parameter-overrides \
               "GitHubRepo=${GITHUB_REPOSITORY}" \
               "GitHubToken=${{ secrets.COSMO_GITHUB_TOKEN }}" \
-              "GitHubWebhookSecret=${{ secrets.COSMO_GITHUB_WEBHOOK_SECRET }}"
+              "GitHubWebhookSecret=${{ secrets.COSMO_GITHUB_WEBHOOK_SECRET }}" \
+              "MicrosoftTenantId=${{ vars.MICROSOFT_TENANT_ID }}" \
+              "MicrosoftClientId=${{ vars.MICROSOFT_CLIENT_ID }}" \
+              "MicrosoftRedirectUri=${{ vars.MICROSOFT_REDIRECT_URI }}" \
+              "FrontendUrl=${{ vars.FRONTEND_URL }}" \
+              "MicrosoftClientSecret=${{ secrets.COSMO_MICROSOFT_CLIENT_SECRET }}" \
+              "MicrosoftAllowedAccounts=${{ secrets.COSMO_MICROSOFT_ALLOWED_ACCOUNTS }}" \
+              "MicrosoftRoleMap=${{ secrets.COSMO_MICROSOFT_ROLE_MAP }}" \
+              "MicrosoftWebhookClientState=${{ secrets.COSMO_MICROSOFT_WEBHOOK_CLIENT_STATE }}" \
+              "SessionSecret=${{ secrets.COSMO_SESSION_SECRET }}"
 
   frontend-vercel:
     name: Deploy frontend (Vercel)

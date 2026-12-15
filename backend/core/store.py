@@ -486,9 +486,10 @@ def ensure_initialized() -> None:
             seed_baseline_procedures()
         if pcount == 0:
             seed_tracked_parameters()
-        if ucount == 0:
-            from backend.core.auth import seed_auth_users
-            seed_auth_users()
+        # Always re-sync role metadata: this also wipes any credentials left by older demo seeds.
+        from backend.core.auth import seed_auth_users
+        seed_auth_users()
+        _ = ucount
         if wcount == 0:
             from backend.core.automations import seed_default_workflows
             seed_default_workflows()

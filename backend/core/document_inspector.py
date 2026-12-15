@@ -35,6 +35,10 @@ def _denied(actor_id: str, team_space: str, resource: str, access_group: str) ->
 
 def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
     """Resolve a cited source badge into Level 1 excerpts, Level 2 diffs, and Level 3 embed preview."""
+    if cite.startswith(("m365:", "teams:")):
+        from backend.connectors import m365_client
+
+        return m365_client.inspect(actor_id, cite)
     ident = policy_gate.authorize(actor_id, "inspect_document", cite)
     groups = ident.groups
     params = list_tracked_parameters(groups)
@@ -113,12 +117,7 @@ def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
             passages[0]["text"] if passages else row["title"],
         )
         pending_doc = next((d for d in workflow.all_requests() if d["doc_id"] == doc_id and d["status"] == "Pending"), None)
-        preview = ms_graph.get_sharepoint_embed_preview(row["file"], doc_id, row["access_group"], groups)
-        if preview.get("mode") == "graph_iframe":
-            from backend.connectors import sharepoint_client
-            live_prev = sharepoint_client.get_embed_preview_url(doc_id)
-            if live_prev.get("getUrl"):
-                preview["sharepoint_web_url"] = live_prev["getUrl"]
+        preview = ms_graph.local_document_preview(row["file"], doc_id, row["access_group"], groups)
         return {
             "allowed": True,
             "kind": "sharepoint_document",

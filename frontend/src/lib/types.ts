@@ -147,9 +147,14 @@ export interface DocumentInspectResult {
     mode: "pdf_native" | "graph_iframe" | "parsed_excerpt";
     doc_id: string;
     file_url?: string;
-    graph_preview_endpoint?: string;
+    /** Short-lived Graph preview URL for live SharePoint files (no token reaches the browser). */
+    embed_url?: string | null;
     sharepoint_web_url?: string;
   };
+  /** Digital-thread links found in a live Microsoft 365 source (WayPoint CRs, GitHub PRs/issues). */
+  thread_links?: { tool: "waypoint" | "github"; id: string; title: string; status: string; matched: string; url?: string; cite?: string; kind?: string }[];
+  thread_ids?: string[];
+  source_ref?: string;
 }
 
 export interface BedrockGatewayStatus {

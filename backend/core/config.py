@@ -36,10 +36,6 @@ class RuntimeConfig:
     microsoft_client_id: str
     microsoft_client_secret: str
     microsoft_redirect_uri: str
-    sharepoint_site_id: str
-    sharepoint_drive_id: str
-    teams_team_id: str
-    teams_channel_id: str
     microsoft_webhook_client_state: str
     waypoint_api_url: str
     waypoint_service_token: str
@@ -56,10 +52,6 @@ class RuntimeConfig:
     future_tools_enabled: bool
 
     @property
-    def ms_graph_tenant_id(self) -> str:
-        return self.microsoft_tenant_id
-
-    @property
     def cloud_bedrock_enabled(self) -> bool:
         return bool(self.bedrock_model_id and (os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_EXECUTION_ENV")))
 
@@ -73,11 +65,12 @@ class RuntimeConfig:
 
     @property
     def m365_live_configured(self) -> bool:
-        return bool(self.microsoft_account_configured and self.sharepoint_site_id and self.sharepoint_drive_id)
+        """SharePoint/Teams data is discovered per signed-in account, so the app registration is all that is needed."""
+        return self.microsoft_account_configured
 
     @property
     def teams_live_configured(self) -> bool:
-        return bool(self.microsoft_account_configured and self.teams_team_id and self.teams_channel_id)
+        return self.microsoft_account_configured
 
     @property
     def waypoint_live_configured(self) -> bool:
@@ -136,10 +129,6 @@ def get_config() -> RuntimeConfig:
         microsoft_client_id=os.environ.get("MICROSOFT_CLIENT_ID", ""),
         microsoft_client_secret=os.environ.get("MICROSOFT_CLIENT_SECRET", ""),
         microsoft_redirect_uri=os.environ.get("MICROSOFT_REDIRECT_URI", "http://localhost:3000/api/auth/callback"),
-        sharepoint_site_id=os.environ.get("SHAREPOINT_SITE_ID", ""),
-        sharepoint_drive_id=os.environ.get("SHAREPOINT_DRIVE_ID", ""),
-        teams_team_id=os.environ.get("TEAMS_TEAM_ID", ""),
-        teams_channel_id=os.environ.get("TEAMS_CHANNEL_ID", ""),
         microsoft_webhook_client_state=os.environ.get("MICROSOFT_WEBHOOK_CLIENT_STATE", ""),
         waypoint_api_url=wp_url,
         waypoint_service_token=os.environ.get("WAYPOINT_SERVICE_TOKEN", ""),

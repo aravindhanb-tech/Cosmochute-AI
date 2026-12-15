@@ -351,6 +351,8 @@ export function MissionControlApp() {
   }
 
   function handleSignOut() {
+    // End the bound Microsoft session on the backend before dropping the local token.
+    apiPost("/api/auth/microsoft/signout", {}).catch(() => undefined);
     localStorage.removeItem("cosmo-token");
     localStorage.removeItem("cosmo-user");
     setAccountOpen(false);
@@ -378,34 +380,8 @@ export function MissionControlApp() {
     }
   }
 
-  async function handleSaveAccountSettings(e: React.FormEvent) {
+  function handleSaveAccountSettings(e: React.FormEvent) {
     e.preventDefault();
-    if (!sessionUser || profileBusy) return;
-    setProfileBusy(true);
-    setProfileMsg("");
-    setProfileErr("");
-    try {
-      const res = await apiPost<{ ok: boolean; token: string; user: RoleUser }>("/api/auth/update_profile", {
-        user: sessionUser.user_id,
-        display_name: nameInput.trim(),
-        email: emailInput.trim(),
-        current_password: currentPw || undefined,
-        new_password: newPw || undefined,
-      });
-      localStorage.setItem("cosmo-token", res.token);
-      localStorage.setItem("cosmo-user", JSON.stringify(res.user));
-      setSessionUser(res.user);
-      setNameInput(res.user.name);
-      setEmailInput(res.user.email || "");
-      setCurrentPw("");
-      setNewPw("");
-      setProfileMsg("Account settings saved.");
-      await refresh(res.user.user_id);
-    } catch (err) {
-      setProfileErr(err instanceof Error ? err.message : "Could not update profile.");
-    } finally {
-      setProfileBusy(false);
-    }
   }
 
   async function handleToggleConnectTool(toolId: string, nextConnected: boolean) {
@@ -1268,75 +1244,10 @@ export function MissionControlApp() {
                   </div>
                 </div>
 
-                <div className="grid-2" style={{ gap: 12 }}>
-                  <div>
-                    <label className="signin-label" htmlFor="prof-name">Display name</label>
-                    <input
-                      id="prof-name"
-                      className="input"
-                      value={nameInput}
-                      onChange={(e) => setNameInput(e.target.value)}
-                      placeholder="Your display name"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="signin-label" htmlFor="prof-email">Work email</label>
-                    <input
-                      id="prof-email"
-                      type="email"
-                      className="input"
-                      value={emailInput}
-                      onChange={(e) => setEmailInput(e.target.value)}
-                      placeholder="name@demo.com"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div style={{ paddingTop: 4, borderTop: "1px solid var(--line)" }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                    Change password <span className="muted" style={{ fontWeight: 400 }}>(leave blank to keep current)</span>
-                  </div>
-                  <div className="grid-2" style={{ gap: 12 }}>
-                    <div className="pw-field">
-                      <input
-                        type={showCurrentPw ? "text" : "password"}
-                        className="input"
-                        style={{ paddingRight: 44 }}
-                        placeholder="Current password"
-                        value={currentPw}
-                        onChange={(e) => setCurrentPw(e.target.value)}
-                        autoComplete="current-password"
-                      />
-                      <button
-                        type="button"
-                        className="pw-eye-btn"
-                        aria-label={showCurrentPw ? "Hide current password" : "Show current password"}
-                        onClick={() => setShowCurrentPw(!showCurrentPw)}
-                      >
-                        {showCurrentPw ? "Hide" : "Show"}
-                      </button>
-                    </div>
-                    <div className="pw-field">
-                      <input
-                        type={showNewPw ? "text" : "password"}
-                        className="input"
-                        style={{ paddingRight: 44 }}
-                        placeholder="New password"
-                        value={newPw}
-                        onChange={(e) => setNewPw(e.target.value)}
-                        autoComplete="new-password"
-                      />
-                      <button
-                        type="button"
-                        className="pw-eye-btn"
-                        aria-label={showNewPw ? "Hide new password" : "Show new password"}
-                        onClick={() => setShowNewPw(!showNewPw)}
-                      >
-                        {showNewPw ? "Hide" : "Show"}
-                      </button>
-                    </div>
+                <div className="card" style={{ fontSize: 12.5 }}>
+                  <div><b>Role:</b> {sessionUser?.role}</div>
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    Identity, email and password are managed by Microsoft Entra ID. There are no local accounts or passwords.
                   </div>
                 </div>
 
@@ -1350,9 +1261,6 @@ export function MissionControlApp() {
                   <span className="muted" style={{ fontSize: 12 }}>
                     Auth: <b>Signed in with Microsoft</b>
                   </span>
-                  <button type="submit" className="btn btn-primary" disabled={profileBusy}>
-                    {profileBusy ? "Saving..." : "Save changes"}
-                  </button>
                 </div>
               </form>
             )}

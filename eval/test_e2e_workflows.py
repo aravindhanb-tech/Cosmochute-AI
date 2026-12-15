@@ -23,25 +23,9 @@ def main() -> None:
     assert not any(x["session_id"] == c1["session_id"] for x in chats.list_sessions("role_systems_ai"))
 
     roles_dir = auth.public_role_directory()
-    assert len(roles_dir) == 7
-    assert all("passcode" not in r for r in roles_dir), "Public role directory must not expose passcodes"
-    demo_creds = [
-        ("ai@cosmochute.com", "ai123", "role_systems_ai"),
-        ("system1@cosmochute.com", "system123", "role_3d_cad"),
-        ("system2@cosmochute.com", "system123", "role_system2"),
-        ("system3@cosmochute.com", "system123", "role_system3"),
-        ("ceo@cosmochute.com", "ceo123", "role_ceo"),
-        ("cto@cosmochute.com", "cto123", "role_cto"),
-        ("coo@cosmochute.com", "coo123", "role_coo"),
-    ]
-    for email, code, uid in demo_creds:
-        res = auth.login(email, code)
-        assert res["ok"] and auth.verify_token(res["token"])["sub"] == uid
-    try:
-        auth.login("system3@cosmochute.com", "WRONG-PASS")
-        raise AssertionError("Expected wrong passcode to fail closed")
-    except PermissionError:
-        pass
+    assert roles_dir, "Role directory must not be empty"
+    assert all(r["email"] == "" and "passcode" not in r for r in roles_dir), "Roles carry no demo accounts or passcodes"
+    assert not hasattr(auth, "login"), "Static password sign-in must not exist (Microsoft sign-in only)"
 
     graph = memorable_engine.graph_snapshot(["general", "cad", "engineering", "systems"])
     assert graph["stats"]["active_procedures"] >= 5
@@ -139,13 +123,21 @@ def main() -> None:
         raise AssertionError("Expected DEV_MOCK_AUTH=false to reject bare ?user override without Bearer token")
     except PermissionError:
         pass
-    ai_login = auth.login("ai@cosmochute.com", "ai123")
-    assert auth_policy.resolve_actor_from_request({"Authorization": f"Bearer {ai_login['token']}"}, explicit_actor="role_ceo") == "role_systems_ai"
+    ai_user = store.user("role_systems_ai")
+    ai_token = auth.issue_token({**ai_user, "user_id": "role_systems_ai"})
+    assert auth_policy.resolve_actor_from_request({"Authorization": f"Bearer {ai_token}"}, explicit_actor="role_ceo") == "role_systems_ai"
     os.environ["DEV_MOCK_AUTH"] = "true"
 
     vcode, vtype, vbody = sharepoint_client.handle_graph_webhook({"validationToken": "verify-me-2026"}, b"")
     assert vcode == 200 and vtype == "text/plain" and vbody == "verify-me-2026"
-    note_raw = json.dumps({"value": [{"subscriptionId": "sub-1", "changeType": "updated", "resource": "drives/d1/items/Housing_v4.step"}]}).encode("utf-8")
+    note_raw = json.dumps({"value": [{"subscriptionId": "sub-1", "clientState": "e2e-state", "changeType": "updated", "resource": "drives/d1/items/i1"}]}).encode("utf-8")
+    os.environ["MICROSOFT_WEBHOOK_CLIENT_STATE"] = ""
+    try:
+        sharepoint_client.handle_graph_webhook({}, note_raw)
+        raise AssertionError("Graph notifications must be refused without a clientState (fail-closed)")
+    except PermissionError:
+        pass
+    os.environ["MICROSOFT_WEBHOOK_CLIENT_STATE"] = "e2e-state"
     _, _, g1 = sharepoint_client.handle_graph_webhook({}, note_raw)
     _, _, g2 = sharepoint_client.handle_graph_webhook({}, note_raw)
     assert g1["results"][0]["deduplicated"] is False and g2["results"][0]["deduplicated"] is True
@@ -162,7 +154,7 @@ def main() -> None:
         pass
 
     try:
-        teams_client.handle_action_callback({"Authorization": f"Bearer {ai_login['token']}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})
+        teams_client.handle_action_callback({"Authorization": f"Bearer {ai_token}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})
         raise AssertionError("Private 1:1 DM callbacks must be rejected")
     except PermissionError:
         pass

@@ -1,31 +1,87 @@
+"""Microsoft Entra ID sign-in: delegated OAuth 2.0 authorization-code flow with PKCE.
+
+Rules this module enforces:
+- Delegated only. Every Graph call uses the signed-in user's own token; there is no app-only
+  (client-credentials grant) token anywhere in the codebase.
+- Single tenant. The id_token's tenant must equal MICROSOFT_TENANT_ID.
+- Allow-list. Only accounts listed in MICROSOFT_ALLOWED_ACCOUNTS (UPN/email or Entra object id)
+  may sign in. An empty list denies everyone (fail-closed).
+- Session binding. A Graph session is bound to one Cosmo session token (claim `msid`), never to a
+  role id, so another sign-in to the same role cannot reach this account's Microsoft data.
+- Tokens never leave the backend: not in API responses, not in logs, not in the audit ledger.
+  At rest they are sealed with AES-GCM; without the `cryptography` package they stay in memory only.
+"""
+from __future__ import annotations
+
 import base64
+import contextvars
 import hashlib
+import html
 import json
 import os
+import re
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any
 
-from backend.connectors.common import http_json
+from backend.connectors.common import _StripAuthRedirectHandler
 from backend.core.config import get_config
-from backend.core.store import append_audit, emit, get_db, load, save
+from backend.core.store import append_audit, emit, load, save
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+GRAPH_DEFAULT = "https://graph.microsoft.com/.default"
+# `.default` asks Entra for exactly the delegated permissions the admin consented to on the app
+# registration, so sign-in never fails on an unconsented scope and the token lists what was granted.
+DEFAULT_LOGIN_SCOPES = f"openid profile email offline_access {GRAPH_DEFAULT}"
+SESSION_TTL = 8 * 3600
+_STORE_KEY = "ms_sessions_v2"
+_LEGACY_KEY = "ms_sessions"  # plaintext tokens from the old module; wiped on load
 
-# Delegated scopes that a normal (non-admin) user can consent to.
-# Override with MICROSOFT_LOGIN_SCOPES in .env (space separated).
-DEFAULT_LOGIN_SCOPES = (
-    "openid profile email offline_access User.Read "
-    "Files.Read.All Sites.Read.All Team.ReadBasic.All Channel.ReadBasic.All Calendars.Read"
-)
+_LOCK = threading.RLock()
+_PENDING: dict[str, dict[str, Any]] = {}    # state -> {verifier, nonce, created}
+_ONE_TIME: dict[str, dict[str, Any]] = {}   # ms_code -> {msid, created}
+_SESSIONS: dict[str, dict[str, Any]] = {}   # msid -> session bundle
+_LOADED = False
+_CURRENT: contextvars.ContextVar[str] = contextvars.ContextVar("cosmo_ms_session", default="")
 
-_LOCK = threading.Lock()
-_PENDING: dict[str, dict[str, Any]] = {}   # state -> {verifier, created}
-_ONE_TIME: dict[str, dict[str, Any]] = {}  # ms_code -> {session, created}
-_SESSIONS: dict[str, dict[str, Any]] = {}  # cosmo user_id -> ms token bundle
-_STORE_KEY = "ms_sessions"
+
+class MicrosoftNotConnected(PermissionError):
+    """No Microsoft session is bound to this request."""
+
+
+class GraphError(RuntimeError):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(f"Microsoft Graph {status} {code}: {message}")
+        self.status = status
+        self.code = code
+
+
+# ---------------------------------------------------------------- configuration
+
+def login_scopes() -> str:
+    return os.environ.get("MICROSOFT_LOGIN_SCOPES", "").strip() or DEFAULT_LOGIN_SCOPES
+
+
+def allowed_accounts() -> set[str]:
+    return {a.strip().lower() for a in os.environ.get("MICROSOFT_ALLOWED_ACCOUNTS", "").split(",") if a.strip()}
+
+
+_GUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+def _tenant() -> str:
+    tid = get_config().microsoft_tenant_id.strip()
+    if not _GUID_RE.match(tid):
+        raise PermissionError("MICROSOFT_TENANT_ID must be your tenant's GUID (single-tenant app).")
+    return tid
+
+
+def _authority() -> str:
+    return f"https://login.microsoftonline.com/{_tenant()}/oauth2/v2.0"
 
 
 def _ui_base() -> str:
@@ -36,60 +92,117 @@ def _ui_base() -> str:
     return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "http://localhost:3000"
 
 
-def login_scopes() -> str:
-    return os.environ.get("MICROSOFT_LOGIN_SCOPES", "").strip() or DEFAULT_LOGIN_SCOPES
-
-
-def _authority() -> str:
-    cfg = get_config()
-    return f"https://login.microsoftonline.com/{cfg.microsoft_tenant_id or 'common'}/oauth2/v2.0"
-
-
 def status() -> dict[str, Any]:
+    """Public: what the sign-in page needs. No tenant ids, client ids, accounts or tokens."""
     cfg = get_config()
     return {
         "configured": cfg.microsoft_account_configured,
-        "tenant_set": bool(cfg.microsoft_tenant_id),
-        "client_id_set": bool(cfg.microsoft_client_id),
-        "client_secret_set": bool(cfg.microsoft_client_secret),
-        "redirect_uri": cfg.microsoft_redirect_uri,
-        "scopes": login_scopes().split(),
+        "allowed_accounts_configured": bool(allowed_accounts()),
         "login_url": "/api/auth/microsoft/login",
+        "delegated_only": True,
     }
 
 
-def _load_sessions() -> None:
-    if _SESSIONS:
+def fingerprint(value: str) -> str:
+    """Stable, non-reversible account reference for audit entries (no names or emails in the ledger)."""
+    return "acct-" + hashlib.sha256((value or "").lower().encode("utf-8")).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------- token sealing at rest
+
+def _aead():
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        return None
+    from backend.core.config import load_env
+
+    load_env()
+    secret = os.environ.get("TOKEN_ENCRYPTION_KEY", "") or os.environ.get("SESSION_SECRET", "")
+    if not secret:
+        return None
+    return AESGCM(hashlib.sha256(b"cosmo-ms-token-seal|" + secret.encode("utf-8")).digest())
+
+
+def _seal(data: dict[str, Any]) -> str | None:
+    aead = _aead()
+    if not aead:
+        return None
+    nonce = secrets.token_bytes(12)
+    return base64.b64encode(nonce + aead.encrypt(nonce, json.dumps(data).encode("utf-8"), b"ms")).decode("ascii")
+
+
+def _unseal(blob: str) -> dict[str, Any] | None:
+    aead = _aead()
+    if not aead or not blob:
+        return None
+    try:
+        raw = base64.b64decode(blob)
+        return json.loads(aead.decrypt(raw[:12], raw[12:], b"ms").decode("utf-8"))
+    except Exception:
+        return None
+
+
+_SECRET_FIELDS = ("access_token", "refresh_token", "ms_email", "ms_name")
+
+
+def _load() -> None:
+    global _LOADED
+    if _LOADED:
         return
+    _LOADED = True
+    if load(_LEGACY_KEY, {}):
+        save(_LEGACY_KEY, {})  # drop plaintext tokens written by the previous version
     stored = load(_STORE_KEY, {})
-    if isinstance(stored, dict):
-        _SESSIONS.update(stored)
+    now_ts = time.time()
+    for msid, rec in (stored.items() if isinstance(stored, dict) else []):
+        if rec.get("session_expires", 0) < now_ts:
+            continue
+        secrets_part = _unseal(rec.get("sealed", ""))
+        if not secrets_part:
+            continue
+        _SESSIONS[msid] = {**{k: v for k, v in rec.items() if k != "sealed"}, **secrets_part}
 
 
 def _persist() -> None:
-    save(_STORE_KEY, _SESSIONS)
+    out: dict[str, Any] = {}
+    for msid, b in _SESSIONS.items():
+        sealed = _seal({k: b.get(k, "") for k in _SECRET_FIELDS})
+        if not sealed:
+            continue  # no cipher available: keep this session in memory only
+        out[msid] = {**{k: v for k, v in b.items() if k not in _SECRET_FIELDS}, "sealed": sealed}
+    save(_STORE_KEY, out)
 
 
-def _purge_expired() -> None:
+def _purge() -> None:
     cutoff = time.time() - 600
     for bucket in (_PENDING, _ONE_TIME):
         for k in [k for k, v in bucket.items() if v["created"] < cutoff]:
             bucket.pop(k, None)
+    now_ts = time.time()
+    for k in [k for k, v in _SESSIONS.items() if v.get("session_expires", 0) < now_ts]:
+        _SESSIONS.pop(k, None)
+
+
+# ---------------------------------------------------------------- sign-in flow
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    return verifier, challenge
 
 
 def build_login_redirect() -> str:
     cfg = get_config()
     if not cfg.microsoft_account_configured:
-        raise PermissionError(
-            "Microsoft sign-in is not configured. Set MICROSOFT_TENANT_ID, MICROSOFT_CLIENT_ID and "
-            "MICROSOFT_CLIENT_SECRET in .env, then restart the backend."
-        )
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
-    state = secrets.token_urlsafe(24)
+        raise PermissionError("Microsoft sign-in is not configured (MICROSOFT_TENANT_ID, MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET).")
+    if not allowed_accounts():
+        raise PermissionError("Microsoft sign-in is locked: MICROSOFT_ALLOWED_ACCOUNTS is empty.")
+    verifier, challenge = _pkce_pair()
+    state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     with _LOCK:
-        _purge_expired()
-        _PENDING[state] = {"verifier": verifier, "created": time.time()}
+        _purge()
+        _PENDING[state] = {"verifier": verifier, "nonce": nonce, "created": time.time()}
     params = {
         "client_id": cfg.microsoft_client_id,
         "response_type": "code",
@@ -97,6 +210,7 @@ def build_login_redirect() -> str:
         "response_mode": "query",
         "scope": login_scopes(),
         "state": state,
+        "nonce": nonce,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "prompt": "select_account",
@@ -110,35 +224,27 @@ def error_redirect(message: str) -> str:
 
 def _token_request(form: dict[str, str]) -> dict[str, Any]:
     cfg = get_config()
-    body = urllib.parse.urlencode({
-        "client_id": cfg.microsoft_client_id,
-        "client_secret": cfg.microsoft_client_secret,
-        **form,
-    }).encode("utf-8")
+    body = urllib.parse.urlencode({"client_id": cfg.microsoft_client_id, "client_secret": cfg.microsoft_client_secret, **form}).encode("utf-8")
+    req = urllib.request.Request(f"{_authority()}/token", data=body, method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
     try:
-        _, res = http_json(
-            "POST",
-            f"{_authority()}/token",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            body=body,
-            retries=0,
-        )
-    except Exception as exc:  # http_json raises RuntimeError("HTTP 400 from ...: {aad error json}")
-        msg = str(exc)
-        brace = msg.find("{")
-        if brace >= 0:
-            try:
-                err = json.loads(msg[brace:])
-                msg = err.get("error_description") or err.get("error") or msg
-            except Exception:
-                pass
-        raise PermissionError(f"Microsoft token request failed: {msg}") from exc
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            err = json.loads(exc.read().decode("utf-8"))
+            msg = str(err.get("error_description") or err.get("error") or exc.code).split("\r\n")[0]
+        except Exception:
+            msg = f"HTTP {exc.code}"
+        raise PermissionError(f"Microsoft token request failed: {msg}") from None
+    except urllib.error.URLError as exc:
+        raise PermissionError(f"Microsoft token endpoint unreachable: {exc.reason}") from None
     if not isinstance(res, dict) or not res.get("access_token"):
-        raise PermissionError(f"Microsoft token request failed: {res}")
+        raise PermissionError("Microsoft token request returned no access token.")
     return res
 
 
-def _decode_jwt_claims(jwt: str) -> dict[str, Any]:
+def _jwt_claims(jwt: str) -> dict[str, Any]:
     try:
         seg = jwt.split(".")[1]
         return json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)).decode("utf-8"))
@@ -146,108 +252,129 @@ def _decode_jwt_claims(jwt: str) -> dict[str, Any]:
         return {}
 
 
-def _map_to_role(email: str, claims: dict[str, Any]) -> str:
-    """Map a Microsoft account to a Cosmo role user_id: email match -> explicit map -> app role -> default."""
+def _validate_id_token(claims: dict[str, Any], nonce: str) -> None:
+    """The id_token came straight from the token endpoint over TLS (OIDC §3.1.3.7), so check its claims."""
+    cfg = get_config()
+    tid = _tenant()
+    if claims.get("aud") != cfg.microsoft_client_id:
+        raise PermissionError("Microsoft id_token audience does not match this app.")
+    if str(claims.get("tid", "")).lower() != tid.lower():
+        raise PermissionError("Microsoft account belongs to a different tenant.")
+    if claims.get("iss") != f"https://login.microsoftonline.com/{tid}/v2.0":
+        raise PermissionError("Microsoft id_token issuer is not this tenant.")
+    if claims.get("nonce") != nonce:
+        raise PermissionError("Microsoft sign-in nonce mismatch.")
+    if float(claims.get("exp", 0)) < time.time() - 60:
+        raise PermissionError("Microsoft id_token has expired.")
+
+
+def _account_allowed(claims: dict[str, Any]) -> bool:
+    allow = allowed_accounts()
+    ids = {str(claims.get(k, "")).strip().lower() for k in ("preferred_username", "email", "upn", "oid")}
+    return bool(allow & {i for i in ids if i})
+
+
+def _map_to_role(claims: dict[str, Any]) -> tuple[str, str]:
+    """Return (role_id, source). Order: Entra ID app-role assignment (authoritative), then
+    MICROSOFT_ROLE_MAP (account=role_id), then MICROSOFT_DEFAULT_ROLE. Only the functional roles
+    (is_primary_role) can be assigned."""
     from backend.core.store import users
 
-    email_l = (email or "").lower()
-    with get_db() as conn:
-        row = conn.execute("select user_id from auth_users where is_active = 1 and lower(email) = ?", (email_l,)).fetchone()
-    if row:
-        return row["user_id"]
-
+    roles = [u for u in users() if u.get("is_primary_role")]
+    known = {u["user_id"] for u in roles}
+    app_roles = {str(r) for r in (claims.get("roles") or [])}
+    for u in roles:
+        if u.get("entra_role") in app_roles:
+            return u["user_id"], "entra_app_role"
+    ids = {str(claims.get(k, "")).strip().lower() for k in ("preferred_username", "email", "upn", "oid")} - {""}
     for pair in os.environ.get("MICROSOFT_ROLE_MAP", "").split(","):
         if "=" in pair:
-            k, v = pair.split("=", 1)
-            if k.strip().lower() == email_l and v.strip():
-                return v.strip()
-
-    roles = {str(r) for r in (claims.get("roles") or [])}
-    for u in users():
-        if u.get("entra_role") in roles:
-            return u["user_id"]
-
+            k, v = (p.strip() for p in pair.split("=", 1))
+            if k.lower() in ids and v in known:
+                return v, "role_map"
     default_role = os.environ.get("MICROSOFT_DEFAULT_ROLE", "").strip()
-    if default_role:
-        return default_role
-    raise PermissionError(
-        f"Microsoft account '{email or 'unknown'}' signed in, but is not mapped to a Cosmo role. "
-        "Add it to MICROSOFT_ROLE_MAP or set MICROSOFT_DEFAULT_ROLE in .env."
-    )
+    if default_role in known:
+        return default_role, "default_role"
+    raise PermissionError("This Microsoft account has no Cosmo role: assign an app role in Entra ID or set MICROSOFT_ROLE_MAP.")
 
 
 def handle_callback(query: dict[str, str]) -> str:
-    """Exchange the auth code and return the UI URL to redirect the browser to."""
+    """Exchange the auth code (PKCE) and return the UI URL to send the browser to."""
     if query.get("error"):
         return error_redirect(query.get("error_description") or query["error"])
-    state = query.get("state", "")
-    code = query.get("code", "")
     with _LOCK:
-        pending = _PENDING.pop(state, None)
-    if not pending or not code:
+        pending = _PENDING.pop(query.get("state", ""), None)
+    if not pending or not query.get("code"):
         return error_redirect("Microsoft sign-in expired or was started in another window. Please try again.")
-
     cfg = get_config()
     tok = _token_request({
         "grant_type": "authorization_code",
-        "code": code,
+        "code": query["code"],
         "redirect_uri": cfg.microsoft_redirect_uri,
         "code_verifier": pending["verifier"],
         "scope": login_scopes(),
     })
-    claims = _decode_jwt_claims(tok.get("id_token", ""))
-    _, me = http_json("GET", f"{GRAPH}/me", headers={"Authorization": f"Bearer {tok['access_token']}"})
-    me = me if isinstance(me, dict) else {}
-    email = (me.get("mail") or me.get("userPrincipalName") or claims.get("preferred_username") or "").lower()
-    display = me.get("displayName") or claims.get("name") or email
-
+    claims = _jwt_claims(tok.get("id_token", ""))
+    fp = fingerprint(str(claims.get("oid", "")))
     try:
-        role_id = _map_to_role(email, claims)
+        _validate_id_token(claims, pending["nonce"])
+        if not _account_allowed(claims):
+            raise PermissionError("This Microsoft account is not allowed to sign in during this phase.")
+        role_id, role_source = _map_to_role(claims)
     except PermissionError as exc:
-        append_audit(email or "anonymous", "auth", "microsoft_login", "entra_id", "DENY", str(exc))
+        append_audit(fp, "auth", "microsoft_login", "entra_id", "DENY", str(exc))
+        emit("audit", f"Microsoft sign-in denied ({fp}): {exc}")
         return error_redirect(str(exc))
 
+    msid = secrets.token_urlsafe(24)
     bundle = {
-        "user_id": role_id,
-        "ms_email": email,
-        "ms_name": display,
-        "ms_oid": claims.get("oid", me.get("id", "")),
-        "tenant_id": claims.get("tid", cfg.microsoft_tenant_id),
+        "msid": msid,
+        "role_id": role_id,
+        "account_fp": fp,
+        "role_source": role_source,
+        "app_roles": [str(r) for r in (claims.get("roles") or [])],
+        # The signed-in person's own identity, shown only in their own session. Sealed at rest with
+        # the tokens; never written to the audit ledger, events or data files.
+        "ms_email": str(claims.get("preferred_username") or claims.get("email") or "").lower(),
+        "ms_name": str(claims.get("name") or ""),
+        "tenant_id": claims.get("tid"),
         "access_token": tok["access_token"],
         "refresh_token": tok.get("refresh_token", ""),
         "expires_at": time.time() + int(tok.get("expires_in", 3600)),
-        "scopes": tok.get("scope", ""),
+        "scopes": normalize_scopes(tok.get("scope", "")),
         "signed_in_at": time.time(),
+        "session_expires": time.time() + SESSION_TTL,
     }
     with _LOCK:
-        _load_sessions()
-        _SESSIONS[role_id] = bundle
+        _load()
+        _purge()
+        _SESSIONS[msid] = bundle
         _persist()
         one_time = secrets.token_urlsafe(24)
-        _ONE_TIME[one_time] = {"user_id": role_id, "created": time.time()}
-    append_audit(role_id, "auth", "microsoft_login", "entra_id", "ALLOW", f"Microsoft sign-in as {email}")
-    emit("audit", f"Microsoft Entra ID sign-in: {display} ({email}) -> {role_id}")
+        _ONE_TIME[one_time] = {"msid": msid, "created": time.time()}
+    append_audit(role_id, "auth", "microsoft_login", "entra_id", "ALLOW",
+                 f"Delegated Microsoft sign-in ({fp}) as {role_id} via {role_source}; granted scopes: {' '.join(bundle['scopes'])}")
+    emit("audit", f"Microsoft Entra ID sign-in ({fp}) -> {role_id}")
     return f"{_ui_base()}/?ms_code={urllib.parse.quote(one_time)}"
 
 
 def exchange_one_time_code(ms_code: str) -> dict[str, Any]:
+    """Swap the one-time code for a Cosmo session token carrying the `msid` claim. No Graph token is returned."""
     from backend.core import auth, tools
     from backend.core.store import user as get_user
 
     with _LOCK:
+        _load()
         entry = _ONE_TIME.pop(ms_code or "", None)
-        _load_sessions()
-        bundle = _SESSIONS.get(entry["user_id"]) if entry else None
+        bundle = _SESSIONS.get(entry["msid"]) if entry else None
     if not entry or not bundle or entry["created"] < time.time() - 300:
         raise PermissionError("Microsoft sign-in code is invalid or expired. Please sign in again.")
-
-    base = get_user(entry["user_id"])
-    seeded = {r["user_id"]: r for r in auth.public_role_directory()}.get(entry["user_id"], {})
+    base = get_user(bundle["role_id"])
     user_obj = {
         "user_id": base["user_id"],
-        "handle": auth.handle_for(bundle["ms_email"], base["user_id"]),
-        "email": bundle["ms_email"],
-        "name": bundle["ms_name"],
+        "handle": auth.handle_for("", base["user_id"]),
+        "email": bundle.get("ms_email", ""),
+        "name": bundle.get("ms_name") or base["role"],
         "role": base["role"],
         "team_space": base["team_space"],
         "team_space_label": base["team_space_label"],
@@ -255,245 +382,221 @@ def exchange_one_time_code(ms_code: str) -> dict[str, Any]:
         "entra_role": base["entra_role"],
         "waypoint_role": base["waypoint_role"],
         "groups": base["groups"],
-        "can_approve_stages": base.get("can_approve_stages", seeded.get("can_approve_stages", [])),
+        "can_approve_stages": base.get("can_approve_stages", []),
         "is_primary_role": True,
         "auth_provider": "microsoft",
     }
     tools.ensure_default_connections(user_obj["user_id"])
-    return {"ok": True, "token": auth.issue_token(user_obj), "user": user_obj}
+    ttl = max(60, int(bundle["session_expires"] - time.time()))
+    token = auth.issue_token(user_obj, ttl_seconds=ttl, extra_claims={"msid": bundle["msid"], "auth_provider": "microsoft"})
+    return {"ok": True, "token": token, "user": user_obj}
 
 
-def has_session(user_id: str) -> bool:
+# ---------------------------------------------------------------- request binding
+
+def bind_request(headers: Any) -> contextvars.Token:
+    """Bind the Microsoft session named in the caller's verified Cosmo token to this request (if any)."""
+    from backend.core import auth
+
+    msid = ""
+    auth_header = ""
+    for k, v in (headers.items() if hasattr(headers, "items") else []):
+        if str(k).lower() == "authorization":
+            auth_header = str(v).strip()
+            break
+    if auth_header.lower().startswith("bearer "):
+        claims = auth.verify_token(auth_header[7:].strip()) or {}
+        msid = str(claims.get("msid") or "")
+    return _CURRENT.set(msid)
+
+
+def unbind(token: contextvars.Token) -> None:
+    _CURRENT.reset(token)
+
+
+def current_session(actor_id: str) -> dict[str, Any]:
+    msid = _CURRENT.get()
     with _LOCK:
-        _load_sessions()
-        return user_id in _SESSIONS
+        _load()
+        _purge()
+        bundle = _SESSIONS.get(msid) if msid else None
+    if not bundle:
+        raise MicrosoftNotConnected("Sign in with Microsoft to load live Microsoft 365 data.")
+    if bundle["role_id"] != actor_id:
+        append_audit(actor_id, "auth", "ms_session_bind", "entra_id", "DENY", "Microsoft session belongs to a different role")
+        raise PermissionError("This Microsoft session is not bound to the requesting role.")
+    return bundle
 
 
-def sign_out(user_id: str) -> dict[str, Any]:
+def is_connected(actor_id: str) -> bool:
+    try:
+        current_session(actor_id)
+        return True
+    except PermissionError:
+        return False
+
+
+def sign_out_current() -> dict[str, Any]:
+    msid = _CURRENT.get()
     with _LOCK:
-        _load_sessions()
-        _SESSIONS.pop(user_id, None)
+        _load()
+        bundle = _SESSIONS.pop(msid, None) if msid else None
         _persist()
+    if bundle:
+        append_audit(bundle["role_id"], "auth", "microsoft_logout", "entra_id", "ALLOW", f"Signed out ({bundle['account_fp']})")
     return {"ok": True}
 
 
-def get_user_token(user_id: str) -> str:
-    with _LOCK:
-        _load_sessions()
-        bundle = _SESSIONS.get(user_id)
-    if not bundle:
-        raise PermissionError("No Microsoft account connected. Use 'Continue with Microsoft' to sign in.")
+def _access_token(bundle: dict[str, Any]) -> str:
     if bundle["expires_at"] > time.time() + 120:
         return bundle["access_token"]
     if not bundle.get("refresh_token"):
-        raise PermissionError("Microsoft session expired. Please sign in with Microsoft again.")
-    tok = _token_request({
-        "grant_type": "refresh_token",
-        "refresh_token": bundle["refresh_token"],
-        "scope": login_scopes(),
-    })
+        raise MicrosoftNotConnected("Microsoft session expired. Please sign in with Microsoft again.")
+    try:
+        tok = _token_request({"grant_type": "refresh_token", "refresh_token": bundle["refresh_token"], "scope": login_scopes()})
+    except PermissionError:
+        with _LOCK:
+            _SESSIONS.pop(bundle["msid"], None)
+            _persist()
+        raise MicrosoftNotConnected("Microsoft session could not be refreshed. Please sign in with Microsoft again.") from None
     with _LOCK:
         bundle.update({
             "access_token": tok["access_token"],
             "refresh_token": tok.get("refresh_token", bundle["refresh_token"]),
             "expires_at": time.time() + int(tok.get("expires_in", 3600)),
+            "scopes": normalize_scopes(tok.get("scope", "")) or bundle["scopes"],
         })
-        _SESSIONS[user_id] = bundle
         _persist()
     return bundle["access_token"]
 
 
-def graph_get(user_id: str, path: str, extra_headers: dict[str, str] | None = None) -> Any:
-    token = get_user_token(user_id)
-    url = path if path.startswith("http") else f"{GRAPH}{path}"
-    try:
-        _, res = http_json("GET", url, headers={"Authorization": f"Bearer {token}", **(extra_headers or {})}, retries=1)
-    except Exception as exc:
-        raise PermissionError(f"Microsoft Graph call failed ({path}): {exc}") from exc
-    return res
+# ---------------------------------------------------------------- scopes
 
-
-def graph_post(user_id: str, path: str, body: dict[str, Any]) -> Any:
-    token = get_user_token(user_id)
-    try:
-        _, res = http_json("POST", f"{GRAPH}{path}", headers={"Authorization": f"Bearer {token}"}, body=body, retries=1)
-    except Exception as exc:
-        raise PermissionError(f"Microsoft Graph call failed ({path}): {exc}") from exc
-    return res
-
-
-def _safe(fn, default):
-    try:
-        return fn()
-    except Exception as exc:
-        return {"error": str(exc)} if default is None else default
-
-
-def me(user_id: str) -> dict[str, Any]:
-    with _LOCK:
-        _load_sessions()
-        bundle = dict(_SESSIONS.get(user_id) or {})
-    if not bundle:
-        return {"connected": False, **status()}
-    profile = _safe(lambda: graph_get(user_id, "/me?$select=displayName,mail,userPrincipalName,jobTitle,officeLocation"), None)
-    return {
-        "connected": True,
-        "email": bundle.get("ms_email"),
-        "name": bundle.get("ms_name"),
-        "tenant_id": bundle.get("tenant_id"),
-        "scopes": (bundle.get("scopes") or "").split(),
-        "profile": profile,
-    }
-
-
-def list_sharepoint_sites(user_id: str, search: str = "*") -> list[dict[str, Any]]:
-    res = graph_get(user_id, f"/sites?search={urllib.parse.quote(search or '*')}&$top=25")
-    return [
-        {"id": s.get("id"), "name": s.get("displayName") or s.get("name"), "web_url": s.get("webUrl"), "description": s.get("description", "")}
-        for s in (res.get("value", []) if isinstance(res, dict) else [])
-    ]
-
-
-def list_site_files(user_id: str, site_id: str = "", drive_id: str = "") -> list[dict[str, Any]]:
-    cfg = get_config()
-    d_id = drive_id or cfg.sharepoint_drive_id
-    s_id = site_id or cfg.sharepoint_site_id
-    if d_id:
-        path = f"/drives/{d_id}/root/children?$top=50"
-    elif s_id:
-        path = f"/sites/{s_id}/drive/root/children?$top=50"
-    else:
-        path = "/me/drive/recent?$top=25"
-    res = graph_get(user_id, path)
-    return [_file_row(i) for i in (res.get("value", []) if isinstance(res, dict) else [])]
-
-
-def _file_row(i: dict[str, Any]) -> dict[str, Any]:
-    remote = i.get("remoteItem") or {}
-    return {
-        "id": i.get("id"),
-        "name": i.get("name") or remote.get("name"),
-        "web_url": i.get("webUrl") or remote.get("webUrl"),
-        "size": i.get("size") or remote.get("size"),
-        "modified": i.get("lastModifiedDateTime") or remote.get("lastModifiedDateTime"),
-        "modified_by": ((i.get("lastModifiedBy") or remote.get("lastModifiedBy") or {}).get("user") or {}).get("displayName", ""),
-        "is_folder": "folder" in i or "folder" in remote,
-        "drive_id": (i.get("parentReference") or remote.get("parentReference") or {}).get("driveId"),
-    }
-
-
-def search_files(user_id: str, query: str, size: int = 10) -> list[dict[str, Any]]:
-    """Microsoft Search across SharePoint + OneDrive files the signed-in user can open."""
-    body = {"requests": [{"entityTypes": ["driveItem"], "query": {"queryString": query}, "from": 0, "size": size}]}
-    res = graph_post(user_id, "/search/query", body)
-    hits: list[dict[str, Any]] = []
-    for container in (res.get("value", []) if isinstance(res, dict) else []):
-        for hc in container.get("hitsContainers", []):
-            for h in hc.get("hits", []):
-                r = h.get("resource", {})
-                row = _file_row(r)
-                row["summary"] = h.get("summary", "")
-                hits.append(row)
-    return hits
-
-
-def list_joined_teams(user_id: str) -> list[dict[str, Any]]:
-    res = graph_get(user_id, "/me/joinedTeams?$select=id,displayName,description")
-    return [
-        {"id": t.get("id"), "name": t.get("displayName"), "description": t.get("description", "")}
-        for t in (res.get("value", []) if isinstance(res, dict) else [])
-    ]
-
-
-def list_team_channels(user_id: str, team_id: str) -> list[dict[str, Any]]:
-    res = graph_get(user_id, f"/teams/{team_id}/channels?$select=id,displayName,description,webUrl")
-    return [
-        {"id": c.get("id"), "name": c.get("displayName"), "description": c.get("description", ""), "web_url": c.get("webUrl")}
-        for c in (res.get("value", []) if isinstance(res, dict) else [])
-    ]
-
-
-def list_channel_messages(user_id: str, team_id: str, channel_id: str, top: int = 20) -> list[dict[str, Any]]:
-    """Needs ChannelMessage.Read.All (admin consent). Add it to MICROSOFT_LOGIN_SCOPES once approved."""
-    res = graph_get(user_id, f"/teams/{team_id}/channels/{channel_id}/messages?$top={top}")
+def normalize_scopes(scope: str) -> list[str]:
     out = []
-    for m in (res.get("value", []) if isinstance(res, dict) else []):
-        sender = ((m.get("from") or {}).get("user") or {}).get("displayName", "")
-        out.append({
-            "id": m.get("id"),
-            "from": sender,
-            "created": m.get("createdDateTime"),
-            "text": (m.get("body") or {}).get("content", ""),
-            "web_url": m.get("webUrl"),
-        })
+    for s in (scope or "").split():
+        s = s.rsplit("/", 1)[-1] if s.startswith("https://") else s
+        if s and s not in out:
+            out.append(s)
     return out
 
 
-def upcoming_events(user_id: str, top: int = 10) -> list[dict[str, Any]]:
-    res = graph_get(
-        user_id,
-        f"/me/events?$top={top}&$orderby=start/dateTime&$select=subject,start,end,organizer,onlineMeeting,webLink",
-    )
-    return [
-        {
-            "subject": e.get("subject"),
-            "start": (e.get("start") or {}).get("dateTime"),
-            "end": (e.get("end") or {}).get("dateTime"),
-            "organizer": ((e.get("organizer") or {}).get("emailAddress") or {}).get("name", ""),
-            "join_url": (e.get("onlineMeeting") or {}).get("joinUrl"),
-            "web_url": e.get("webLink"),
-        }
-        for e in (res.get("value", []) if isinstance(res, dict) else [])
-    ]
+CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "files": ("Files.Read", "Files.Read.All", "Files.ReadWrite", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All"),
+    "sites": ("Sites.Read.All", "Sites.ReadWrite.All", "Sites.Manage.All", "Sites.FullControl.All"),
+    "teams": ("Team.ReadBasic.All", "TeamSettings.Read.All", "TeamSettings.ReadWrite.All", "Group.Read.All", "Group.ReadWrite.All"),
+    "channels": ("Channel.ReadBasic.All", "ChannelSettings.Read.All", "ChannelSettings.ReadWrite.All", "Group.Read.All", "Group.ReadWrite.All"),
+    "channel_files": ("Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All", "Group.Read.All"),
+    "channel_messages": ("ChannelMessage.Read.All", "Group.Read.All", "Group.ReadWrite.All"),
+    "calendar": ("Calendars.Read", "Calendars.ReadBasic", "Calendars.ReadWrite"),
+}
 
 
-def workspace_overview(user_id: str) -> dict[str, Any]:
-    """One call for the UI: profile + recent files + SharePoint sites + Teams + calendar."""
-    if not has_session(user_id):
-        return {"connected": False, **status()}
-    return {
-        "connected": True,
-        "me": me(user_id),
-        "recent_files": _safe(lambda: list_site_files(user_id), []),
-        "sites": _safe(lambda: list_sharepoint_sites(user_id), []),
-        "teams": _safe(lambda: list_joined_teams(user_id), []),
-        "events": _safe(lambda: upcoming_events(user_id, 5), []),
-    }
+def capabilities(scopes: list[str]) -> dict[str, bool]:
+    granted = {s.lower() for s in scopes}
+    return {cap: any(s.lower() in granted for s in needed) for cap, needed in CAPABILITIES.items()}
 
 
-def live_answer(user_id: str, question: str, scope: str) -> dict[str, Any] | None:
-    """Answer an @m365 / @teams question from the user's live Microsoft 365 tenant, if connected."""
-    if not has_session(user_id):
-        return None
-    lines: list[str] = []
-    sources: list[str] = []
-    if scope == "m365":
-        query = question.strip() or "*"
-        hits = _safe(lambda: search_files(user_id, query, 8), [])
-        if not hits:
-            hits = _safe(lambda: list_site_files(user_id), [])[:8]
-            lines.append("No SharePoint/OneDrive files matched that search. Your most recent files:")
-        else:
-            lines.append(f"Live Microsoft 365 results for '{query}':")
-        for h in hits:
-            who = f" · edited by {h['modified_by']}" if h.get("modified_by") else ""
-            lines.append(f"- {h['name']} ({(h.get('modified') or '')[:10]}{who}) — {h.get('web_url') or ''}")
-            if h.get("web_url"):
-                sources.append(h["web_url"])
-    elif scope == "teams":
-        teams = _safe(lambda: list_joined_teams(user_id), [])
-        events = _safe(lambda: upcoming_events(user_id, 5), [])
-        lines.append(f"Live Microsoft Teams — you are a member of {len(teams)} team(s):")
-        for t in teams[:8]:
-            chans = _safe(lambda tid=t["id"]: list_team_channels(user_id, tid), [])
-            names = ", ".join(c["name"] for c in chans[:6]) or "no channels visible"
-            lines.append(f"- {t['name']}: {names}")
-        if events:
-            lines.append("Upcoming meetings:")
-            for e in events:
-                lines.append(f"- {(e.get('start') or '')[:16].replace('T', ' ')} {e['subject']} (organizer: {e['organizer']})")
+def write_scopes(scopes: list[str]) -> list[str]:
+    """Scopes on the token that would allow writes. Reported to the UI; never used by this app."""
+    return [s for s in scopes if re.search(r"ReadWrite|\.Send|Manage|FullControl|\.Create", s)]
+
+
+# ---------------------------------------------------------------- Graph transport (read-only allow-list)
+
+_FORBIDDEN = re.compile(r"(^|/)(chats|users|mailFolders|contacts|onlineMeetings|communications)(/|$)", re.I)
+_GET_PREFIXES = ("/me", "/sites", "/drives/", "/teams/", "/search/")
+_POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"))
+_ID_RE = re.compile(r"^[A-Za-z0-9!_.,:@=\-]{1,400}$")
+
+
+def graph_id(value: str, what: str = "id") -> str:
+    """Validate and URL-encode a Graph id taken from a request (blocks path traversal like '../users')."""
+    value = str(value or "").strip()
+    if not _ID_RE.match(value) or ".." in value:
+        raise ValueError(f"Invalid {what}.")
+    return urllib.parse.quote(value, safe="!,:@=")
+
+
+def _check_path(method: str, path: str) -> None:
+    bare = path.split("?", 1)[0]
+    if _FORBIDDEN.search(bare) or bare.lower().startswith("/me/messages"):
+        # /chats (1:1 and group DMs), other users, mail and calls are never read.
+        raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list (private chats are never read).")
+    if method == "GET" and not bare.startswith(_GET_PREFIXES):
+        raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")
+    if method == "POST" and not any(p.match(bare) for p in _POST_ALLOWED):
+        raise PermissionError(f"Blocked Graph POST {bare}: this phase is read-only.")
+    if method not in ("GET", "POST"):
+        raise PermissionError("This phase is read-only.")
+
+
+def _opener():
+    return urllib.request.build_opener(_StripAuthRedirectHandler())
+
+
+def graph(actor_id: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    """Call Microsoft Graph v1.0 as the signed-in user. Raises GraphError for API errors."""
+    if path.startswith("http"):
+        if not path.startswith(GRAPH + "/"):
+            raise PermissionError("Refusing to send the Microsoft token to a non-Graph URL.")
+        path = path[len(GRAPH):]
+    _check_path(method, path)
+    bundle = current_session(actor_id)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    for attempt in range(3):
+        token = _access_token(bundle)
+        req = urllib.request.Request(f"{GRAPH}{path}", data=data, method=method, headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/json",
+            **({"Content-Type": "application/json"} if data else {}),
+        })
+        try:
+            with _opener().open(req, timeout=20) as resp:
+                raw = resp.read()
+                return json.loads(raw.decode("utf-8")) if raw else {}
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503, 504) and attempt < 2:
+                time.sleep(min(float(exc.headers.get("Retry-After") or 1 + attempt), 5))
+                continue
+            if exc.code == 401 and attempt == 0:
+                bundle["expires_at"] = 0  # force one refresh
+                continue
+            try:
+                err = json.loads(exc.read().decode("utf-8")).get("error", {})
+            except Exception:
+                err = {}
+            raise GraphError(exc.code, str(err.get("code", "")), str(err.get("message", exc.reason))[:300]) from None
+        except urllib.error.URLError as exc:
+            if attempt < 2:
+                continue
+            raise GraphError(0, "unreachable", str(exc.reason)) from None
+    raise GraphError(0, "retries_exhausted", path.split("?")[0])
+
+
+def download_item(actor_id: str, drive_id: str, item_id: str, max_bytes: int) -> tuple[dict[str, Any], bytes]:
+    """Fetch metadata, then the bytes. The pre-authenticated downloadUrl is fetched WITHOUT the Graph token;
+    the /content fallback strips the token when Graph redirects to another host (SharePoint)."""
+    d, i = graph_id(drive_id, "drive id"), graph_id(item_id, "item id")
+    meta = graph(actor_id, "GET", f"/drives/{d}/items/{i}")
+    size = int(meta.get("size") or 0)
+    if "folder" in meta:
+        raise ValueError("That item is a folder.")
+    if size > max_bytes:
+        raise ValueError(f"File is {size // 1048576} MB; the limit for in-app reading is {max_bytes // 1048576} MB.")
+    url = meta.pop("@microsoft.graph.downloadUrl", "")
+    if url:
+        req = urllib.request.Request(url)  # pre-authenticated URL: no Authorization header
     else:
-        return None
-    if len(lines) <= 1:
-        return None
-    return {"answer": "\n".join(lines), "sources": sources[:8]}
+        req = urllib.request.Request(f"{GRAPH}/drives/{d}/items/{i}/content",
+                                     headers={"Authorization": f"Bearer {_access_token(current_session(actor_id))}"})
+    with _opener().open(req, timeout=30) as resp:
+        payload = resp.read(max_bytes + 1)
+    if len(payload) > max_bytes:
+        raise ValueError("File exceeds the in-app reading limit.")
+    return {k: v for k, v in meta.items() if not k.startswith("@")}, payload
+
+
+def html_to_text(content: str) -> str:
+    text = re.sub(r"<(br|/p|/div|/li)\s*/?>", "\n", content or "", flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\n{3,}", "\n\n", html.unescape(text)).strip()

@@ -998,7 +998,7 @@ export function AskAndPlanConsole({
                     }
                   >
                     {card?.tool_id && <ToolAppIcon id={card.tool_id} size={12} />}
-                    <span>{src}</span>
+                    <span>{card?.label || src}</span>
                     {whoTag && (
                       <span className="muted" style={{ fontSize: 10.5 }}>
                         · {whoTag}

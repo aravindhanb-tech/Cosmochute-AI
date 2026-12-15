@@ -36,21 +36,15 @@ docker compose up -d --build
 ```
 Then open **http://localhost:3000**.
 
-### Role Sign-In Credentials (local demo — same logins work in WayPoint at http://localhost:5173)
-| Role | Work Email | Password |
-|---|---|---|
-| CEO / Leadership | `ceo@demo.com` | `ceo123` |
-| CTO / Chief Architect | `cto@demo.com` | `cto123` |
-| COO / Operations | `coo@demo.com` | `coo123` |
-| Systems / AI Engineer | `ai@demo.com` | `ai123` |
-| Systems Engineers (System 1/2/3) | `system1@demo.com` / `system2@demo.com` / `system3@demo.com` | `system123` |
-| Engineering Intern | `intern@demo.com` | `intern123` |
+### Sign-in
+Use **Sign in with Microsoft**. Only accounts listed in `MICROSOFT_ALLOWED_ACCOUNTS` can sign in, and each is mapped to one Cosmo role by `MICROSOFT_ROLE_MAP` (see *Microsoft 365 Integration* below). There are no static demo accounts or passwords; the roles in `data/users.json` hold permissions only.
 
 ### Option B — Run Locally Without Docker
 
 ### 1. Run Backend + Next.js Mission Control UI
 ```powershell
 # Terminal 1 — Start Python serverless backend (port 8010)
+pip install -r requirements.txt   # includes cryptography, used to seal Microsoft tokens at rest
 python app.py
 
 # Terminal 2 — Start Next.js Vercel Mission Control UI (port 3000)
@@ -98,6 +92,38 @@ python eval/run_agentic_benchmarks.py
 
 ---
 
+## Microsoft 365 Integration (delegated, read-only, your account only)
+
+Sign-in is Microsoft Entra ID with the OAuth 2.0 authorization-code flow and PKCE, plus refresh tokens. Every Microsoft Graph v1.0 call runs under the signed-in user's own delegated token. There is no app-only (client-credentials) token in the codebase, and CI fails if one appears.
+
+| Setting | Purpose |
+|---|---|
+| `MICROSOFT_TENANT_ID` / `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Single-tenant app registration. The id_token's tenant, audience, issuer and nonce are checked. |
+| `MICROSOFT_REDIRECT_URI` | Must equal the app's *Web* redirect URI (local: `http://localhost:3000/api/auth/callback`). |
+| `MICROSOFT_ALLOWED_ACCOUNTS` | Accounts that may sign in (UPN or Entra object id). **Empty = nobody.** |
+| `MICROSOFT_ROLE_MAP` | `account=role_id` pairs. The backend still enforces the role's groups fail-closed. |
+| `MICROSOFT_LOGIN_SCOPES` | Leave empty. The app then requests `https://graph.microsoft.com/.default`, which returns exactly the delegated permissions IT consented to. |
+| `SESSION_SECRET` (`TOKEN_ENCRYPTION_KEY`) | Signs Cosmo session tokens and seals Microsoft tokens at rest with AES-GCM. Without `cryptography`, tokens stay in memory only. |
+
+**What loads (live, by stable Graph ids; nothing configured by id):**
+- SharePoint sites → document libraries → folders → files (metadata, text, embedded preview)
+- OneDrive recent files and Microsoft Search over files
+- Joined Teams → channels → channel files and, if `ChannelMessage.Read.All` is granted, channel posts
+- Calendar for the next 7 days, if `Calendars.Read` is granted
+
+A feature whose permission is missing on the token is shown as *Skipped*; it is never faked. Private 1:1 and group chats (`/chats`), other users, mail and calls are blocked by a read-only Graph path allow-list. Author, sender and organizer names are not returned.
+
+**Token handling:**
+- Graph tokens never reach the browser, the logs or the audit ledger. The ledger records a hashed account fingerprint only.
+- A Microsoft session is bound to the Cosmo session token that started it (claim `msid`), not to a role, so no other sign-in or `?user=` request can use it.
+- File content is fetched from Graph's pre-authenticated download URL *without* the bearer token. The `/content` fallback strips the token on any cross-host redirect to SharePoint.
+
+**Digital thread:**
+- `@Microsoft 365` answers search your files, open the top results and confirm which passages actually contain the terms. Each source cites `m365:<driveId>:<itemId>`.
+- `@Teams` answers list your teams and channels, quote matching channel posts and cite `teams:<teamId>:<channelId>`.
+- `@All` answers append related live SharePoint documents.
+- Clicking a citation opens the right-hand source viewer: an embedded preview, the checked passages, and links from requirement/CR ids in the file to WayPoint change requests and GitHub PRs/issues.
+
 ## GitHub Integration (live data only)
 
 GitHub is the only source-control integration. Everything is read live from the connected account at request time. No repository, owner or token is hard-coded, and there is no sample or simulated fallback: when GitHub is not configured, each view says so.
@@ -127,6 +153,6 @@ GitHub is the only source-control integration. Everything is read live from the 
 **One-time repository setup** (*Settings*):
 1. **Environments → `production`**: add required reviewers. This is the human sign-off before every deploy.
 2. **Variables**: `AWS_DEPLOY_ROLE_ARN`, `AWS_REGION`, `SAM_STACK_NAME`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`. Each deploy job is skipped until its variables exist.
-3. **Secrets**: `COSMO_GITHUB_TOKEN` and `COSMO_GITHUB_WEBHOOK_SECRET` (passed to the Lambdas), and `VERCEL_TOKEN`. GitHub reserves the `GITHUB_` prefix for secrets, hence the `COSMO_` names.
+3. **Secrets**: `COSMO_GITHUB_TOKEN` and `COSMO_GITHUB_WEBHOOK_SECRET`, plus `COSMO_MICROSOFT_CLIENT_SECRET`, `COSMO_MICROSOFT_ALLOWED_ACCOUNTS`, `COSMO_MICROSOFT_ROLE_MAP`, `COSMO_MICROSOFT_WEBHOOK_CLIENT_STATE` and `COSMO_SESSION_SECRET` (all passed to the Lambdas), and `VERCEL_TOKEN`. Variables: also `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_REDIRECT_URI` and `FRONTEND_URL`. GitHub reserves the `GITHUB_` prefix for secrets, hence the `COSMO_` names.
 4. **Branch protection on `main`**: require the `CI` jobs and `cosmo/thread-check` status checks.
 

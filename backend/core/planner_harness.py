@@ -979,6 +979,34 @@ def run_ask_mode(
     attachments: list[dict[str, Any]] | None = None,
     tool_scope: str = "all",
 ) -> dict[str, Any]:
+    """Run the pipeline, then (for @All) attach live Microsoft 365 documents to the digital thread."""
+    result = _run_ask_mode_core(actor_id, question, use_llm, attachments, tool_scope)
+    effective_scope, clean_q = _resolve_tool_scope(question, tool_scope)
+    if effective_scope == "all" and isinstance(result, dict) and result.get("type") == "text" and result.get("answer"):
+        from backend.connectors import m365_client
+
+        try:
+            extra = m365_client.related_sources(actor_id, clean_q)
+        except Exception:
+            extra = None
+        if extra:
+            result["answer"] = f"{result['answer']}\n\n{extra['line']}"
+            result["sources"] = list(result.get("sources") or []) + extra["sources"]
+            result["source_cards"] = list(result.get("source_cards") or []) + extra["source_cards"]
+            result.setdefault("tool_steps", []).append({
+                "id": "m365_thread", "tool": "Microsoft 365", "label": f"Linked {len(extra['sources'])} live SharePoint document(s)",
+                "detail": "Delegated Microsoft Search", "status": "ok", "duration_ms": 0.0, "source_ref": extra["sources"][0],
+            })
+    return result
+
+
+def _run_ask_mode_core(
+    actor_id: str,
+    question: str,
+    use_llm: bool = True,
+    attachments: list[dict[str, Any]] | None = None,
+    tool_scope: str = "all",
+) -> dict[str, Any]:
     """Execute hybrid deterministic + AI assistant pipeline with permission checks & live connectors."""
     t0 = time.perf_counter()
     trace_steps: list[dict[str, Any]] = []
@@ -1276,46 +1304,44 @@ def run_ask_mode(
         }
 
     if effective_scope in ("m365", "teams"):
-        from backend.connectors import ms_oauth
+        # Live Microsoft Graph under the signed-in user's delegated token. No local fallback data.
+        from backend.connectors import m365_client
+
         try:
-            live = ms_oauth.live_answer(actor_id, question, effective_scope)
-        except Exception as exc:
-            live = None
-            tool_steps.append({
-                "id": "ms_graph_live_error",
-                "tool": TOOL_SCOPE_LABELS[effective_scope],
-                "label": "Live Microsoft Graph lookup failed — using cached workspace data",
-                "detail": str(exc)[:200],
-                "status": "deny",
-                "duration_ms": 0.0,
-                "source_ref": None,
-            })
-        if live:
-            tool_steps.append({
-                "id": "ms_graph_live",
-                "tool": TOOL_SCOPE_LABELS[effective_scope],
-                "label": "Read live data from your Microsoft account (Graph API)",
-                "detail": "Delegated Entra ID sign-in",
-                "status": "ok",
-                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
-                "source_ref": None,
-            })
-            return {
-                "type": "text",
-                "answer": live["answer"],
-                "sources": live["sources"],
-                "source_cards": [],
-                "data_mode": "Microsoft 365 – live tenant data",
-                "mode": "ms_graph_live",
-                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
-                "tier_hit": effective_scope,
-                "zero_llm_replay": True,
-                "tokens_used": 0,
-                "tool_calls": 2,
-                "chained_plan": [],
-                "stepfn_trace": trace_steps,
-                "tool_steps": tool_steps,
-            }
+            live = m365_client.live_answer(actor_id, question, effective_scope)
+            step_status, step_label = ("ok", "Read live data from your Microsoft account (Graph v1.0, delegated)") if live["connected"] \
+                else ("deny", "Microsoft 365 not connected in this session")
+        except PermissionError as exc:
+            live = {"answer": str(exc), "sources": [], "source_cards": [], "connected": False}
+            step_status, step_label = "deny", "Policy Gate / Microsoft denied the request"
+        except Exception as exc:  # Graph outage etc.: report it, never substitute sample data
+            live = {"answer": f"Microsoft Graph lookup failed: {str(exc)[:200]}", "sources": [], "source_cards": [], "connected": True}
+            step_status, step_label = "deny", "Live Microsoft Graph lookup failed"
+        tool_steps.append({
+            "id": "ms_graph_live",
+            "tool": TOOL_SCOPE_LABELS[effective_scope],
+            "label": step_label,
+            "detail": f"{len(live['sources'])} source(s) cited",
+            "status": step_status,
+            "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "source_ref": live["sources"][0] if live["sources"] else None,
+        })
+        return {
+            "type": "text",
+            "answer": live["answer"],
+            "sources": live["sources"],
+            "source_cards": live["source_cards"],
+            "data_mode": "Microsoft 365 - live tenant data" if live["connected"] else "Microsoft 365 - not connected",
+            "mode": "ms_graph_live",
+            "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tier_hit": effective_scope,
+            "zero_llm_replay": True,
+            "tokens_used": 0,
+            "tool_calls": 2,
+            "chained_plan": [],
+            "stepfn_trace": trace_steps,
+            "tool_steps": tool_steps,
+        }
 
     if effective_scope != "all":
         scoped_res = _scoped_tool_answer(actor_id, ident, question, effective_scope, tool_steps, trace_steps, t0)

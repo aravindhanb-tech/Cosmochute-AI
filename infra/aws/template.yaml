@@ -11,9 +11,42 @@ Parameters:
   BedrockModelId:
     Type: String
     Default: anthropic.claude-sonnet-4-20250514-v1:0
-  EntraTenantId:
+  MicrosoftTenantId:
     Type: String
     Default: ""
+    Description: Entra ID tenant GUID (single-tenant app registration)
+  MicrosoftClientId:
+    Type: String
+    Default: ""
+  MicrosoftClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  MicrosoftRedirectUri:
+    Type: String
+    Default: ""
+    Description: https://<api-host>/api/auth/callback (must match the Entra app's Web redirect URI)
+  FrontendUrl:
+    Type: String
+    Default: ""
+  MicrosoftAllowedAccounts:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Accounts allowed to sign in (UPNs or object ids). Empty = nobody (fail-closed)
+  MicrosoftRoleMap:
+    Type: String
+    Default: ""
+    NoEcho: true
+  MicrosoftWebhookClientState:
+    Type: String
+    Default: ""
+    NoEcho: true
+  SessionSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Signs Cosmo session tokens and seals delegated Microsoft tokens at rest
   AuroraDbName:
     Type: String
     Default: agentic_os
@@ -41,7 +74,16 @@ Globals:
     Environment:
       Variables:
         BEDROCK_MODEL_ID: !Ref BedrockModelId
-        ENTRA_TENANT_ID: !Ref EntraTenantId
+        MICROSOFT_TENANT_ID: !Ref MicrosoftTenantId
+        MICROSOFT_CLIENT_ID: !Ref MicrosoftClientId
+        MICROSOFT_CLIENT_SECRET: !Ref MicrosoftClientSecret
+        MICROSOFT_REDIRECT_URI: !Ref MicrosoftRedirectUri
+        FRONTEND_URL: !Ref FrontendUrl
+        MICROSOFT_ALLOWED_ACCOUNTS: !Ref MicrosoftAllowedAccounts
+        MICROSOFT_ROLE_MAP: !Ref MicrosoftRoleMap
+        MICROSOFT_WEBHOOK_CLIENT_STATE: !Ref MicrosoftWebhookClientState
+        SESSION_SECRET: !Ref SessionSecret
+        DEV_MOCK_AUTH: "false"
         AURORA_DB_NAME: !Ref AuroraDbName
         GITHUB_REPO: !Ref GitHubRepo
         GITHUB_TOKEN: !Ref GitHubToken

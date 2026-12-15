@@ -2,7 +2,6 @@
   "users": [
     {
       "user_id": "role_systems_ai",
-      "email": "ai@demo.com",
       "name": "Systems / AI Engineer",
       "role": "Systems / AI Engineer",
       "team_space": "space_systems_ai",
@@ -25,7 +24,6 @@
     },
     {
       "user_id": "role_3d_cad",
-      "email": "system1@demo.com",
       "name": "CAD & Mechanical Engineer (System 1)",
       "role": "CAD & Mechanical Engineer (System 1)",
       "team_space": "space_cad_mech",
@@ -45,7 +43,6 @@
     },
     {
       "user_id": "role_system2",
-      "email": "system2@demo.com",
       "name": "Avionics & Power Engineer (System 2)",
       "role": "Avionics & Power Engineer (System 2)",
       "team_space": "space_systems_ai",
@@ -67,7 +64,6 @@
     },
     {
       "user_id": "role_system3",
-      "email": "system3@demo.com",
       "name": "Integration & Test Engineer (System 3)",
       "role": "Integration & Test Engineer (System 3)",
       "team_space": "space_cad_mech",
@@ -84,7 +80,6 @@
     },
     {
       "user_id": "role_ceo",
-      "email": "ceo@demo.com",
       "name": "CEO / Leadership",
       "role": "CEO / Leadership",
       "team_space": "space_executive",
@@ -108,7 +103,6 @@
     },
     {
       "user_id": "role_cto",
-      "email": "cto@demo.com",
       "name": "CTO / Chief Architect",
       "role": "CTO / Chief Architect",
       "team_space": "space_executive",
@@ -133,7 +127,6 @@
     },
     {
       "user_id": "role_coo",
-      "email": "coo@demo.com",
       "name": "COO / Operations",
       "role": "COO / Operations",
       "team_space": "space_executive",
@@ -155,7 +148,6 @@
     },
     {
       "user_id": "role_intern",
-      "email": "intern@demo.com",
       "name": "Engineering Intern",
       "role": "Engineering Intern",
       "team_space": "space_intern_scoped",

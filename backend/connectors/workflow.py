@@ -11,33 +11,6 @@ from backend.core.policy_gate import enforce_human_approver
 from backend.core.store import append_audit, emit, load, now, save, user
 from backend.qa.readers import read_document
 
-_BASE_DOC_OWNERS: dict[str, dict[str, str]] = {
-    "KR-ICD-MECH-001:B": {
-        "released_by": "CAD & Mechanical Engineer (System 1)",
-        "released_by_handle": "@system1",
-        "released_by_email": "system1@demo.com",
-        "updated_by": "system1@demo.com (@system1)",
-    },
-    "KR-ICD-MECH-001:C": {
-        "released_by": "Systems / AI Engineer",
-        "released_by_handle": "@ai",
-        "released_by_email": "ai@demo.com",
-        "updated_by": "ai@demo.com (@ai)",
-    },
-    "KR-TN-PWR-003:A": {
-        "released_by": "Avionics & Power Engineer (System 2)",
-        "released_by_handle": "@system2",
-        "released_by_email": "system2@demo.com",
-        "updated_by": "system2@demo.com (@system2)",
-    },
-    "KR-PLD-SPEC-007:A": {
-        "released_by": "CEO / Leadership",
-        "released_by_handle": "@ceo",
-        "released_by_email": "ceo@demo.com",
-        "updated_by": "ceo@demo.com (@ceo)",
-    },
-}
-
 _CORE_REGISTER_COLS = ["doc_id", "title", "revision", "status", "release_date", "access_group", "file"]
 
 STAGES = {
@@ -58,13 +31,13 @@ def register() -> list[dict[str, str]]:
         return []
     with open(DATA_DIR / "document_register.csv", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
-    owners = {**_BASE_DOC_OWNERS, **load("doc_owners", {})}
+    owners = load("doc_owners", {})
     for r in rows:
         meta = owners.get(f"{r['doc_id']}:{r['revision']}", {})
-        r["released_by"] = meta.get("released_by", "Systems / AI Engineer")
-        r["released_by_handle"] = meta.get("released_by_handle", "@ai")
-        r["released_by_email"] = meta.get("released_by_email", "ai@demo.com")
-        r["updated_by"] = meta.get("updated_by", "ai@demo.com (@ai)")
+        r["released_by"] = meta.get("released_by", "")
+        r["released_by_handle"] = meta.get("released_by_handle", "")
+        r["released_by_email"] = meta.get("released_by_email", "")
+        r["updated_by"] = meta.get("updated_by", "")
     return rows
 
 

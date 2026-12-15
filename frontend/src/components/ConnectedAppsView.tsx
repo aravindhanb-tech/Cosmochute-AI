@@ -1,6 +1,6 @@
 "use client";
-import { useState } from "react";
-import { fileHref } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { apiGet, fileHref } from "@/lib/api";
 import { githubEmptyText, pullBadge, runBadge, runPrChecks } from "@/lib/github";
 import type {
   ApprovalDoc,
@@ -140,6 +140,22 @@ export function ConnectedAppsView({
   const [wpTab, setWpTab] = useState<"requirements" | "crns" | "tree" | "interfaces" | "history">("requirements");
   const [ghTab, setGhTab] = useState<"pulls" | "issues" | "actions" | "activity" | "codeowners" | "history">("pulls");
   const [prChecks, setPrChecks] = useState<Record<number, GitHubPrCheckResult | { error: string } | "running">>({});
+  // Live Microsoft 365 overview for the signed-in account (delegated Graph); drives the hub cards.
+  type MsSection<T> = { items: T[]; skipped: string | null; error: string | null };
+  const [msLive, setMsLive] = useState<{
+    connected: boolean;
+    recent_files?: MsSection<{ id: string; name: string; modified?: string; is_folder?: boolean }>;
+    sites?: MsSection<{ id: string; name: string; web_url?: string }>;
+    teams?: MsSection<{ id: string; name: string; description?: string }>;
+    events?: MsSection<{ subject: string; start?: string; online?: boolean }>;
+  } | null>(null);
+  useEffect(() => {
+    apiGet<typeof msLive>("/api/m365/overview", actor.user_id)
+      .then(setMsLive)
+      .catch(() => setMsLive({ connected: false }));
+  }, [actor.user_id]);
+  const msFmt = (d?: string) => (d ? d.slice(0, 16).replace("T", " ") : "");
+
   const [cardFilters, setCardFilters] = useState<Record<string, string>>({
     m365: "all",
     teams: "all",
@@ -157,21 +173,20 @@ export function ConnectedAppsView({
   function toolFilters(toolId: string): { id: string; label: string }[] {
     const hasRestricted = actor.groups?.includes("restricted");
     if (toolId === "m365") {
+      void hasRestricted;
       return [
         { id: "all", label: "All" },
-        { id: "released", label: "Released" },
-        { id: "revisions", label: "Revisions" },
+        { id: "recent", label: "Recent files" },
+        { id: "sites", label: "Sites" },
         { id: "approvals", label: "Approvals" },
-        ...(hasRestricted ? [{ id: "restricted", label: "Restricted" }] : []),
-        { id: "general", label: "General" },
       ];
     }
     if (toolId === "teams") {
       return [
         { id: "all", label: "All" },
-        { id: "chats", label: "Channel Chats" },
+        { id: "teams", label: "Teams" },
         { id: "meetings", label: "Meetings" },
-        { id: "cards", label: "Cards" },
+        { id: "cards", label: "In-app cards" },
       ];
     }
     if (toolId === "waypoint") {
@@ -203,86 +218,72 @@ export function ConnectedAppsView({
   } {
     if (toolId === "m365") {
       const pendingList = docs.filter((d) => d.status !== "Approved" && d.status !== "Rejected");
-      const allApprovalItems = docs.map((d) => ({
+      const approvalItems = docs.map((d) => ({
         id: `app-${d.id}`,
-        group: d.data_class || "general",
         title: `${d.doc_id} Rev ${d.revision} · ${d.title}`,
-        meta: `Submitted by ${d.submitted_by} · ${d.submitted}`,
+        meta: `Review queue · ${d.submitted}`,
         status: d.status,
         tone: (d.status === "Approved" ? "ok" : d.status === "Rejected" ? "bad" : "warn") as "ok" | "warn" | "bad",
       }));
-      const allRegItems = registerRows.map((r) => ({
-        id: `reg-${r.doc_id}-${r.revision}`,
-        group: r.access_group || "general",
-        title: `${r.doc_id} Rev ${r.revision} · ${r.title}`,
-        meta: `Released by ${r.released_by || "Engineering Lead"} · ${r.release_date}`,
-        status: r.status,
+      const recentItems = (msLive?.recent_files?.items || []).map((f) => ({
+        id: `f-${f.id}`,
+        title: f.name,
+        meta: f.modified ? `Modified ${msFmt(f.modified)}` : "Recent in OneDrive / SharePoint",
+        status: f.is_folder ? "Folder" : "File",
+        tone: "neutral" as const,
+      }));
+      const siteItems = (msLive?.sites?.items || []).map((x) => ({
+        id: `s-${x.id}`,
+        title: x.name,
+        meta: x.web_url ? x.web_url.replace(/^https?:\/\//, "") : "SharePoint site",
+        status: "Site",
         tone: "ok" as const,
       }));
-      const revItems = [
-        ...registerRows.map((r) => ({
-          id: `rev-${r.doc_id}-${r.revision}`,
-          group: r.access_group || "general",
-          title: `${r.doc_id} · Rev ${r.revision} (${r.access_group})`,
-          meta: r.updated_by && r.updated_by !== r.released_by
-            ? `Updated by ${r.updated_by} · Released by ${r.released_by}`
-            : `Released by ${r.released_by || "Engineering Lead"} · ${r.release_date}`,
-          status: `Rev ${r.revision}`,
-          tone: "ok" as const,
-        })),
-        ...docs.map((d) => ({
-          id: `drev-${d.id}`,
-          group: d.data_class || "general",
-          title: `${d.doc_id} · Draft Rev ${d.revision}`,
-          meta: `Submitted by ${d.submitted_by}`,
-          status: d.status,
-          tone: "warn" as const,
-        })),
-      ];
-
-      let items = [...allApprovalItems, ...allRegItems];
-      if (filterId === "released") items = allRegItems;
-      else if (filterId === "revisions") items = revItems;
-      else if (filterId === "approvals") items = allApprovalItems;
-      else if (filterId === "restricted") items = items.filter((x) => x.group === "restricted");
-      else if (filterId === "general") items = items.filter((x) => x.group === "general");
-
-      return {
-        summary: `${registerRows.length} doc(s) · ${pendingList.length} pending`,
-        items,
-      };
+      let items = [...recentItems, ...siteItems, ...approvalItems];
+      if (filterId === "recent") items = recentItems;
+      else if (filterId === "sites") items = siteItems;
+      else if (filterId === "approvals") items = approvalItems;
+      const summary = !msLive
+        ? "Loading live Microsoft 365..."
+        : !msLive.connected
+        ? "Not connected · sign in with Microsoft"
+        : `${siteItems.length} site(s) · ${recentItems.length} recent file(s) · ${pendingList.length} pending review`;
+      return { summary, items };
     }
 
     if (toolId === "teams") {
-      const chatItems = teamsMessages.map((m) => ({
-        id: m.msg_id,
-        title: `${m.channel} · ${m.sender_handle}: ${m.text}`,
-        meta: `${m.sender_name} · ${m.timestamp}`,
-        status: m.reply_by_ai ? "AI Replied" : "Channel Chat",
-        tone: (m.reply_by_ai ? "ok" : "neutral") as "ok" | "neutral",
-      }));
-      const mItems = meetings.map((m) => ({
-        id: m.meeting_id,
-        title: m.title,
-        meta: `Organizer: ${m.organizer} · ${m.platform}`,
-        status: m.time,
+      const teamItems = (msLive?.teams?.items || []).map((t) => ({
+        id: `t-${t.id}`,
+        title: t.name,
+        meta: t.description || "Microsoft Teams team",
+        status: "Team",
         tone: "ok" as const,
+      }));
+      const meetingItems = (msLive?.events?.items || []).map((e, i) => ({
+        id: `e-${i}-${e.start}`,
+        title: e.subject,
+        meta: `${msFmt(e.start)}${e.online ? " · Teams meeting" : ""}`,
+        status: "Meeting",
+        tone: "neutral" as const,
       }));
       const cItems = teamsCards.map((c) => ({
         id: c.card_id,
         title: c.title.replace(/^Automation:\s*/i, ""),
-        meta: `Target: ${c.target_role} · ${c.created_at}`,
+        meta: `In-app card · ${c.created_at}`,
         status: c.status,
         tone: "neutral" as const,
       }));
-      let items = [...chatItems, ...mItems, ...cItems];
-      if (filterId === "chats") items = chatItems;
-      else if (filterId === "meetings") items = mItems;
+      let items = [...teamItems, ...meetingItems, ...cItems];
+      if (filterId === "teams") items = teamItems;
+      else if (filterId === "meetings") items = meetingItems;
       else if (filterId === "cards") items = cItems;
-      return {
-        summary: `${teamsMessages.length} chat(s) · ${meetings.length} call(s) · ${teamsCards.length} card(s)`,
-        items,
-      };
+      const teamsNote = msLive?.teams?.skipped ? " · teams skipped" : "";
+      const summary = !msLive
+        ? "Loading live Microsoft Teams..."
+        : !msLive.connected
+        ? "Not connected · sign in with Microsoft"
+        : `${teamItems.length} team(s)${teamsNote} · ${meetingItems.length} meeting(s) · ${cItems.length} in-app card(s)`;
+      return { summary, items };
     }
 
     if (toolId === "waypoint") {
@@ -365,12 +366,11 @@ export function ConnectedAppsView({
   function roleToolOverview(toolId: string): string {
     const hasRestricted = actor.groups?.includes("restricted");
     if (toolId === "m365") {
-      return hasRestricted
-        ? `SharePoint access for ${actor.role}: inspect released general & restricted specs, revisions, and sign-offs.`
-        : `Scoped SharePoint access for ${actor.role}: inspect released specs and revisions in ${actor.team_space_label}.`;
+      void hasRestricted;
+      return `Live SharePoint & OneDrive from your Microsoft account (delegated, read-only) for ${actor.role}. Open a file to read it in the source viewer.`;
     }
     if (toolId === "teams") {
-      return `Teams workspace for ${actor.role}: read live channel messages, AI replies, meetings & Adaptive Cards.`;
+      return `Live Teams, channels and meetings from your Microsoft account (delegated, read-only). Private chats are never read.`;
     }
     if (toolId === "waypoint") {
       const wpRole = waypointAllocations?.waypoint_role || "viewer";
@@ -625,7 +625,7 @@ export function ConnectedAppsView({
               ))}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              Site: <span className="mono">/sites/KestrelKR1</span>
+              Local review register · live SharePoint is above
             </span>
           </div>
 

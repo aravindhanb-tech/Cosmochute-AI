@@ -115,6 +115,54 @@ export function DocumentInspectorPane({
               <span className="badge">{docData.status}</span>
             </div>
 
+            {(docData.kind === "m365_file" || docData.kind === "teams_channel") && (
+              <div style={{ marginBottom: 12 }}>
+                <div className="row" style={{ gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                  <span className="badge ok">Live · {docData.tool_name}</span>
+                  {docData.release_date && <span className="badge">Modified {docData.release_date}</span>}
+                  {docData.preview?.sharepoint_web_url && (
+                    <a className="btn" style={{ fontSize: 12 }} href={docData.preview.sharepoint_web_url} target="_blank" rel="noreferrer">
+                      Open in {docData.kind === "teams_channel" ? "Teams" : "SharePoint"} ↗
+                    </a>
+                  )}
+                </div>
+                {docData.preview?.embed_url && (
+                  <iframe
+                    title={`Preview of ${docData.title || docData.doc_id}`}
+                    src={docData.preview.embed_url}
+                    style={{ width: "100%", height: 360, border: "1px solid var(--line)", borderRadius: 8, background: "#fff" }}
+                    sandbox="allow-scripts allow-same-origin allow-popups"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                {(docData.thread_ids?.length ?? 0) > 0 && (
+                  <div className="card card-accent" style={{ marginTop: 10 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Digital thread</div>
+                    <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      Ids found in this source: {docData.thread_ids!.join(", ")}
+                    </div>
+                    {(docData.thread_links || []).length === 0 && (
+                      <div className="muted" style={{ fontSize: 12 }}>No WayPoint change request or GitHub item references these ids yet.</div>
+                    )}
+                    {(docData.thread_links || []).map((l) => (
+                      <div key={`${l.tool}:${l.id}`} className="between" style={{ fontSize: 12, padding: "3px 0", gap: 8 }}>
+                        <span>
+                          <b>{l.tool === "waypoint" ? "WayPoint" : "GitHub"} {l.id}</b> · {l.title} <span className="muted">({l.matched})</span>
+                        </span>
+                        {l.url ? (
+                          <a href={l.url} target="_blank" rel="noreferrer" className="badge">{l.status} ↗</a>
+                        ) : l.cite ? (
+                          <button type="button" className="badge" onClick={() => onInspectCite(l.cite!)}>{l.status}</button>
+                        ) : (
+                          <span className="badge">{l.status}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="row" style={{ marginBottom: 12, gap: 6 }}>
               <button
                 type="button"
