@@ -396,7 +396,7 @@ export interface ChatMessage {
 }
 
 export interface ToolConnection {
-  tool_id: "m365" | "teams" | "waypoint" | "gitlab" | string;
+  tool_id: "m365" | "teams" | "waypoint" | "github" | string;
   name: string;
   subtitle: string;
   description: string;
@@ -472,25 +472,118 @@ export interface TeamMember {
   groups: string[];
 }
 
-export interface MergeRequest {
-  id: string;
-  author: string;
-  branch: string;
-  title: string;
-  description: string;
-  changes: Record<string, string>;
-  created: string;
-  checks: { name: string; ok: boolean; detail: string }[];
-  approvals: Record<string, string | null>;
-  status: string;
+/** Live GitHub data, always fetched from the connected account (no sample data). */
+export interface GitHubList<T> {
+  configured: boolean;
+  repo: string | null;
+  error: string | null;
+  items: T[];
+  source?: string;
 }
 
-export interface GitIssue {
-  id: string;
+export interface GitHubPull {
+  number: number;
   title: string;
+  state: "open" | "closed" | "merged" | string;
+  draft: boolean;
+  author: string | null;
+  head_ref: string | null;
+  head_sha: string | null;
+  base_ref: string | null;
   body: string;
-  created: string;
+  labels: string[];
+  requested_reviewers: string[];
+  created_at: string | null;
+  updated_at: string | null;
+  merged_at: string | null;
+  html_url: string | null;
 }
+
+export interface GitHubIssue {
+  number: number;
+  title: string;
+  state: string;
+  author: string | null;
+  body: string;
+  labels: string[];
+  assignees: string[];
+  comments: number;
+  created_at: string | null;
+  updated_at: string | null;
+  html_url: string | null;
+}
+
+export interface GitHubRun {
+  id: number;
+  name: string | null;
+  title: string | null;
+  workflow_path: string | null;
+  event: string | null;
+  status: string | null;
+  conclusion: string | null;
+  branch: string | null;
+  head_sha: string | null;
+  run_number: number | null;
+  actor: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  html_url: string | null;
+}
+
+export interface GitHubActivity {
+  id: string;
+  kind: string | null;
+  title: string | null;
+  actor?: string | null;
+  reason?: string | null;
+  unread?: boolean;
+  updated_at: string | null;
+}
+
+export interface GitHubCodeOwner {
+  pattern: string;
+  owners: string[];
+}
+
+export interface GitHubCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  owners?: string[];
+}
+
+export interface GitHubPrCheckResult {
+  number: number;
+  head_sha: string;
+  state: "success" | "failure";
+  description: string;
+  checks: GitHubCheck[];
+  status_posted: { ok: boolean; error: string | null } | null;
+  html_url: string | null;
+}
+
+export interface GitHubData {
+  pulls: GitHubList<GitHubPull>;
+  issues: GitHubList<GitHubIssue>;
+  runs: GitHubList<GitHubRun>;
+  activity: GitHubList<GitHubActivity>;
+  codeowners: GitHubList<GitHubCodeOwner>;
+}
+
+export const emptyGitHubList = <T,>(error: string | null = null): GitHubList<T> => ({
+  configured: false,
+  repo: null,
+  error,
+  items: [],
+});
+
+export const emptyGitHubData = (): GitHubData => ({
+  pulls: emptyGitHubList<GitHubPull>(),
+  issues: emptyGitHubList<GitHubIssue>(),
+  runs: emptyGitHubList<GitHubRun>(),
+  activity: emptyGitHubList<GitHubActivity>(),
+  codeowners: emptyGitHubList<GitHubCodeOwner>(),
+});
 
 export interface EventLog {
   time: string;
@@ -548,8 +641,13 @@ export interface DualMemorySnapshot {
     waypoint_requirements: Record<string, unknown>[];
     waypoint_change_requests: WaypointCR[];
     pending_sharepoint_approvals: ApprovalDoc[];
-    open_gitlab_mrs: MergeRequest[];
-    gitlab_issues: GitIssue[];
+    github: {
+      configured: boolean;
+      repo: string | null;
+      error: string | null;
+      open_pulls: GitHubPull[];
+      open_issues: GitHubIssue[];
+    };
     live_events: Record<string, unknown>[];
   };
 }
@@ -575,6 +673,7 @@ export interface BriefActionItem {
   title: string;
   detail: string;
   action_label: string;
+  action_url?: string;
   chat_prompt: string;
 }
 
@@ -720,7 +819,4 @@ export interface ToolHistoryItem {
   actor_email: string;
 }
 
-export interface RepoData {
-  files: Record<string, string>;
-  codeowners: [string, string][];
-}
+

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api";
+import { githubEmptyText, pullBadge, runBadge } from "@/lib/github";
 import type {
   ApprovalDoc,
   ArtifactSpec,
@@ -10,8 +11,7 @@ import type {
   ChatMessage,
   ChatSession,
   DocumentInspectResult,
-  GitIssue,
-  MergeRequest,
+  GitHubData,
   MorningBrief,
   ProductTreeNode,
   RegisterRow,
@@ -64,7 +64,7 @@ const TOOL_SCOPE_META: Record<string, { label: string; short: string; mention: s
   m365: { label: "Microsoft 365", short: "M365", mention: "@Microsoft 365", hint: "Released docs, Word revisions & approvals" },
   teams: { label: "Microsoft Teams", short: "Teams", mention: "@Teams", hint: "Channel updates, @mentions & booked calls" },
   waypoint: { label: "WayPoint", short: "WayPoint", mention: "@WayPoint", hint: "Requirements, milestones & Change Requests" },
-  gitlab: { label: "GitLab", short: "GitLab", mention: "@GitLab", hint: "Merge requests, CI checks & linked issues" },
+  github: { label: "GitHub", short: "GitHub", mention: "@GitHub", hint: "Live pull requests, issues & Actions runs" },
 };
 
 function readFileAsBase64(file: File): Promise<{ data: string; previewUrl?: string }> {
@@ -100,8 +100,7 @@ export function AskAndPlanConsole({
   meetings = [],
   teamsCards = [],
   teamsMessages = [],
-  mrs = [],
-  issues = [],
+  github,
   pendingPrompt,
   externalScope,
   onClearPendingPrompt,
@@ -130,8 +129,7 @@ export function AskAndPlanConsole({
   meetings?: CalendarMeeting[];
   teamsCards?: TeamsCard[];
   teamsMessages?: TeamsMessage[];
-  mrs?: MergeRequest[];
-  issues?: GitIssue[];
+  github?: GitHubData;
   pendingPrompt?: string | null;
   externalScope?: string | null;
   onClearPendingPrompt?: () => void;
@@ -311,7 +309,7 @@ export function AskAndPlanConsole({
       draggingToolId ||
       "";
     const cleaned = raw.trim();
-    return ["all", "waypoint", "m365", "teams", "gitlab"].includes(cleaned) ? cleaned : null;
+    return ["all", "waypoint", "m365", "teams", "github"].includes(cleaned) ? cleaned : null;
   }
 
   function handleWorkspaceDrop(e: React.DragEvent, target: "right" | "pane1" | "pane2") {
@@ -449,7 +447,8 @@ export function AskAndPlanConsole({
   function renderToolWorkspaceBody(toolId: string) {
     if (toolId === "all") {
       const pendingCrs = crs.filter((c) => c.status === "Pre-Staged" || c.status === "Pending");
-      const openMrs = mrs.filter((m) => m.status === "Open" || m.status === "Pending");
+      const ghPulls = github?.pulls.items ?? [];
+      const ghIssues = github?.issues.items ?? [];
       return (
         <>
           <div style={{ fontSize: 12.5, fontWeight: 700 }}>
@@ -519,23 +518,26 @@ export function AskAndPlanConsole({
               ))}
             </div>
 
-            {/* GitLab summary */}
+            {/* GitHub summary (live) */}
             <div style={{ padding: "9px 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--bg-subtle)", display: "grid", gap: 5 }}>
               <div className="between" style={{ gap: 8 }}>
                 <span className="row" style={{ gap: 6, fontWeight: 700, fontSize: 12.5 }}>
-                  <ToolAppIcon id="gitlab" size={14} />
-                  <span>GitLab</span>
+                  <ToolAppIcon id="github" size={14} />
+                  <span>GitHub{github?.pulls.repo ? ` · ${github.pulls.repo}` : ""}</span>
                 </span>
-                <button type="button" className="filter-pill" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setSplitToolId("gitlab")}>
-                  {openMrs.length} open MR · {issues.length} issue
+                <button type="button" className="filter-pill" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setSplitToolId("github")}>
+                  {ghPulls.length} open PR · {ghIssues.length} issue
                 </button>
               </div>
-              {mrs.slice(0, 2).map((m) => (
-                <div key={m.id} className="between" style={{ fontSize: 12, gap: 6 }}>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    <b className="mono">{m.id}</b> · {m.title}
-                  </span>
-                  <span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`} style={{ fontSize: 10 }}>{m.status}</span>
+              {github && (github.pulls.error || !github.pulls.configured) && (
+                <div className="muted" style={{ fontSize: 12 }}>{githubEmptyText(github.pulls, "pull requests")}</div>
+              )}
+              {ghPulls.slice(0, 2).map((p) => (
+                <div key={p.number} className="between" style={{ fontSize: 12, gap: 6 }}>
+                  <a href={p.html_url ?? undefined} target="_blank" rel="noreferrer" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <b className="mono">#{p.number}</b> · {p.title}
+                  </a>
+                  <span className={`badge ${pullBadge(p).cls}`} style={{ fontSize: 10 }}>{pullBadge(p).label}</span>
                 </div>
               ))}
             </div>
@@ -685,30 +687,40 @@ export function AskAndPlanConsole({
     return (
       <>
         <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-          Merge Requests &amp; Issues ({mrs.length} MRs · {issues.length} issues)
+          GitHub{github?.pulls.repo ? ` · ${github.pulls.repo}` : ""} ({github?.pulls.items.length ?? 0} open PRs · {github?.issues.items.length ?? 0} issues · {github?.runs.items.length ?? 0} recent runs)
         </div>
+        {github && (github.pulls.error || !github.pulls.configured) && (
+          <div className="muted" style={{ fontSize: 12 }}>{githubEmptyText(github.pulls, "pull requests")}</div>
+        )}
         <div className="table-scroll">
           <table className="data-table">
             <thead>
               <tr>
-                <th>ID</th>
+                <th>Ref</th>
                 <th>Title</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {mrs.map((m) => (
-                <tr key={m.id}>
-                  <td className="mono"><b>{m.id}</b></td>
-                  <td>{m.title}</td>
-                  <td><span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`}>{m.status}</span></td>
+              {(github?.pulls.items ?? []).map((p) => (
+                <tr key={`pr-${p.number}`}>
+                  <td className="mono"><a href={p.html_url ?? undefined} target="_blank" rel="noreferrer"><b>PR #{p.number}</b></a></td>
+                  <td>{p.title} <span className="muted">({p.head_ref} → {p.base_ref})</span></td>
+                  <td><span className={`badge ${pullBadge(p).cls}`}>{pullBadge(p).label}</span></td>
                 </tr>
               ))}
-              {issues.map((iss) => (
-                <tr key={iss.id}>
-                  <td className="mono"><b>{iss.id}</b></td>
+              {(github?.issues.items ?? []).map((iss) => (
+                <tr key={`is-${iss.number}`}>
+                  <td className="mono"><a href={iss.html_url ?? undefined} target="_blank" rel="noreferrer"><b>#{iss.number}</b></a></td>
                   <td>{iss.title}</td>
-                  <td><span className="badge ok">Synced</span></td>
+                  <td><span className="badge">{iss.state}</span></td>
+                </tr>
+              ))}
+              {(github?.runs.items ?? []).slice(0, 5).map((r) => (
+                <tr key={`run-${r.id}`}>
+                  <td className="mono"><a href={r.html_url ?? undefined} target="_blank" rel="noreferrer"><b>Run #{r.run_number}</b></a></td>
+                  <td>{r.name} <span className="muted">on {r.branch}</span></td>
+                  <td><span className={`badge ${runBadge(r).cls}`}>{runBadge(r).label}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -1153,7 +1165,7 @@ export function AskAndPlanConsole({
                 Cosmo Assistant
               </h2>
               <p className="muted" style={{ margin: "0 0 16px", fontSize: 13 }}>
-                Ask a question across Microsoft 365, Teams, WayPoint, and GitLab — or view a daily brief.
+                Ask a question across Microsoft 365, Teams, WayPoint, and GitHub — or view a daily brief.
               </p>
 
               <div className="quick-prompt-grid">
@@ -1587,7 +1599,7 @@ export function AskAndPlanConsole({
                         <div style={{ textAlign: "left" }}>
                           <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>All connected tools</div>
                           <div className="muted" style={{ fontSize: 10.5 }}>
-                            Search SharePoint, WayPoint, Teams &amp; GitLab
+                            Search SharePoint, WayPoint, Teams &amp; GitHub
                           </div>
                         </div>
                       </button>

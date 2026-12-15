@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from backend.connectors import gitlab_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.connectors import github_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools
 from backend.core.config import get_config
 
@@ -61,13 +61,17 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             return _resp(code, out, ctype)
         if method == "POST" and path == "/webhooks/waypoint":
             return _resp(200, waypoint_client.handle_webhook(headers, raw_body))
-        if method == "POST" and path == "/webhooks/gitlab":
-            return _resp(200, gitlab_client.handle_webhook(headers, raw_body))
+        if method == "POST" and path == "/webhooks/github":
+            return _resp(200, github_client.handle_webhook(headers, raw_body))
         if method == "POST" and path == "/webhooks/teams/actions":
             return _resp(200, teams_client.handle_action_callback(headers, body))
 
         actor_id = auth_policy.resolve_actor_from_request(headers, query.get("user") or body.get("user"))
 
+        if method == "GET" and path in github_client.API_GET:
+            return _resp(200, github_client.api_get(actor_id, path, query))
+        if method == "POST" and path == "/api/github/pulls/check":
+            return _resp(200, github_client.api_pr_check(actor_id, body))
         if method == "GET" and path == "/api/parameters":
             return _resp(200, store.list_tracked_parameters(store.user(actor_id)["groups"]))
         if method == "GET" and path == "/api/document/inspect":

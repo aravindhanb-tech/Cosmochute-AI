@@ -17,6 +17,20 @@ Parameters:
   AuroraDbName:
     Type: String
     Default: agentic_os
+  GitHubRepo:
+    Type: String
+    Default: ""
+    Description: owner/name of the connected GitHub repository (set by the deploy workflow)
+  GitHubToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Token for the connected GitHub account (fine-grained PAT or GitHub App token)
+  GitHubWebhookSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Secret used to verify X-Hub-Signature-256 on /webhooks/github (unsigned deliveries are refused)
 
 Globals:
   Function:
@@ -29,6 +43,9 @@ Globals:
         BEDROCK_MODEL_ID: !Ref BedrockModelId
         ENTRA_TENANT_ID: !Ref EntraTenantId
         AURORA_DB_NAME: !Ref AuroraDbName
+        GITHUB_REPO: !Ref GitHubRepo
+        GITHUB_TOKEN: !Ref GitHubToken
+        GITHUB_WEBHOOK_SECRET: !Ref GitHubWebhookSecret
 
 Resources:
   AgenticHttpApi:
@@ -44,6 +61,9 @@ Resources:
         AllowHeaders:
           - Content-Type
           - Authorization
+          - X-Hub-Signature-256
+          - X-GitHub-Event
+          - X-GitHub-Delivery
 
   PlanningEventQueue:
     Type: AWS::SQS::Queue

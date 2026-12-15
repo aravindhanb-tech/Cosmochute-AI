@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.connectors import gitflow, gitlab_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow  # noqa: E402
+from backend.connectors import github_checks, github_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow  # noqa: E402
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools  # noqa: E402
 from backend.core.config import SAMPLES_DIR, STATE_DIR  # noqa: E402
 from backend.qa.readers import read_document  # noqa: E402
@@ -98,15 +98,15 @@ def main() -> None:
     released = workflow.decide("role_ceo", apr["id"], "approve")
     assert released["status"] == "Released"
 
-    assert gitflow.push_main("role_3d_cad")["ok"] is False
-    bad_mr = gitflow.create_mr(
-        "role_3d_cad",
-        "bad-secret",
-        "Bad MR",
-        "No req link",
-        {"config/torque_table.yaml": "api_key = secret123\n"},
+    bad_checks = github_checks.run_checks(
+        title="Bad PR",
+        body="No req link",
+        head_ref="bad-secret",
+        files=[{"filename": "config/limits.yaml", "patch": "@@ -0,0 +1 @@\n+api_key = secret123456"}],
+        config_contents={"config/limits.yaml": "api_key = secret123456\n"},
+        codeowner_rules=[],
     )
-    assert any(not c["ok"] for c in bad_mr["checks"])
+    assert {c["name"] for c in bad_checks if not c["ok"]} == {"secret-scan", "config-format", "requirement-link", "codeowners"}
 
     mcp_init = mcp_server.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert mcp_init["result"]["serverInfo"]["name"] == "cosmochute-agentic-os-mcp"
@@ -150,12 +150,16 @@ def main() -> None:
     _, _, g2 = sharepoint_client.handle_graph_webhook({}, note_raw)
     assert g1["results"][0]["deduplicated"] is False and g2["results"][0]["deduplicated"] is True
 
-    gi1 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
-    gi2 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
-    assert gi1["deduplicated"] is False and gi2["deduplicated"] is True
-    gl_raw = json.dumps({"object_kind": "merge_request", "object_attributes": {"iid": 42, "state": "opened", "updated_at": "2026-12-11T12:00:00Z", "title": "Update limits"}}).encode("utf-8")
-    assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is False
-    assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is True
+    if not github_client.configured():
+        gi = github_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
+        assert gi["ok"] is False and gi["mode"] == "not_configured", "No simulated issue when GitHub is not configured"
+    gh_raw = json.dumps({"action": "opened", "issue": {"number": 42, "title": "Update limits"}}).encode("utf-8")
+    os.environ.pop("GITHUB_WEBHOOK_SECRET", None)
+    try:
+        github_client.handle_webhook({"X-GitHub-Event": "issues", "X-GitHub-Delivery": "d-42"}, gh_raw)
+        raise AssertionError("Unsigned GitHub webhooks must be refused when no secret is configured")
+    except PermissionError:
+        pass
 
     try:
         teams_client.handle_action_callback({"Authorization": f"Bearer {ai_login['token']}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})

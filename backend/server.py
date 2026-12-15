@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from backend.connectors import gitflow, gitlab_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.connectors import github_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
 from backend.core.config import DOCS_DIR, ROOT_DIR, get_config
 
@@ -53,7 +53,7 @@ ROUTES_GET = {
     "/api/connectors/status": lambda q: {
         "dev_mock_auth": get_config().dev_mock_auth,
         "connectors": get_config().connector_readiness(),
-        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/gitlab"],
+        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/github"],
         "audit_chain_verified": store.verify_audit_chain()[0],
         "audit_entries": store.verify_audit_chain()[1],
     },
@@ -77,9 +77,6 @@ ROUTES_GET = {
         r for r in workflow.register() if r["access_group"] in store.user(q["user"])["groups"]
     ],
     "/api/events": lambda q: list(reversed(store.load("events", []))),
-    "/api/mrs": lambda q: gitflow.list_mrs(),
-    "/api/issues": lambda q: gitflow.list_issues(),
-    "/api/repo": lambda q: {"files": gitflow.repo(), "codeowners": gitflow.CODEOWNERS},
     "/api/waypoint": lambda q: {
         "projects": waypoint.list_projects(store.user(q["user"])["groups"]),
         "product_tree": waypoint.list_product_tree(store.user(q["user"])["groups"]),
@@ -236,12 +233,7 @@ ROUTES_POST = {
         shared_from_role=b.get("shared_from_role", ""),
     ),
     "/api/benchmarks/run": lambda b: benchmarks.run_all_benchmarks(),
-    "/api/mrs": lambda b: gitflow.create_mr(
-        b["user"], b.get("branch", ""), b["title"], b.get("description", ""), b["changes"]
-    ),
-    "/api/mrs/approve": lambda b: gitflow.approve_mr(b["user"], b["id"]),
-    "/api/mrs/merge": lambda b: gitflow.merge(b["user"], b["id"]),
-    "/api/push_main": lambda b: gitflow.push_main(b["user"]),
+    "/api/github/pulls/check": lambda b: github_client.api_pr_check(b["user"], b),
     "/api/mcp": lambda b: mcp_server.handle_jsonrpc(b),
     "/api/reset": lambda b: store.reset() or {"ok": True},
 }
@@ -251,6 +243,10 @@ _PUBLIC_GET = {"/api/auth/microsoft/status", "/api/health", "/api/connectors/sta
 _PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/login", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
 
 
+for _gh_path in github_client.API_GET:
+    ROUTES_GET[_gh_path] = (lambda p: (lambda q: github_client.api_get(q["user"], p, q)))(_gh_path)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
@@ -258,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
     def _cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Gitlab-Token, X-WayPoint-Signature")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -330,8 +326,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e).strip("'")})
         if path == "/webhooks/waypoint":
             return self._run(lambda r: waypoint_client.handle_webhook(self.headers, r), raw)
-        if path == "/webhooks/gitlab":
-            return self._run(lambda r: gitlab_client.handle_webhook(self.headers, r), raw)
+        if path == "/webhooks/github":
+            return self._run(lambda r: github_client.handle_webhook(self.headers, r), raw)
         if path == "/webhooks/teams/actions":
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)
@@ -353,6 +349,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, {"error": str(e).strip("'")})
         except (ValueError, KeyError) as e:
             self.send(400, {"error": str(e).strip("'")})
+        except github_client.GitHubNotConfigured as e:
+            self.send(503, {"error": str(e)})
+        except github_client.GitHubError as e:
+            self.send(502, {"error": str(e)})
 
     def _serve_file(self, url) -> None:
         q = {k: v[0] for k, v in parse_qs(url.query).items()}

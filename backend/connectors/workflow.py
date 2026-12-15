@@ -15,26 +15,26 @@ _BASE_DOC_OWNERS: dict[str, dict[str, str]] = {
     "KR-ICD-MECH-001:B": {
         "released_by": "CAD & Mechanical Engineer (System 1)",
         "released_by_handle": "@system1",
-        "released_by_email": "system1@cosmochute.com",
-        "updated_by": "system1@cosmochute.com (@system1)",
+        "released_by_email": "system1@demo.com",
+        "updated_by": "system1@demo.com (@system1)",
     },
     "KR-ICD-MECH-001:C": {
         "released_by": "Systems / AI Engineer",
         "released_by_handle": "@ai",
-        "released_by_email": "ai@cosmochute.com",
-        "updated_by": "ai@cosmochute.com (@ai)",
+        "released_by_email": "ai@demo.com",
+        "updated_by": "ai@demo.com (@ai)",
     },
     "KR-TN-PWR-003:A": {
         "released_by": "Avionics & Power Engineer (System 2)",
         "released_by_handle": "@system2",
-        "released_by_email": "system2@cosmochute.com",
-        "updated_by": "system2@cosmochute.com (@system2)",
+        "released_by_email": "system2@demo.com",
+        "updated_by": "system2@demo.com (@system2)",
     },
     "KR-PLD-SPEC-007:A": {
         "released_by": "CEO / Leadership",
         "released_by_handle": "@ceo",
-        "released_by_email": "ceo@cosmochute.com",
-        "updated_by": "ceo@cosmochute.com (@ceo)",
+        "released_by_email": "ceo@demo.com",
+        "updated_by": "ceo@demo.com (@ceo)",
     },
 }
 
@@ -63,8 +63,8 @@ def register() -> list[dict[str, str]]:
         meta = owners.get(f"{r['doc_id']}:{r['revision']}", {})
         r["released_by"] = meta.get("released_by", "Systems / AI Engineer")
         r["released_by_handle"] = meta.get("released_by_handle", "@ai")
-        r["released_by_email"] = meta.get("released_by_email", "ai@cosmochute.com")
-        r["updated_by"] = meta.get("updated_by", "ai@cosmochute.com (@ai)")
+        r["released_by_email"] = meta.get("released_by_email", "ai@demo.com")
+        r["updated_by"] = meta.get("updated_by", "ai@demo.com (@ai)")
     return rows
 
 

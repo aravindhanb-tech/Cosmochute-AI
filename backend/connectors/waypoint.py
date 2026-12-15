@@ -1,6 +1,6 @@
 from typing import Any
 
-from backend.connectors import gitflow, ms_graph
+from backend.connectors import ms_graph
 from backend.core.dual_memory import load_waypoint_state, record_live_event, save_waypoint_state
 from backend.core.memorable_engine import record_verified_trace
 from backend.core.policy_gate import enforce_human_approver
@@ -210,7 +210,7 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
 
     save_waypoint_state(wp)
     emit("waypoint", f"{cr_id} COMMITTED to WayPoint ({cr['req_id']}) by {actor['name']}")
-    from backend.connectors import gitlab_client, teams_client
+    from backend.connectors import github_client, teams_client
     teams_client.post_channel_card(
         team_space="space_executive",
         title=f"Design Freeze Update: {cr_id} Committed",
@@ -218,9 +218,9 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
         target_id=cr_id,
         action_type="waypoint_cr",
     )
-    gitlab_client.create_sync_issue(
+    github_client.create_sync_issue(
         cr_id,
-        f"WayPoint {cr_id} committed ({cr['req_id']}): sync config/housing_limits.yaml",
+        f"WayPoint {cr_id} committed ({cr['req_id']}): sync code and config bound to {cr['req_id']}",
         f"Committed by {actor['name']}. Diff: {cr['diff'].get('delta_summary', '')}",
     )
 
@@ -232,7 +232,7 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
         steps=[
             {"tool": "waypoint.inspect_diff", "op": f"Inspect diff for {cr['req_id']}"},
             {"tool": "waypoint.commit_cr", "op": f"Commit {cr['cr_id']} to locked baseline"},
-            {"tool": "gitlab.open_downstream_issue", "op": "Create CODEOWNERS sync issue"},
+            {"tool": "github.open_downstream_issue", "op": "Open GitHub sync issue for code owners"},
         ],
         postconditions=["baseline_committed", "graph_compounded"],
         schema_hash="sha_commit_v1",

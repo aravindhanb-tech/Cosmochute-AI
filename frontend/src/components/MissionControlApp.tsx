@@ -1,16 +1,15 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api";
+import { loadGitHub } from "@/lib/github";
+import { emptyGitHubData, type GitHubData } from "@/lib/types";
 import type {
   ApprovalDoc,
   CalendarMeeting,
   ChatMessage,
   ChatSession,
-  GitIssue,
-  MergeRequest,
   MorningBrief,
   RegisterRow,
-  RepoData,
   RoleUser,
   TeamsCard,
   TeamsMessage,
@@ -173,9 +172,7 @@ export function MissionControlApp() {
   const [teamsCards, setTeamsCards] = useState<TeamsCard[]>([]);
   const [teamsMessages, setTeamsMessages] = useState<TeamsMessage[]>([]);
   const [registerRows, setRegisterRows] = useState<RegisterRow[]>([]);
-  const [mrs, setMrs] = useState<MergeRequest[]>([]);
-  const [issues, setIssues] = useState<GitIssue[]>([]);
-  const [repoData, setRepoData] = useState<RepoData>({ files: {}, codeowners: [] });
+  const [github, setGithub] = useState<GitHubData>(emptyGitHubData());
   const [toolHistory, setToolHistory] = useState<ToolHistoryItem[]>([]);
 
   const selectSession = (sid: string | null) => {
@@ -287,12 +284,10 @@ export function MissionControlApp() {
       paramRes,
       teamsRes,
       regRes,
-      mrRes,
-      issueRes,
       eventsRes,
       teamsMsgRes,
-      repoRes,
       historyRes,
+      githubRes,
     ] = await Promise.all([
       apiGet<ChatSession[]>("/api/chats", uid),
       apiGet<ToolConnection[]>("/api/tools", uid),
@@ -310,12 +305,10 @@ export function MissionControlApp() {
       apiGet<TrackedParameter[]>("/api/parameters", uid),
       apiGet<TeamsCard[]>("/api/teams", uid),
       apiGet<RegisterRow[]>("/api/register", uid),
-      apiGet<MergeRequest[]>("/api/mrs", uid),
-      apiGet<GitIssue[]>("/api/issues", uid),
       apiGet<{ time: string; channel: string; text: string }[]>("/api/events", uid).catch(() => []),
       apiGet<TeamsMessage[]>("/api/teams/messages", uid).catch(() => []),
-      apiGet<RepoData>("/api/repo", uid).catch(() => ({ files: {}, codeowners: [] })),
       apiGet<ToolHistoryItem[]>("/api/tool/history", uid).catch(() => []),
+      loadGitHub(uid),
     ]);
     setSessions(chatList);
     if (activeSessionIdRef.current && !chatList.some((c) => c.session_id === activeSessionIdRef.current)) {
@@ -336,9 +329,7 @@ export function MissionControlApp() {
     setTeamsCards(teamsRes);
     setTeamsMessages(teamsMsgRes || []);
     setRegisterRows(regRes);
-    setMrs(mrRes);
-    setIssues(issueRes);
-    setRepoData(repoRes || { files: {}, codeowners: [] });
+    setGithub(githubRes);
     setToolHistory(historyRes || []);
     setEventsFeed((eventsRes || []).slice(0, 8));
   }, []);
@@ -624,7 +615,7 @@ export function MissionControlApp() {
     ...eventsFeed.slice(0, 3).map((ev, i) => ({
       id: `ev-${i}-${ev.time}`,
       category: "auto" as const,
-      toolId: ev.channel === "teams" ? "teams" : ev.channel === "waypoint" ? "waypoint" : ev.channel === "gitlab" ? "gitlab" : "ai",
+      toolId: ev.channel === "teams" ? "teams" : ev.channel === "waypoint" ? "waypoint" : ev.channel === "github" ? "github" : "ai",
       badge: ev.channel.toUpperCase(),
       tone: "neutral" as const,
       title: ev.text,
@@ -1003,8 +994,7 @@ export function MissionControlApp() {
               meetings={meetings}
               teamsCards={teamsCards}
               teamsMessages={teamsMessages}
-              mrs={mrs}
-              issues={issues}
+              github={github}
               pendingPrompt={pendingPrompt}
               externalScope={externalScope}
               onClearPendingPrompt={() => setPendingPrompt(null)}
@@ -1038,9 +1028,7 @@ export function MissionControlApp() {
               teamsCards={teamsCards}
               teamsMessages={teamsMessages}
               registerRows={registerRows}
-              mrs={mrs}
-              issues={issues}
-              repoData={repoData}
+              github={github}
               toolHistory={toolHistory}
               onRefresh={() => refresh(actor.user_id)}
             />
@@ -1300,7 +1288,7 @@ export function MissionControlApp() {
                       className="input"
                       value={emailInput}
                       onChange={(e) => setEmailInput(e.target.value)}
-                      placeholder="name@cosmochute.com"
+                      placeholder="name@demo.com"
                       required
                     />
                   </div>

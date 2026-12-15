@@ -61,16 +61,15 @@ export function ToolAppIcon({ id, size = 18 }: { id: string; size?: number }) {
       </svg>
     );
   }
-  if (id === "gitlab") {
+  if (id === "github") {
+    // Neutral source-control (branch) glyph for the GitHub connector.
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-        <path d="m12 20.8 3.7-11.3H8.3L12 20.8Z" fill="#E24329" />
-        <path d="M12 20.8 8.3 9.5H3.1L12 20.8Z" fill="#FC6D26" />
-        <path d="m3.1 9.5-1.1 3.4a.8.8 0 0 0 .3.9L12 20.8 3.1 9.5Z" fill="#FCA326" />
-        <path d="M3.1 9.5h5.2L6.1 2.8a.4.4 0 0 0-.8 0L3.1 9.5Z" fill="#E24329" />
-        <path d="M12 20.8 15.7 9.5h5.2L12 20.8Z" fill="#FC6D26" />
-        <path d="m20.9 9.5 1.1 3.4a.8.8 0 0 1-.3.9L12 20.8 20.9 9.5Z" fill="#FCA326" />
-        <path d="M20.9 9.5h-5.2l2.2-6.7a.4.4 0 0 1 .8 0l2.2 6.7Z" fill="#E24329" />
+        <rect x="2" y="2" width="20" height="20" rx="5" fill="#24292F" />
+        <circle cx="8.5" cy="7" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <circle cx="8.5" cy="17" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <circle cx="15.5" cy="9.5" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <path d="M8.5 8.9v6.2M15.5 11.4c0 2.4-2.2 3.1-5.3 4.2" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
       </svg>
     );
   }

@@ -1,14 +1,14 @@
 "use client";
 import { useState } from "react";
 import { fileHref } from "@/lib/api";
+import { githubEmptyText, pullBadge, runBadge, runPrChecks } from "@/lib/github";
 import type {
   ApprovalDoc,
   CalendarMeeting,
-  GitIssue,
-  MergeRequest,
+  GitHubData,
+  GitHubPrCheckResult,
   ProductTreeNode,
   RegisterRow,
-  RepoData,
   RoleUser,
   TeamsCard,
   TeamsMessage,
@@ -29,7 +29,7 @@ const TOOL_SPACE_NAMES: Record<string, string> = {
   m365: "Microsoft 365 Space",
   teams: "Microsoft Teams Space",
   waypoint: "WayPoint Space",
-  gitlab: "GitLab Space",
+  github: "GitHub Space",
 };
 
 function isBySignedInUser(actor: RoleUser, ...vals: (string | null | undefined)[]): boolean {
@@ -106,10 +106,9 @@ export function ConnectedAppsView({
   teamsCards,
   teamsMessages = [],
   registerRows,
-  mrs,
-  issues,
-  repoData = { files: {}, codeowners: [] },
+  github,
   toolHistory = [],
+  onRefresh,
 }: {
   actor: RoleUser;
   tools: ToolConnection[];
@@ -132,21 +131,20 @@ export function ConnectedAppsView({
   teamsCards: TeamsCard[];
   teamsMessages?: TeamsMessage[];
   registerRows: RegisterRow[];
-  mrs: MergeRequest[];
-  issues: GitIssue[];
-  repoData?: RepoData;
+  github: GitHubData;
   toolHistory?: ToolHistoryItem[];
   onRefresh?: () => void;
 }) {
   const [m365Tab, setM365Tab] = useState<"all" | "released" | "approvals" | "history">("all");
   const [teamsTab, setTeamsTab] = useState<"all" | "chats" | "meetings" | "cards" | "history">("all");
   const [wpTab, setWpTab] = useState<"requirements" | "crns" | "tree" | "interfaces" | "history">("requirements");
-  const [glTab, setGlTab] = useState<"work" | "repos" | "history">("work");
+  const [ghTab, setGhTab] = useState<"pulls" | "issues" | "actions" | "activity" | "codeowners" | "history">("pulls");
+  const [prChecks, setPrChecks] = useState<Record<number, GitHubPrCheckResult | { error: string } | "running">>({});
   const [cardFilters, setCardFilters] = useState<Record<string, string>>({
     m365: "all",
     teams: "all",
     waypoint: "all",
-    gitlab: "all",
+    github: "all",
   });
 
   const coreTools = tools.filter((t) => t.builtin !== false);
@@ -185,12 +183,12 @@ export function ConnectedAppsView({
         { id: "interfaces", label: "Interfaces" },
       ];
     }
-    if (toolId === "gitlab") {
+    if (toolId === "github") {
       return [
         { id: "all", label: "All" },
-        { id: "mrs", label: "Merge Requests" },
+        { id: "pulls", label: "Pull Requests" },
         { id: "issues", label: "Issues" },
-        { id: "repos", label: "Files" },
+        { id: "runs", label: "Actions" },
       ];
     }
     return [{ id: "all", label: "All" }];
@@ -327,34 +325,36 @@ export function ConnectedAppsView({
       };
     }
 
-    if (toolId === "gitlab") {
-      const mrItems = mrs.map((m) => ({
-        id: m.id,
-        title: `MR ${m.id} · ${m.title}`,
-        meta: `Author: ${m.author} · ${m.branch}`,
-        status: m.status,
-        tone: (m.status === "Merged" ? "ok" : "warn") as "ok" | "warn",
+    if (toolId === "github") {
+      const pullItems = github.pulls.items.map((p) => ({
+        id: `pr-${p.number}`,
+        title: `PR #${p.number} · ${p.title}`,
+        meta: `${p.author ?? "unknown"} · ${p.head_ref} → ${p.base_ref}`,
+        status: pullBadge(p).label,
+        tone: (pullBadge(p).cls === "ok" ? "ok" : "warn") as "ok" | "warn",
       }));
-      const issueItems = issues.map((iss) => ({
-        id: iss.id,
-        title: `${iss.id} · ${iss.title}`,
-        meta: iss.created,
-        status: "Open",
-        tone: "warn" as const,
+      const issueItems = github.issues.items.map((iss) => ({
+        id: `is-${iss.number}`,
+        title: `#${iss.number} · ${iss.title}`,
+        meta: `${iss.author ?? "unknown"} · ${iss.updated_at ?? ""}`,
+        status: iss.state,
+        tone: "neutral" as const,
       }));
-      const repoItems = Object.keys(repoData?.files || {}).map((fp) => ({
-        id: `file-${fp}`,
-        title: fp,
-        meta: "Protected main · CODEOWNERS tracked",
-        status: "Tracked",
-        tone: "ok" as const,
+      const runItems = github.runs.items.map((r) => ({
+        id: `run-${r.id}`,
+        title: `${r.name} #${r.run_number}`,
+        meta: `${r.event} · ${r.branch} · ${r.actor ?? ""}`,
+        status: runBadge(r).label,
+        tone: (runBadge(r).cls === "ok" ? "ok" : runBadge(r).cls === "bad" ? "bad" : "warn") as "ok" | "warn" | "bad",
       }));
-      let items = [...mrItems, ...issueItems, ...repoItems];
-      if (filterId === "mrs") items = mrItems;
+      let items = [...pullItems, ...issueItems, ...runItems];
+      if (filterId === "pulls") items = pullItems;
       else if (filterId === "issues") items = issueItems;
-      else if (filterId === "repos") items = repoItems;
+      else if (filterId === "runs") items = runItems;
       return {
-        summary: `${mrs.length} MR(s) · ${issues.length} issue(s) · ${Object.keys(repoData?.files || {}).length} file(s)`,
+        summary: github.pulls.configured
+          ? `${github.pulls.repo} · ${pullItems.length} open PR(s) · ${issueItems.length} issue(s) · ${runItems.length} run(s)`
+          : githubEmptyText(github.pulls, "pull requests"),
         items,
       };
     }
@@ -376,8 +376,8 @@ export function ConnectedAppsView({
       const wpRole = waypointAllocations?.waypoint_role || "viewer";
       return `WayPoint (${wpRole}): browse Product Tree L-1–L6, read-only requirements, ICDs & Deviation/Waiver CRNs.`;
     }
-    if (toolId === "gitlab") {
-      return `GitLab connector for ${actor.role}: inspect Merge Requests, CI checks, CODEOWNERS & synced CR issues.`;
+    if (toolId === "github") {
+      return `GitHub for ${actor.role}: live pull requests, issues, GitHub Actions runs and CODEOWNERS from ${github.pulls.repo ?? "the connected repository"}.`;
     }
     return "";
   }
@@ -513,7 +513,18 @@ export function ConnectedAppsView({
   const m365History = historyFor("m365");
   const teamsHistory = historyFor("teams");
   const wpHistory = historyFor("waypoint");
-  const gitlabHistory = historyFor("gitlab");
+  const githubHistory = historyFor("github");
+
+  async function handleRunPrChecks(number: number) {
+    setPrChecks((prev) => ({ ...prev, [number]: "running" }));
+    try {
+      const res = await runPrChecks(actor.user_id, number);
+      setPrChecks((prev) => ({ ...prev, [number]: res }));
+      onRefresh?.();
+    } catch (e) {
+      setPrChecks((prev) => ({ ...prev, [number]: { error: e instanceof Error ? e.message : "Check failed" } }));
+    }
+  }
 
   const combinedM365Rows = [
     ...docs.map((d) => ({
@@ -555,8 +566,6 @@ export function ConnectedAppsView({
       ? combinedM365Rows.filter((r) => r.bucket === "approvals")
       : combinedM365Rows;
 
-  const repoEntries = Object.entries(repoData?.files || {});
-  const codeowners = repoData?.codeowners || [];
 
   return (
     <div className="tool-space-shell">
@@ -1015,135 +1024,268 @@ export function ConnectedAppsView({
         </>
       )}
 
-      {/* ================== GITLAB SPACE (UNIFIED FULL-WIDTH) ================== */}
-      {toolId === "gitlab" && (
+      {/* ================== GITHUB SPACE (LIVE DATA) ================== */}
+      {toolId === "github" && (
         <>
           <div className="tool-space-filters">
             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
               {(
                 [
-                  { id: "work", label: `Merge Requests & Issues (${mrs.length + issues.length})` },
-                  { id: "repos", label: `Repositories & CODEOWNERS (${repoEntries.length})` },
-                  { id: "history", label: `Your Activity (${gitlabHistory.length})` },
+                  { id: "pulls", label: `Pull Requests (${github.pulls.items.length})` },
+                  { id: "issues", label: `Issues (${github.issues.items.length})` },
+                  { id: "actions", label: `Actions (${github.runs.items.length})` },
+                  { id: "activity", label: `Notifications (${github.activity.items.length})` },
+                  { id: "codeowners", label: `CODEOWNERS (${github.codeowners.items.length})` },
+                  { id: "history", label: `Your Activity (${githubHistory.length})` },
                 ] as const
               ).map((t) => (
                 <button
                   key={t.id}
                   type="button"
-                  className={`filter-pill ${glTab === t.id ? "active" : ""}`}
+                  className={`filter-pill ${ghTab === t.id ? "active" : ""}`}
                   style={{ padding: "5px 12px", fontSize: 12 }}
-                  onClick={() => setGlTab(t.id)}
+                  onClick={() => setGhTab(t.id)}
                 >
                   {t.label}
                 </button>
               ))}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              Branch policy: <span className="mono">main</span> protected · CODEOWNERS enforced
+              {github.pulls.configured ? (
+                <>
+                  Live from <span className="mono">{github.pulls.repo}</span>
+                </>
+              ) : (
+                "GitHub not connected"
+              )}
             </span>
           </div>
 
-          {glTab === "work" && (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Kind</th>
-                    <th>Title &amp; Scope</th>
-                    <th>Branch / Ref</th>
-                    <th>CI &amp; Approvals</th>
-                    <th>Date</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {mrs.map((m) => {
-                    const mine = isBySignedInUser(actor, m.author, ...Object.values(m.approvals));
-                    const checksOk = (m.checks || []).every((c) => c.ok);
-                    const approvers = Object.entries(m.approvals || {})
-                      .map(([k, v]) => `${k}: ${v ? "Approved" : "Pending"}`)
-                      .join(", ");
-                    return (
-                      <tr key={m.id}>
-                        <td className="mono"><b>{m.id}</b></td>
-                        <td><span className="badge">MR</span></td>
-                        <td>
-                          <b>{m.title}</b>
-                          {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Yours</span>}
-                          <div className="muted" style={{ fontSize: 11.5 }}>{m.description}</div>
-                        </td>
-                        <td className="mono" style={{ fontSize: 11.5 }}>{m.branch}</td>
-                        <td style={{ fontSize: 11.5 }}>
-                          <span className={`badge ${checksOk ? "ok" : "bad"}`} style={{ marginRight: 6 }}>
-                            {checksOk ? "CI Passed" : "CI Failed"}
-                          </span>
-                          <span>{approvers || m.author}</span>
-                        </td>
-                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{m.created}</td>
-                        <td>
-                          <span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`}>{m.status}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {issues.map((iss) => (
-                    <tr key={iss.id}>
-                      <td className="mono"><b>{iss.id}</b></td>
-                      <td><span className="badge warn">Issue</span></td>
-                      <td>
-                        <b>{iss.title}</b>
-                        <div className="muted" style={{ fontSize: 11.5 }}>{iss.body}</div>
-                      </td>
-                      <td className="mono" style={{ fontSize: 11.5 }}>WayPoint Sync</td>
-                      <td style={{ fontSize: 11.5 }}>Tracked in CR-302</td>
-                      <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{iss.created}</td>
-                      <td><span className="badge warn">Open</span></td>
+          {ghTab === "pulls" &&
+            (github.pulls.items.length === 0 ? (
+              <div className="muted" style={{ padding: 12 }}>{githubEmptyText(github.pulls, "open pull requests")}</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>PR</th>
+                      <th>Title</th>
+                      <th>Branch</th>
+                      <th>Author</th>
+                      <th>Updated</th>
+                      <th>Status</th>
+                      <th>Deterministic checks</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
+                  <tbody>
+                    {github.pulls.items.map((p) => {
+                      const chk = prChecks[p.number];
+                      return (
+                        <tr key={p.number}>
+                          <td className="mono">
+                            <a href={p.html_url ?? undefined} target="_blank" rel="noreferrer">
+                              <b>#{p.number}</b>
+                            </a>
+                          </td>
+                          <td>
+                            <b>{p.title}</b>
+                            {p.labels.length > 0 && (
+                              <div className="muted" style={{ fontSize: 11.5 }}>{p.labels.join(", ")}</div>
+                            )}
+                          </td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>
+                            {p.head_ref} → {p.base_ref}
+                          </td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>{p.author}</td>
+                          <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{p.updated_at}</td>
+                          <td>
+                            <span className={`badge ${pullBadge(p).cls}`}>{pullBadge(p).label}</span>
+                          </td>
+                          <td style={{ fontSize: 11.5 }}>
+                            {chk === "running" ? (
+                              <span className="muted">Running…</span>
+                            ) : chk && "error" in chk ? (
+                              <span className="badge bad">{chk.error}</span>
+                            ) : chk ? (
+                              <div style={{ display: "grid", gap: 3 }}>
+                                {chk.checks.map((c) => (
+                                  <span key={c.name} className={`badge ${c.ok ? "ok" : "bad"}`} title={c.detail}>
+                                    {c.ok ? "✔" : "✘"} {c.name}
+                                  </span>
+                                ))}
+                                {chk.status_posted && !chk.status_posted.ok && (
+                                  <span className="muted">Status not posted: {chk.status_posted.error}</span>
+                                )}
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="filter-pill"
+                                style={{ padding: "2px 8px", fontSize: 11 }}
+                                onClick={() => handleRunPrChecks(p.number)}
+                              >
+                                Run checks
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ))}
 
-          {glTab === "repos" && (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>File Path</th>
-                    <th>CODEOWNER</th>
-                    <th>Live Tracked Content</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {repoEntries.map(([fpath, content]) => {
-                    const matched = codeowners.find(([pat]) =>
-                      pat.endsWith("*") ? fpath.startsWith(pat.slice(0, -1)) : fpath === pat
-                    );
-                    const ownerRole = matched?.[1] || "role_systems_ai";
-                    const mine = isBySignedInUser(actor, ownerRole);
-                    return (
-                      <tr key={fpath}>
-                        <td className="mono" style={{ whiteSpace: "nowrap" }}><b>{fpath}</b></td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <span className="mono">{ownerRole}</span>
-                          {mine && <span className="badge ok" style={{ fontSize: 10, marginLeft: 6 }}>Your scope</span>}
+          {ghTab === "issues" &&
+            (github.issues.items.length === 0 ? (
+              <div className="muted" style={{ padding: 12 }}>{githubEmptyText(github.issues, "open issues")}</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Issue</th>
+                      <th>Title</th>
+                      <th>Labels</th>
+                      <th>Author</th>
+                      <th>Comments</th>
+                      <th>Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {github.issues.items.map((iss) => (
+                      <tr key={iss.number}>
+                        <td className="mono">
+                          <a href={iss.html_url ?? undefined} target="_blank" rel="noreferrer">
+                            <b>#{iss.number}</b>
+                          </a>
                         </td>
-                        <td className="mono" style={{ fontSize: 11.5, whiteSpace: "pre-wrap" }}>{content}</td>
+                        <td>
+                          <b>{iss.title}</b>
+                        </td>
+                        <td style={{ fontSize: 11.5 }}>{iss.labels.join(", ")}</td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{iss.author}</td>
+                        <td>{iss.comments}</td>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{iss.updated_at}</td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
 
-          {glTab === "history" && (
-            <ToolHistoryTable
-              items={gitlabHistory}
-              emptyText={`No recorded GitLab MR or repository actions yet for ${accountEmail}.`}
-            />
+          {ghTab === "actions" &&
+            (github.runs.items.length === 0 ? (
+              <div className="muted" style={{ padding: 12 }}>{githubEmptyText(github.runs, "GitHub Actions runs")}</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Run</th>
+                      <th>Workflow</th>
+                      <th>Event</th>
+                      <th>Branch</th>
+                      <th>Actor</th>
+                      <th>Updated</th>
+                      <th>Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {github.runs.items.map((r) => (
+                      <tr key={r.id}>
+                        <td className="mono">
+                          <a href={r.html_url ?? undefined} target="_blank" rel="noreferrer">
+                            <b>#{r.run_number}</b>
+                          </a>
+                        </td>
+                        <td>
+                          <b>{r.name}</b>
+                          <div className="muted mono" style={{ fontSize: 11 }}>{r.workflow_path}</div>
+                        </td>
+                        <td>{r.event}</td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{r.branch}</td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{r.actor}</td>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{r.updated_at}</td>
+                        <td>
+                          <span className={`badge ${runBadge(r).cls}`}>{runBadge(r).label}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+
+          {ghTab === "activity" &&
+            (github.activity.items.length === 0 ? (
+              <div className="muted" style={{ padding: 12 }}>{githubEmptyText(github.activity, "recent activity")}</div>
+            ) : (
+              <div className="table-scroll">
+                <div className="muted" style={{ fontSize: 12, padding: "4px 2px" }}>
+                  {github.activity.source === "notifications"
+                    ? "Your GitHub notifications for this repository."
+                    : "Repository activity stream (this token cannot read account notifications)."}
+                </div>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Kind</th>
+                      <th>Detail</th>
+                      <th>By / Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {github.activity.items.map((a) => (
+                      <tr key={a.id}>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{a.updated_at}</td>
+                        <td>
+                          <span className="badge">{a.kind}</span>
+                        </td>
+                        <td>{a.title}</td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{a.actor || a.reason || ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+
+          {ghTab === "codeowners" &&
+            (github.codeowners.items.length === 0 ? (
+              <div className="muted" style={{ padding: 12 }}>
+                {github.codeowners.error ||
+                  (github.codeowners.configured
+                    ? `No CODEOWNERS file in ${github.codeowners.repo}.`
+                    : githubEmptyText(github.codeowners, "CODEOWNERS rules"))}
+              </div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Path pattern</th>
+                      <th>Owners</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {github.codeowners.items.map((rule) => (
+                      <tr key={rule.pattern}>
+                        <td className="mono">
+                          <b>{rule.pattern}</b>
+                        </td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>{rule.owners.join(" ")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+
+          {ghTab === "history" && (
+            <ToolHistoryTable items={githubHistory} emptyText={`No recorded GitHub actions yet for ${accountEmail}.`} />
           )}
         </>
       )}

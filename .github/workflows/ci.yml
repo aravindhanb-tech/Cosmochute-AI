@@ -1,0 +1,118 @@
+name: CI
+
+# Build, test and evaluate every change. The Deploy workflow only runs after this
+# workflow succeeds on the default branch, so a red eval blocks deployment.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 1 * * *" # nightly eval run on the default branch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  # Tests must never pick up live credentials; connector tests use an in-memory transport.
+  GITHUB_TOKEN: ""
+  GITHUB_WEBHOOK_SECRET: ""
+
+jobs:
+  backend:
+    name: Backend · compile & connector tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Compile all Python
+        run: python -m compileall -q backend eval scripts app.py ask.py
+      - name: No GitLab code remains
+        run: |
+          if grep -rniI --exclude-dir=.git --exclude-dir=node_modules --exclude=ci.yml "gitlab" . ; then
+            echo "::error::GitLab references found; GitHub is the only source-control integration."
+            exit 1
+          fi
+      - name: GitHub connector tests
+        run: python eval/test_github_connector.py
+
+  frontend:
+    name: Frontend · typecheck & build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  evals:
+    name: Evals · e2e workflows, offline QA, agentic benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: End-to-end workflow tests
+        env:
+          DEV_MOCK_AUTH: "true"
+        run: python eval/test_e2e_workflows.py
+      - name: Offline QA eval
+        if: always()
+        run: python eval/run_eval.py --offline
+      - name: Agentic benchmarks
+        if: always()
+        run: python eval/run_agentic_benchmarks.py
+      - name: Upload eval results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: eval/results*.md
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker images build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+      - name: Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          push: false
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend

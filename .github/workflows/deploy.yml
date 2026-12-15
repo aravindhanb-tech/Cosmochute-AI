@@ -1,0 +1,136 @@
+name: Deploy
+
+# Runs only after CI succeeds for a push to the default branch (or manually).
+# 1. Publishes backend + frontend images to GitHub Container Registry.
+# 2. Deploys the AWS Serverless backend (SAM) and the Vercel frontend, each behind the
+#    `production` environment so a human must approve in GitHub before anything ships.
+# AWS and Vercel jobs are skipped until their repository variables are configured.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Gate on green CI
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      image_prefix: ${{ steps.sha.outputs.image_prefix }}
+    steps:
+      - id: sha
+        run: |
+          echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+          # GHCR image names must be lowercase.
+          echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Publish images to GHCR
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          tags: |
+            ${{ needs.gate.outputs.image_prefix }}-backend:${{ needs.gate.outputs.sha }}
+            ${{ needs.gate.outputs.image_prefix }}-backend:latest
+          cache-from: type=gha,scope=backend
+      - name: Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          push: true
+          tags: |
+            ${{ needs.gate.outputs.image_prefix }}-frontend:${{ needs.gate.outputs.sha }}
+            ${{ needs.gate.outputs.image_prefix }}-frontend:latest
+          cache-from: type=gha,scope=frontend
+
+  backend-aws:
+    name: Deploy backend (AWS SAM)
+    needs: [gate, images]
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # OIDC to AWS, no long-lived AWS keys in GitHub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: sam build
+        run: sam build --template-file infra/aws/template.yaml
+      - name: sam deploy
+        run: |
+          sam deploy \
+            --stack-name "${{ vars.SAM_STACK_NAME || 'cosmo-agentic-os' }}" \
+            --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM \
+            --resolve-s3 \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "GitHubRepo=${GITHUB_REPOSITORY}" \
+              "GitHubToken=${{ secrets.COSMO_GITHUB_TOKEN }}" \
+              "GitHubWebhookSecret=${{ secrets.COSMO_GITHUB_WEBHOOK_SECRET }}"
+
+  frontend-vercel:
+    name: Deploy frontend (Vercel)
+    needs: [gate, images]
+    if: vars.VERCEL_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npx --yes vercel@latest pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+      - run: npx --yes vercel@latest build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+      - run: npx --yes vercel@latest deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"

@@ -212,6 +212,22 @@ def record_live_event(event_id: str, source: str, event_type: str, artifact: str
         conn.commit()
 
 
+def _github_live_context(groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
+    """Open PRs and issues from the connected GitHub repository (engineering roles only)."""
+    if "engineering" not in groups:
+        return {"configured": False, "repo": None, "error": "not permitted for this role", "open_pulls": [], "open_issues": []}
+    from backend.connectors import github_client
+    pulls = github_client.list_pulls("open", 20)
+    issues = github_client.list_issues("open", 20) if pulls.get("configured") else {"items": []}
+    return {
+        "configured": pulls.get("configured", False),
+        "repo": pulls.get("repo"),
+        "error": pulls.get("error") or issues.get("error"),
+        "open_pulls": pulls.get("items", []),
+        "open_issues": issues.get("items", []),
+    }
+
+
 def dual_memory_snapshot(groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
     """Return scoped Durable Facts and Live Context for Mission Control and Aurora diagnostics."""
     cfg = get_config()
@@ -237,8 +253,6 @@ def dual_memory_snapshot(groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
 
     wp = load_waypoint_state()
     approvals = [a for a in load("approvals", []) if a["data_class"] in groups]
-    mrs = load("mrs", [])
-    issues = load("issues", [])
     with get_db() as conn:
         live_events = [
             {**dict(r), "payload": json.loads(r["payload_json"])}
@@ -260,8 +274,7 @@ def dual_memory_snapshot(groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
             "waypoint_requirements": [r for r in wp.get("requirements", []) if r.get("access_group", "general") in groups],
             "waypoint_change_requests": [c for c in wp.get("change_requests", []) if c.get("access_group", "general") in groups],
             "pending_sharepoint_approvals": [a for a in approvals if a["status"] == "Pending"],
-            "open_gitlab_mrs": [m for m in mrs if m["status"] == "Open"],
-            "gitlab_issues": issues,
+            "github": _github_live_context(groups),
             "live_events": live_events,
         },
     }

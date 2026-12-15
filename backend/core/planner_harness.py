@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from backend.connectors import gitflow, ms_graph, waypoint, workflow
+from backend.connectors import github_client, ms_graph, waypoint, workflow
 from backend.core import bedrock_reasoner, dual_memory, memorable_engine, policy_gate
 from backend.core.config import SAMPLES_DIR, STATE_DIR
 from backend.core.store import append_audit, emit, load, now, save, update_tracked_parameter, user
@@ -30,7 +30,7 @@ ENGINEERING_SPEC_HINT = re.compile(
 )
 PLANNING_OR_GENERAL_HINT = re.compile(
     r"\b(?:prepare|plan|checklist|workflow|freeze|connect|tools|microsoft|teams|sharepoint|"
-    r"waypoint|gitlab|summarize|summary|upload|draft|explain|compare|analyze|audit|status)\b",
+    r"waypoint|github|summarize|summary|upload|draft|explain|compare|analyze|audit|status)\b",
     re.I,
 )
 CREATE_WORKFLOW_RE = re.compile(
@@ -46,14 +46,14 @@ DRAFT_ACTION_RE = re.compile(
     re.I,
 )
 TOOL_MENTION_PREFIX_RE = re.compile(
-    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(gitlab)|(all(?:\s+tools)?))\b[\s,:-]*",
+    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(git\s*hub)|(all(?:\s+tools)?))\b[\s,:-]*",
     re.I,
 )
 TOOL_SCOPE_LABELS = {
     "m365": "Microsoft 365 (SharePoint)",
     "teams": "Microsoft Teams",
     "waypoint": "WayPoint",
-    "gitlab": "GitLab",
+    "github": "GitHub",
     "all": "All connected tools",
 }
 
@@ -114,7 +114,7 @@ def _resolve_tool_scope(question: str, tool_scope: str) -> tuple[str, str]:
         elif m.group(3):
             scope = "waypoint"
         elif m.group(4):
-            scope = "gitlab"
+            scope = "github"
         elif m.group(5):
             scope = "all"
         clean_q = clean_q[m.end():].strip() or f"Summarize current status and recent updates in {TOOL_SCOPE_LABELS[scope]}"
@@ -130,7 +130,7 @@ def _scoped_tool_answer(
     trace_steps: list[dict[str, Any]],
     t0: float,
 ) -> dict[str, Any] | None:
-    """Handle queries explicitly scoped to a single connected tool (@teams, @gitlab, @waypoint, @m365)."""
+    """Handle queries explicitly scoped to a single connected tool (@teams, @github, @waypoint, @m365)."""
     from backend.core import briefing
 
     q_low = question.lower()
@@ -202,24 +202,45 @@ def _scoped_tool_answer(
             "tool_steps": tool_steps,
         }
 
-    if effective_scope == "gitlab":
-        mrs = list(reversed(load("mrs", [])))
-        issues = list(reversed(load("issues", [])))
-        matched_mrs = [m for m in mrs if not tokens or any(t in (m["title"] + " " + m["branch"] + " " + m.get("description", "")).lower() for t in tokens)]
-        matched_issues = [i for i in issues if not tokens or any(t in (i["title"] + " " + i.get("body", "")).lower() for t in tokens)]
-        if spec_specific and not matched_mrs and not matched_issues:
-            topic_owner = _suggest_topic_owner(question)
+    if effective_scope == "github":
+        t_gh = time.perf_counter()
+        if "engineering" not in ident.groups:
             return {
                 "type": "text",
                 "special_state": "dont_know",
-                "topic_owner": topic_owner,
-                "answer": f"Nothing in connected GitLab matches '{question}'. Try @Microsoft 365 for SharePoint docs or @All connected tools.",
+                "topic_owner": "Systems / AI Engineer",
+                "answer": f"Fail-closed: {ident.role} does not have access to the GitHub repository.",
                 "sources": [],
                 "source_cards": [],
-                "data_mode": "Local model – internal data",
-                "mode": "scoped_tool_miss",
+                "data_mode": "Policy gate",
+                "mode": "policy_deny",
                 "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
-                "tier_hit": "gitlab",
+                "tier_hit": "github",
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 0,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+        pulls = github_client.list_pulls("open", 30)
+        issues = github_client.list_issues("open", 30)
+        runs = github_client.list_workflow_runs(10)
+        err = pulls.get("error") or issues.get("error")
+        if not pulls.get("configured") or err:
+            answer = (
+                "GitHub is not connected: set GITHUB_TOKEN and GITHUB_REPO in the backend environment."
+                if not pulls.get("configured") else f"GitHub could not be read right now: {err}"
+            )
+            return {
+                "type": "text",
+                "answer": answer,
+                "sources": [],
+                "source_cards": [],
+                "data_mode": "GitHub (live)",
+                "mode": "scoped_tool_unavailable",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": "github",
                 "zero_llm_replay": True,
                 "tokens_used": 0,
                 "tool_calls": 2,
@@ -227,20 +248,49 @@ def _scoped_tool_answer(
                 "stepfn_trace": trace_steps,
                 "tool_steps": tool_steps,
             }
-        show_mrs = (matched_mrs or mrs)[:4]
-        show_issues = (matched_issues or issues)[:4]
-        lines = ["GitLab — Merge Requests & Issues (Scoped):"]
-        for m in show_mrs:
-            lines.append(f"- MR {m['id']} [{m['status']}] {m['title']} (Branch: {m['branch']}, Author: {m['author']})")
-        for iss in show_issues:
-            lines.append(f"- Issue {iss['id']}: {iss['title']}")
+        prs, iss, rns = pulls["items"], issues["items"], runs.get("items", [])
+        def _hit(text: str) -> bool:
+            return not tokens or any(t in text.lower() for t in tokens)
+        matched_prs = [p for p in prs if _hit(f"{p['title']} {p['head_ref']} {p['body']}")]
+        matched_issues = [i for i in iss if _hit(f"{i['title']} {i['body']}")]
+        if spec_specific and not matched_prs and not matched_issues:
+            topic_owner = _suggest_topic_owner(question)
+            return {
+                "type": "text",
+                "special_state": "dont_know",
+                "topic_owner": topic_owner,
+                "answer": f"Nothing open in {pulls['repo']} matches '{question}'. Try @Microsoft 365 for SharePoint docs or @All connected tools.",
+                "sources": [],
+                "source_cards": [],
+                "data_mode": "GitHub (live)",
+                "mode": "scoped_tool_miss",
+                "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
+                "tier_hit": "github",
+                "zero_llm_replay": True,
+                "tokens_used": 0,
+                "tool_calls": 3,
+                "chained_plan": [],
+                "stepfn_trace": trace_steps,
+                "tool_steps": tool_steps,
+            }
+        show_prs = (matched_prs or prs)[:5]
+        show_issues = (matched_issues or iss)[:5]
+        lines = [f"GitHub · {pulls['repo']} (live):"]
+        if not show_prs and not show_issues:
+            lines.append("- No open pull requests or issues.")
+        for p in show_prs:
+            lines.append(f"- PR #{p['number']}{' [draft]' if p['draft'] else ''} {p['title']} ({p['head_ref']} -> {p['base_ref']}, by {p['author']}) {p['html_url']}")
+        for i in show_issues:
+            lines.append(f"- Issue #{i['number']}: {i['title']} {i['html_url']}")
+        for r in rns[:3]:
+            lines.append(f"- Actions: {r['name']} #{r['run_number']} on {r['branch']}: {r['conclusion'] or r['status']}")
         tool_steps.append({
-            "id": "gitlab_live",
-            "tool": "GitLab",
-            "label": f"Checked {len(show_mrs)} merge request(s) & {len(show_issues)} issue(s)",
-            "detail": "Direct GitLab repository connector",
-            "status": "replay",
-            "duration_ms": 1.6,
+            "id": "github_live",
+            "tool": "GitHub",
+            "label": f"Read {len(show_prs)} pull request(s), {len(show_issues)} issue(s), {len(rns[:3])} workflow run(s)",
+            "detail": f"Live GitHub REST API · {pulls['repo']}",
+            "status": "live",
+            "duration_ms": round((time.perf_counter() - t_gh) * 1000, 1),
             "source_ref": None,
         })
         return {
@@ -248,13 +298,13 @@ def _scoped_tool_answer(
             "answer": "\n".join(lines),
             "sources": [],
             "source_cards": [],
-            "data_mode": "Local model – internal data",
+            "data_mode": "GitHub (live)",
             "mode": "zero_llm_replay",
             "recall_ms": round((time.perf_counter() - t0) * 1000, 2),
-            "tier_hit": "gitlab",
+            "tier_hit": "github",
             "zero_llm_replay": True,
             "tokens_used": 0,
-            "tool_calls": 2,
+            "tool_calls": 3,
             "chained_plan": [],
             "stepfn_trace": trace_steps,
             "tool_steps": tool_steps,
@@ -1061,13 +1111,13 @@ def run_ask_mode(
             c for c in waypoint.list_change_requests(ident.groups)
             if c["status"] == "Pre-Staged"
         ]) if ("systems" in ident.groups or "exec_strategy" in ident.groups) else 0
-        tool_hint = f"Connected apps: {', '.join(connected)}." if connected else "Use Connect tools below to link Microsoft 365, Teams, WayPoint, or GitLab."
+        tool_hint = f"Connected apps: {', '.join(connected)}." if connected else "Use Connect tools below to link Microsoft 365, Teams, WayPoint, or GitHub."
         queue_hint = f"Queue: {pending_docs} document review(s), {pending_crs} WayPoint CR(s)." if (pending_docs or pending_crs) else "No items currently blocking your queue."
         ctx = (
             f"Hi! I'm Cosmo Assistant, signed in with your **{ident.role}** permissions.\n\n"
             "I combine deterministic checks on released engineering specs with scoped lookups across your connected tools:\n"
             "- Ask specification, torque, mass, revision, or milestone questions with clickable citations.\n"
-            "- Select `@Microsoft 365`, `@Microsoft Teams`, `@WayPoint`, `@GitLab`, or `@All tools` right inside chat to answer directly from that app.\n"
+            "- Select `@Microsoft 365`, `@Microsoft Teams`, `@WayPoint`, `@GitHub`, or `@All tools` right inside chat to answer directly from that app.\n"
             "- Click **+** to attach images, CAD `.step` models, or `.docx`/`.pdf` files.\n\n"
             f"{tool_hint} {queue_hint}"
         )
@@ -1713,19 +1763,22 @@ def run_continuous_critic(
             "latency_ms": latency,
         }
 
-    emit("eventbridge", "EventBridge Cron: evaluating active company milestones against live WayPoint, SharePoint & GitLab state")
+    emit("eventbridge", "EventBridge Cron: evaluating active company milestones against live WayPoint, SharePoint & GitHub state")
     pending_crs = [c for c in wp.get("change_requests", []) if c["status"] == "Pre-Staged"]
     pending_docs = workflow.pending_for("role_systems_ai") + workflow.pending_for("role_ceo")
-    repo_cfg = gitflow.repo().get("config/torque_table.yaml", "")
-    torque_drift = "F-25: 6.0" in repo_cfg and any(r["doc_id"] == "KR-ICD-MECH-001" and r["revision"] == "D" and r["status"] == "Released" for r in workflow.register())
+    runs = github_client.list_workflow_runs(15) if github_client.configured() else {"items": []}
+    latest_by_workflow: dict[str, dict[str, Any]] = {}
+    for r in runs.get("items", []):
+        latest_by_workflow.setdefault(str(r.get("workflow_path") or r.get("name")), r)
+    failing_runs = [r for r in latest_by_workflow.values() if r.get("conclusion") in ("failure", "timed_out", "startup_failure")]
 
     findings = []
     if pending_crs:
         findings.append(f"{len(pending_crs)} pre-staged WayPoint CR(s) awaiting two-step Inspect Diff -> Approve: {', '.join(c['cr_id'] for c in pending_crs)}")
     if pending_docs:
         findings.append(f"{len(pending_docs)} SharePoint document stage(s) pending review")
-    if torque_drift:
-        findings.append("GitLab config/torque_table.yaml lags behind released KR-ICD-MECH-001 Rev D (F-25=6.0 vs 6.5 Nm)")
+    for r in failing_runs:
+        findings.append(f"GitHub Actions '{r['name']}' latest run on {r['branch']} concluded {r['conclusion']}: {r['html_url']}")
     if not findings:
         findings.append("All milestones aligned; no unmitigated spec drift detected.")
 

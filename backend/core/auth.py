@@ -19,6 +19,7 @@ _DEFAULT_PASSCODES: dict[str, str] = {
     "role_ceo": os.environ.get("PASSCODE_ROLE_CEO", "ceo123"),
     "role_cto": os.environ.get("PASSCODE_ROLE_CTO", "cto123"),
     "role_coo": os.environ.get("PASSCODE_ROLE_COO", "coo123"),
+    "role_intern": os.environ.get("PASSCODE_ROLE_INTERN", "intern123"),
 }
 
 

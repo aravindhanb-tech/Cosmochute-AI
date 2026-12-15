@@ -180,7 +180,11 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
     open_crs = [c for c in crs if c["status"] == "Pre-Staged"]
     pending_docs = workflow.pending_for(actor_id)
     teams_cards = ms_graph.list_teams_cards(groups, actor.get("team_space"))
-    open_mrs = [m for m in load("mrs", []) if m.get("status") == "Open"]
+    open_pulls: list[dict[str, Any]] = []
+    if "engineering" in groups:
+        from backend.connectors import github_client
+        if github_client.configured():
+            open_pulls = github_client.list_pulls("open", 10).get("items", [])
 
     meetings = _visible_calendar_events(actor, open_crs, pending_docs)
     layers = memorable_engine.four_layer_snapshot(groups)
@@ -210,16 +214,17 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
             "action_label": "Open SharePoint",
             "chat_prompt": "What's waiting for my approval?",
         })
-    if open_mrs and ("engineering" in groups or "systems" in groups):
+    for pr in open_pulls[:3]:
         action_items.append({
-            "id": open_mrs[0]["id"],
-            "tool_id": "gitlab",
-            "tool_name": "GitLab",
+            "id": f"PR-{pr['number']}",
+            "tool_id": "github",
+            "tool_name": "GitHub",
             "severity": "ok",
-            "title": f"Merge Request {open_mrs[0]['id']} open",
-            "detail": open_mrs[0]["title"],
-            "action_label": "Open GitLab",
-            "chat_prompt": "",
+            "title": f"Pull request #{pr['number']} open",
+            "detail": pr["title"],
+            "action_label": "Open GitHub",
+            "action_url": pr["html_url"],
+            "chat_prompt": f"@GitHub pull request #{pr['number']} {pr['title']}",
         })
     if not action_items:
         action_items.append({

@@ -124,7 +124,7 @@ export function SignInPage({
                 id="signin-email"
                 type="email"
                 className="input signin-input"
-                placeholder="name@cosmochute.com"
+                placeholder="name@demo.com"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 autoComplete="username"
