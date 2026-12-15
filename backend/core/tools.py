@@ -3,7 +3,7 @@ import re
 import uuid
 from typing import Any
 
-from backend.connectors import ms_graph, waypoint, workflow
+from backend.connectors import github_client, ms_graph, waypoint, workflow
 from backend.core.config import get_config
 from backend.core.store import append_audit, emit, get_db, load, now, user
 
@@ -36,12 +36,12 @@ TOOL_CATALOG: list[dict[str, Any]] = [
         "builtin": True,
     },
     {
-        "tool_id": "gitlab",
-        "name": "GitLab",
-        "subtitle": "Repositories, CODEOWNERS & Merge Requests",
-        "description": "Inspect branch protection, automated config issues, CODEOWNERS checks, and Merge Requests.",
-        "scopes": ["api", "read_repository", "write_merge_request"],
-        "options": ["Merge Requests", "Config Issues", "Branch Protection"],
+        "tool_id": "github",
+        "name": "GitHub",
+        "subtitle": "Pull Requests, Issues, Actions & CODEOWNERS",
+        "description": "Live pull requests, issues, GitHub Actions pipeline runs, CODEOWNERS and deterministic PR checks from your connected GitHub account.",
+        "scopes": ["Metadata: read", "Contents: read", "Pull requests: read", "Issues: write", "Commit statuses: write", "Actions: read"],
+        "options": ["Pull Requests", "Issues", "Actions Runs", "CODEOWNERS"],
         "builtin": True,
     },
 ]
@@ -65,10 +65,17 @@ def _live_summary(tool_id: str, actor: dict[str, Any], custom_meta: dict[str, An
             "requirements": len(reqs),
             "pending_crs": len([c for c in crs if c["status"] in ("Pre-Staged", "Submitted")]),
         }
-    if tool_id == "gitlab":
-        mrs = load("mrs", [])
-        issues = load("issues", [])
-        return {"open_mrs": len([m for m in mrs if m["status"] == "Open"]), "issues": len(issues)}
+    if tool_id == "github":
+        if "engineering" not in groups or not github_client.configured():
+            return {"repo": get_config().github_repo or None, "configured": github_client.configured()}
+        pulls = github_client.list_pulls("open", 50)
+        issues = github_client.list_issues("open", 50)
+        return {
+            "repo": pulls.get("repo"),
+            "open_pulls": len(pulls.get("items", [])),
+            "open_issues": len(issues.get("items", [])),
+            "error": pulls.get("error") or issues.get("error"),
+        }
     if custom_meta:
         return {"endpoint": custom_meta.get("endpoint_url") or "Account SSO", "auth_mode": custom_meta.get("auth_mode", "account_sso")}
     return {}
@@ -138,6 +145,9 @@ def list_tools(user_id: str) -> list[dict[str, Any]]:
         tid = item["tool_id"]
         saved = by_id.get(tid)
         connected = bool(saved["connected"]) if saved else False
+        if tid == "github":
+            # GitHub is account-token based, not SSO: it is connected only when the token + repo are configured.
+            connected = connected and bool(readiness.get("github"))
         out.append({
             **item,
             "connected": connected,
@@ -169,8 +179,8 @@ def get_tool_history(user_id: str, tool_id: str | None = None, limit: int = 40) 
             return "teams"
         if any(k in blob for k in ("waypoint", "cr-", "req-", "crn", "tree", "icd")):
             return "waypoint"
-        if any(k in blob for k in ("gitlab", "git_", "mr", "iss-", "repo", "codeowners")):
-            return "gitlab"
+        if any(k in blob for k in ("github", "pull request", "pr#", "commit_status", "codeowners", "workflow_run")):
+            return "github"
         if any(k in blob for k in ("sharepoint", "m365", "word", "kr-", "doc", "upload", "approval", "inspect")):
             return "m365"
         return "all"
@@ -198,8 +208,8 @@ def get_tool_history(user_id: str, tool_id: str | None = None, limit: int = 40) 
             inferred = "teams"
         elif any(k in prompt_l for k in ("waypoint", "req-", "cr-", "mass", "thermal", "housing")):
             inferred = "waypoint"
-        elif any(k in prompt_l for k in ("gitlab", "mr", "branch", "pipeline")):
-            inferred = "gitlab"
+        elif any(k in prompt_l for k in ("github", "pull request", "branch", "pipeline", "actions")):
+            inferred = "github"
         elif any(k in prompt_l for k in ("sharepoint", "doc", "rev", "torque", "kr-")):
             inferred = "m365"
         if tool_id and tool_id != "all" and inferred not in (tool_id, "all"):

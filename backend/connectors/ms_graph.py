@@ -1,27 +1,22 @@
 import uuid
 from typing import Any
 
-from backend.core.config import get_config
 from backend.core.store import emit, load, now, save
 
 
-def get_sharepoint_embed_preview(file_rel: str, doc_id: str, access_group: str, actor_groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
-    """Return Graph embed preview metadata (POST /drives/{drive-id}/items/{item-id}/preview) after RBAC check."""
+def local_document_preview(file_rel: str, doc_id: str, access_group: str, actor_groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
+    """Preview metadata for a document held in the local register (live SharePoint files use m365_client.inspect)."""
     if access_group not in actor_groups:
         return {
             "allowed": False,
-            "reason": f"Microsoft Graph / Policy Gate blocked preview of {doc_id} (requires '{access_group}').",
+            "reason": f"Policy Gate blocked preview of {doc_id} (requires '{access_group}').",
             "fallback_owner": "CEO / Leadership or Systems / AI Engineer",
         }
-    cfg = get_config()
-    is_pdf = file_rel.lower().endswith(".pdf")
     return {
         "allowed": True,
-        "mode": "graph_iframe" if cfg.ms_graph_tenant_id else ("pdf_native" if is_pdf else "parsed_excerpt"),
+        "mode": "pdf_native" if file_rel.lower().endswith(".pdf") else "parsed_excerpt",
         "doc_id": doc_id,
         "file_url": f"/file/{file_rel}",
-        "graph_preview_endpoint": f"/drives/kestrel-kr1/items/{doc_id}/preview",
-        "sharepoint_web_url": f"https://cosmochute.sharepoint.com/sites/KestrelKR1/{file_rel}",
     }
 
 
@@ -112,7 +107,7 @@ def publish_exec_brief(title: str, summary: str, blockers: list[str]) -> dict[st
 
 
 def post_teams_message(user_id: str, summary: str, title: str | None = None, channel: str | None = None) -> dict[str, Any]:
-    """Allow a signed-in user to post a manual message into their scoped Microsoft Teams channel."""
+    """Post an in-app note to the user's Team Space feed (not sent to Microsoft Teams in this read-only phase)."""
     import re
     from backend.core.auth import handle_for
     from backend.core.store import append_audit, user
@@ -122,9 +117,7 @@ def post_teams_message(user_id: str, summary: str, title: str | None = None, cha
         raise ValueError("Message cannot be empty")
     h = handle_for(actor.get("email", ""), user_id)
     mentions = list(dict.fromkeys(re.findall(r"@[a-z0-9_]+", text.lower())))
-    ch_name = (channel or "").strip() or (
-        "#kr1-avionics-systems" if "systems" in actor.get("groups", []) else "#kr1-mechanical"
-    )
+    ch_name = (channel or "").strip() or f"#{actor.get('team_space', 'general')}"
     msg_entry = {
         "msg_id": f"MSG-{uuid.uuid4().hex[:6].upper()}",
         "channel": ch_name,

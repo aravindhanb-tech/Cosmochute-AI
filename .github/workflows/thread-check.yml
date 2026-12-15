@@ -1,0 +1,35 @@
+name: Thread Check
+
+# Deterministic, zero-LLM checks on the live pull request (secret scan, config format,
+# requirement link, CODEOWNERS). Posts the `cosmo/thread-check` commit status, which can be
+# made a required status check in branch protection.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: thread-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  thread-check:
+    name: cosmo/thread-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Run checks on PR #${{ github.event.pull_request.number }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_REPOSITORY and GITHUB_EVENT_PATH are provided by Actions.
+        run: python scripts/github_pr_check.py

@@ -1,10 +1,8 @@
 from typing import Any
 
 from backend.connectors import ms_graph, waypoint_client, workflow
-from backend.connectors.common import http_json, idempotency_key
-from backend.connectors.sharepoint_client import get_app_access_token
+from backend.connectors.common import idempotency_key
 from backend.core import auth_policy
-from backend.core.config import get_config
 from backend.core.store import append_audit, claim_event_idempotency, emit, record_event_idempotency_result, user
 
 
@@ -35,12 +33,12 @@ def post_channel_card(
     team_space: str,
     title: str,
     summary: str,
-    target_id: str = "CR-302",
+    target_id: str = "",
     action_type: str = "waypoint_cr",
     access_group: str = "general",
     is_private_dm: bool = False,
 ) -> dict[str, Any]:
-    """Post an Adaptive Card to a Teams channel (strictly enforcing private DM isolation)."""
+    """Deliver an Adaptive Card in-app, scoped to a Team Space (private DMs are never used)."""
     if is_private_dm:
         # Never ingest or broadcast private 1:1 DMs into shared Team Space memory
         return {"ok": True, "isolated_private_dm": True}
@@ -52,23 +50,10 @@ def post_channel_card(
         action_ref={"type": action_type, "id": target_id},
         access_group=access_group,
     )
-    cfg = get_config()
+    # Read-only phase: cards are delivered in-app only. Posting to a real Teams channel would need a
+    # delegated ChannelMessage.Send grant and an explicit, user-chosen channel; there is no app-only path.
     card_payload = build_adaptive_card(title, summary, target_id, action_type)
-    if cfg.teams_live_configured:
-        token = get_app_access_token()
-        url = f"https://graph.microsoft.com/v1.0/teams/{cfg.teams_team_id}/channels/{cfg.teams_channel_id}/messages"
-        _, res = http_json(
-            "POST",
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            body={
-                "body": {"contentType": "html", "content": f"<b>{title}</b><br/>{summary}<attachment id='card1'></attachment>"},
-                "attachments": [{"id": "card1", "contentType": "application/vnd.microsoft.card.adaptive", "content": card_payload}],
-            },
-        )
-        return {"ok": True, "mode": "microsoft_graph", "local_card": local_card, "graph_response": res}
-
-    return {"ok": True, "mode": "local_seeded", "local_card": local_card, "adaptive_card": card_payload}
+    return {"ok": True, "mode": "in_app", "local_card": local_card, "adaptive_card": card_payload}
 
 
 def handle_action_callback(headers: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:

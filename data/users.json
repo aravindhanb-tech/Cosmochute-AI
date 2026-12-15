@@ -2,7 +2,6 @@
   "users": [
     {
       "user_id": "role_systems_ai",
-      "email": "ai@cosmochute.com",
       "name": "Systems / AI Engineer",
       "role": "Systems / AI Engineer",
       "team_space": "space_systems_ai",
@@ -10,13 +9,21 @@
       "primary_interface": "CLI + Web Control Console",
       "entra_role": "Systems.AI.Engineer",
       "waypoint_role": "Approver",
-      "groups": ["general", "restricted", "cad", "engineering", "systems"],
-      "can_approve_stages": ["Systems review", "WayPoint CR sign-off"],
+      "groups": [
+        "general",
+        "restricted",
+        "cad",
+        "engineering",
+        "systems"
+      ],
+      "can_approve_stages": [
+        "Systems review",
+        "WayPoint CR sign-off"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_3d_cad",
-      "email": "system1@cosmochute.com",
       "name": "CAD & Mechanical Engineer (System 1)",
       "role": "CAD & Mechanical Engineer (System 1)",
       "team_space": "space_cad_mech",
@@ -24,13 +31,18 @@
       "primary_interface": "Web Console + SharePoint",
       "entra_role": "CAD.Design.Engineer",
       "waypoint_role": "Author",
-      "groups": ["general", "cad", "engineering"],
-      "can_approve_stages": ["Mechanical review"],
+      "groups": [
+        "general",
+        "cad",
+        "engineering"
+      ],
+      "can_approve_stages": [
+        "Mechanical review"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_system2",
-      "email": "system2@cosmochute.com",
       "name": "Avionics & Power Engineer (System 2)",
       "role": "Avionics & Power Engineer (System 2)",
       "team_space": "space_systems_ai",
@@ -38,13 +50,20 @@
       "primary_interface": "Web Console + WayPoint",
       "entra_role": "Systems.Avionics.Engineer",
       "waypoint_role": "Approver",
-      "groups": ["general", "cad", "engineering", "systems"],
-      "can_approve_stages": ["Systems review", "WayPoint CR sign-off"],
+      "groups": [
+        "general",
+        "cad",
+        "engineering",
+        "systems"
+      ],
+      "can_approve_stages": [
+        "Systems review",
+        "WayPoint CR sign-off"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_system3",
-      "email": "system3@cosmochute.com",
       "name": "Integration & Test Engineer (System 3)",
       "role": "Integration & Test Engineer (System 3)",
       "team_space": "space_cad_mech",
@@ -52,13 +71,15 @@
       "primary_interface": "Microsoft Teams + Web Console",
       "entra_role": "Test.Integration.Engineer",
       "waypoint_role": "Viewer",
-      "groups": ["general", "engineering"],
+      "groups": [
+        "general",
+        "engineering"
+      ],
       "can_approve_stages": [],
       "is_primary_role": true
     },
     {
       "user_id": "role_ceo",
-      "email": "ceo@cosmochute.com",
       "name": "CEO / Leadership",
       "role": "CEO / Leadership",
       "team_space": "space_executive",
@@ -66,13 +87,22 @@
       "primary_interface": "Teams Executive Brief + Web Console",
       "entra_role": "Executive.CEO",
       "waypoint_role": "FinalApprover",
-      "groups": ["general", "restricted", "vendor_pricing", "exec_strategy", "engineering", "systems"],
-      "can_approve_stages": ["Final sign-off", "WayPoint CR sign-off"],
+      "groups": [
+        "general",
+        "restricted",
+        "vendor_pricing",
+        "exec_strategy",
+        "engineering",
+        "systems"
+      ],
+      "can_approve_stages": [
+        "Final sign-off",
+        "WayPoint CR sign-off"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_cto",
-      "email": "cto@cosmochute.com",
       "name": "CTO / Chief Architect",
       "role": "CTO / Chief Architect",
       "team_space": "space_executive",
@@ -80,13 +110,23 @@
       "primary_interface": "CLI + Web Control Console",
       "entra_role": "Executive.CTO",
       "waypoint_role": "FinalApprover",
-      "groups": ["general", "restricted", "cad", "engineering", "systems", "exec_strategy"],
-      "can_approve_stages": ["Systems review", "Final sign-off", "WayPoint CR sign-off"],
+      "groups": [
+        "general",
+        "restricted",
+        "cad",
+        "engineering",
+        "systems",
+        "exec_strategy"
+      ],
+      "can_approve_stages": [
+        "Systems review",
+        "Final sign-off",
+        "WayPoint CR sign-off"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_coo",
-      "email": "coo@cosmochute.com",
       "name": "COO / Operations",
       "role": "COO / Operations",
       "team_space": "space_executive",
@@ -94,13 +134,20 @@
       "primary_interface": "Teams Operations + Web Console",
       "entra_role": "Executive.COO",
       "waypoint_role": "FinalApprover",
-      "groups": ["general", "vendor_pricing", "exec_strategy", "engineering"],
-      "can_approve_stages": ["Final sign-off", "WayPoint CR sign-off"],
+      "groups": [
+        "general",
+        "vendor_pricing",
+        "exec_strategy",
+        "engineering"
+      ],
+      "can_approve_stages": [
+        "Final sign-off",
+        "WayPoint CR sign-off"
+      ],
       "is_primary_role": true
     },
     {
       "user_id": "role_intern",
-      "email": "intern@cosmochute.com",
       "name": "Engineering Intern",
       "role": "Engineering Intern",
       "team_space": "space_intern_scoped",
@@ -108,9 +155,12 @@
       "primary_interface": "Microsoft Teams + Scoped Team Space",
       "entra_role": "Engineering.Intern",
       "waypoint_role": "Viewer",
-      "groups": ["general", "intern_subsystem"],
+      "groups": [
+        "general",
+        "intern_subsystem"
+      ],
       "can_approve_stages": [],
-      "is_primary_role": false
+      "is_primary_role": true
     },
     {
       "user_id": "u_anika",
@@ -121,7 +171,9 @@
       "primary_interface": "CLI / Eval",
       "entra_role": "CAD.Design.Engineer",
       "waypoint_role": "Author",
-      "groups": ["general"],
+      "groups": [
+        "general"
+      ],
       "can_approve_stages": [],
       "is_primary_role": false
     },
@@ -134,8 +186,13 @@
       "primary_interface": "CLI / Eval",
       "entra_role": "Systems.AI.Engineer",
       "waypoint_role": "Approver",
-      "groups": ["general", "restricted"],
-      "can_approve_stages": ["Systems review"],
+      "groups": [
+        "general",
+        "restricted"
+      ],
+      "can_approve_stages": [
+        "Systems review"
+      ],
       "is_primary_role": false
     }
   ]

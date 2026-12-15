@@ -4,7 +4,7 @@ import time
 import uuid
 from typing import Any
 
-from backend.connectors import gitflow, ms_graph, waypoint, workflow as sp_workflow
+from backend.connectors import ms_graph, waypoint, workflow as sp_workflow
 from backend.core import policy_gate, tools
 from backend.core.store import append_audit, emit, get_db, load, now, user
 
@@ -154,10 +154,17 @@ def run_workflow(user_id: str, workflow_id: str) -> dict[str, Any]:
             else:
                 cards = ms_graph.list_teams_cards(ident.groups, ident.team_space)
                 msg = f"Checked {len(cards)} Microsoft Teams channel message(s)"
-        elif tid == "gitlab":
-            mrs = load("mrs", [])
-            issues = load("issues", [])
-            msg = f"Checked GitLab ({len(mrs)} MRs, {len(issues)} sync issue(s))"
+        elif tid == "github":
+            from backend.connectors import github_client
+            pulls = github_client.list_pulls("open", 50)
+            if not pulls.get("configured") or pulls.get("error"):
+                status = "error"
+                msg = f"GitHub unavailable: {pulls.get('error')}"
+            else:
+                issues = github_client.list_issues("open", 50)
+                runs = github_client.list_workflow_runs(5).get("items", [])
+                last = f"; latest Actions run {runs[0]['conclusion'] or runs[0]['status']}" if runs else ""
+                msg = f"Checked {pulls['repo']} ({len(pulls['items'])} open PR(s), {len(issues.get('items', []))} open issue(s){last})"
         else:
             msg = f"Verified role scope ({ident.role}) and evaluated rule"
 
@@ -227,8 +234,8 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
         add_node("m365", "Trigger", "on_file_upload", "SharePoint Trigger", "Watch file & doc revisions", {"pattern": "*.*"})
     elif "teams" in q:
         add_node("teams", "Trigger", "chat_or_teams", "Teams Trigger", "Monitor Team Space messages", {"channel": "Engineering"})
-    elif "gitlab" in q:
-        add_node("gitlab", "Trigger", "check_sync_issue", "GitLab Event", "Monitor MR & config YAML", {"branch": "main"})
+    elif "github" in q:
+        add_node("github", "Trigger", "check_repository", "GitHub Event", "Monitor pull requests, issues & Actions runs", {})
     else:
         add_node("waypoint", "Trigger", "check_requirement", "WayPoint Trigger", "Watch requirement & milestone state", {"req_id": "REQ-089"})
 
@@ -240,8 +247,8 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
         add_node("m365", "Action", "promote_release", "Microsoft 365 Sync", "Check released document register", {"sync": True})
     if "teams" in q and nodes[0]["toolId"] != "teams":
         add_node("teams", "Notify", "send_channel_card", "Notify Microsoft Teams", "Post channel alert card", {"message": f"Automation triggered: {prompt[:80]}"})
-    if "gitlab" in q and nodes[0]["toolId"] != "gitlab":
-        add_node("gitlab", "Sync", "check_sync_issue", "GitLab Config Sync", "Flag repo YAML & MR checks", {"branch": "main"})
+    if "github" in q and nodes[0]["toolId"] != "github":
+        add_node("github", "Sync", "check_repository", "GitHub Sync", "Check open PRs, issues & pipeline status", {})
 
     if len(nodes) < 3:
         add_node("teams", "Notify", "send_channel_card", "Notify Microsoft Teams", "Send status summary to team", {"message": f"Workflow completed: {prompt[:80]}"})

@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from backend.connectors import gitflow, gitlab_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.connectors import github_client, m365_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
 from backend.core.config import DOCS_DIR, ROOT_DIR, get_config
 
@@ -53,7 +53,7 @@ ROUTES_GET = {
     "/api/connectors/status": lambda q: {
         "dev_mock_auth": get_config().dev_mock_auth,
         "connectors": get_config().connector_readiness(),
-        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/gitlab"],
+        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/github"],
         "audit_chain_verified": store.verify_audit_chain()[0],
         "audit_entries": store.verify_audit_chain()[1],
     },
@@ -77,9 +77,6 @@ ROUTES_GET = {
         r for r in workflow.register() if r["access_group"] in store.user(q["user"])["groups"]
     ],
     "/api/events": lambda q: list(reversed(store.load("events", []))),
-    "/api/mrs": lambda q: gitflow.list_mrs(),
-    "/api/issues": lambda q: gitflow.list_issues(),
-    "/api/repo": lambda q: {"files": gitflow.repo(), "codeowners": gitflow.CODEOWNERS},
     "/api/waypoint": lambda q: {
         "projects": waypoint.list_projects(store.user(q["user"])["groups"]),
         "product_tree": waypoint.list_product_tree(store.user(q["user"])["groups"]),
@@ -108,28 +105,11 @@ ROUTES_GET = {
     "/api/mcp/tools": lambda q: {"tools": mcp_server.MCP_TOOLS},
     "/api/feedback/summary": lambda q: store.feedback_summary(),
     "/api/auth/microsoft/status": lambda q: ms_oauth.status(),
-    "/api/m365/me": lambda q: ms_oauth.me(q["user"]),
-    "/api/m365/overview": lambda q: ms_oauth.workspace_overview(q["user"]),
-    "/api/m365/sites": lambda q: ms_oauth.list_sharepoint_sites(q["user"], q.get("search", "*")),
-    "/api/m365/files": lambda q: ms_oauth.list_site_files(q["user"], q.get("site_id", ""), q.get("drive_id", "")),
-    "/api/m365/search": lambda q: ms_oauth.search_files(q["user"], q.get("q", "*")),
-    "/api/m365/teams": lambda q: ms_oauth.list_joined_teams(q["user"]),
-    "/api/m365/channels": lambda q: ms_oauth.list_team_channels(q["user"], q["team_id"]),
-    "/api/m365/messages": lambda q: ms_oauth.list_channel_messages(q["user"], q["team_id"], q["channel_id"]),
-    "/api/m365/events": lambda q: ms_oauth.upcoming_events(q["user"]),
 }
 
 ROUTES_POST = {
-    "/api/auth/login": lambda b: auth.login(b["identifier"], b["passcode"]),
     "/api/auth/microsoft/exchange": lambda b: ms_oauth.exchange_one_time_code(b.get("ms_code", "")),
-    "/api/auth/microsoft/signout": lambda b: ms_oauth.sign_out(b["user"]),
-    "/api/auth/update_profile": lambda b: auth.update_profile(
-        b["user"],
-        display_name=b.get("display_name"),
-        new_email=b.get("email"),
-        current_password=b.get("current_password"),
-        new_password=b.get("new_password"),
-    ),
+    "/api/auth/microsoft/signout": lambda b: ms_oauth.sign_out_current(),
     "/api/chats/create": lambda b: chats.create_session(b["user"], b.get("title", "New chat"), b.get("messages")),
     "/api/chats/update": lambda b: chats.update_session(
         b["user"], b["session_id"], b.get("title"), b.get("pinned"), b.get("messages")
@@ -236,19 +216,20 @@ ROUTES_POST = {
         shared_from_role=b.get("shared_from_role", ""),
     ),
     "/api/benchmarks/run": lambda b: benchmarks.run_all_benchmarks(),
-    "/api/mrs": lambda b: gitflow.create_mr(
-        b["user"], b.get("branch", ""), b["title"], b.get("description", ""), b["changes"]
-    ),
-    "/api/mrs/approve": lambda b: gitflow.approve_mr(b["user"], b["id"]),
-    "/api/mrs/merge": lambda b: gitflow.merge(b["user"], b["id"]),
-    "/api/push_main": lambda b: gitflow.push_main(b["user"]),
+    "/api/github/pulls/check": lambda b: github_client.api_pr_check(b["user"], b),
     "/api/mcp": lambda b: mcp_server.handle_jsonrpc(b),
     "/api/reset": lambda b: store.reset() or {"ok": True},
 }
 
 
 _PUBLIC_GET = {"/api/auth/microsoft/status", "/api/health", "/api/connectors/status", "/api/bedrock/status", "/api/auth/roles", "/api/auth/verify", "/api/users", "/api/mcp/tools", "/api/benchmarks"}
-_PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/login", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
+_PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/microsoft/signout", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
+
+
+for _gh_path in github_client.API_GET:
+    ROUTES_GET[_gh_path] = (lambda p: (lambda q: github_client.api_get(q["user"], p, q)))(_gh_path)
+for _ms_path in m365_client.API_GET:
+    ROUTES_GET[_ms_path] = (lambda p: (lambda q: m365_client.api_get(q["user"], p, q)))(_ms_path)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -258,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
     def _cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Gitlab-Token, X-WayPoint-Signature")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -287,6 +268,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        bound = ms_oauth.bind_request(self.headers)
+        try:
+            self._do_get()
+        finally:
+            ms_oauth.unbind(bound)
+
+    def do_POST(self) -> None:
+        bound = ms_oauth.bind_request(self.headers)
+        try:
+            self._do_post()
+        finally:
+            ms_oauth.unbind(bound)
+
+    def _do_get(self) -> None:
         url = urlparse(self.path)
         if url.path in ("/", "/index.html"):
             return self.send(200, {"service": "cosmochute-backend", "status": "ok"})
@@ -313,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(ROUTES_GET[url.path], q)
         self.send(404, {"error": "not found"})
 
-    def do_POST(self) -> None:
+    def _do_post(self) -> None:
         url = urlparse(self.path)
         path = url.path
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -330,8 +325,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e).strip("'")})
         if path == "/webhooks/waypoint":
             return self._run(lambda r: waypoint_client.handle_webhook(self.headers, r), raw)
-        if path == "/webhooks/gitlab":
-            return self._run(lambda r: gitlab_client.handle_webhook(self.headers, r), raw)
+        if path == "/webhooks/github":
+            return self._run(lambda r: github_client.handle_webhook(self.headers, r), raw)
         if path == "/webhooks/teams/actions":
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)
@@ -349,10 +344,18 @@ class Handler(BaseHTTPRequestHandler):
     def _run(self, fn, arg) -> None:
         try:
             self.send(200, fn(arg))
+        except ms_oauth.MicrosoftNotConnected as e:
+            self.send(401, {"error": str(e), "connected": False})
         except PermissionError as e:
             self.send(403, {"error": str(e).strip("'")})
+        except ms_oauth.GraphError as e:
+            self.send(502, {"error": str(e)})
         except (ValueError, KeyError) as e:
             self.send(400, {"error": str(e).strip("'")})
+        except github_client.GitHubNotConfigured as e:
+            self.send(503, {"error": str(e)})
+        except github_client.GitHubError as e:
+            self.send(502, {"error": str(e)})
 
     def _serve_file(self, url) -> None:
         q = {k: v[0] for k, v in parse_qs(url.query).items()}

@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { apiPost, fileHref } from "@/lib/api";
-import type { GitIssue, MergeRequest, RegisterRow, RoleUser, TeamsCard, WaypointCR, WaypointMilestone } from "@/lib/types";
+import type { RegisterRow, RoleUser, TeamsCard, WaypointCR, WaypointMilestone } from "@/lib/types";
 
 export function ToolConnectorsPanel({
   actor,
@@ -9,9 +9,6 @@ export function ToolConnectorsPanel({
   crs,
   teamsCards,
   registerRows,
-  mrs,
-  issues,
-  repo,
   onStateChanged,
 }: {
   actor: RoleUser;
@@ -19,55 +16,12 @@ export function ToolConnectorsPanel({
   crs: WaypointCR[];
   teamsCards: TeamsCard[];
   registerRows: RegisterRow[];
-  mrs: MergeRequest[];
-  issues: GitIssue[];
-  repo: Record<string, string>;
   onStateChanged: () => void;
 }) {
-  const [subTab, setSubTab] = useState<"waypoint" | "teams_sp" | "gitlab" | "mcp">("waypoint");
-  const files = Object.keys(repo);
-  const [selectedFile, setSelectedFile] = useState(files[0] || "config/torque_table.yaml");
-  const [content, setContent] = useState((repo[files[0] || "config/torque_table.yaml"] || "").replace("F-25: 6.0", "F-25: 6.5"));
-  const [branch, setBranch] = useState("fix/f25-torque-rev-d");
-  const [mrTitle, setMrTitle] = useState("Update F-25 torque to 6.5 Nm per ICD Rev D");
-  const [mrDesc, setMrDesc] = useState("Requirement KR-MECH-005 · Document KR-ICD-MECH-001 Rev D");
-  const [gitMsg, setGitMsg] = useState("");
+  const [subTab, setSubTab] = useState<"waypoint" | "teams_sp" | "mcp">("waypoint");
   const [mcpTool, setMcpTool] = useState("recall_procedure_graph");
   const [mcpQuery, setMcpQuery] = useState("Housing_v4.step REQ-089 drift");
   const [mcpResult, setMcpResult] = useState<string>("");
-
-  async function openMr() {
-    setGitMsg("");
-    try {
-      await apiPost("/api/mrs", {
-        user: actor.user_id,
-        branch,
-        title: mrTitle,
-        description: mrDesc,
-        changes: { [selectedFile]: content },
-      });
-      setGitMsg("Merge request opened.");
-      onStateChanged();
-    } catch (e) {
-      setGitMsg(e instanceof Error ? e.message : "Failed");
-    }
-  }
-
-  async function pushMain() {
-    const res = await apiPost<{ message: string }>("/api/push_main", { user: actor.user_id });
-    setGitMsg(res.message);
-    onStateChanged();
-  }
-
-  async function mrAction(kind: "approve" | "merge", id: string) {
-    setGitMsg("");
-    try {
-      await apiPost(`/api/mrs/${kind}`, { user: actor.user_id, id });
-      onStateChanged();
-    } catch (e) {
-      setGitMsg(e instanceof Error ? e.message : "Action failed");
-    }
-  }
 
   async function runMcp() {
     const args: Record<string, string> = { actor_id: actor.user_id };
@@ -89,7 +43,7 @@ export function ToolConnectorsPanel({
         <div>
           <h2 style={{ margin: "0 0 2px" }}>Connected Tools &amp; Documents</h2>
           <p className="muted" style={{ margin: 0 }}>
-            Direct workspace integrations across WayPoint, Microsoft Teams, SharePoint, GitLab, and tool endpoints.
+            Direct workspace integrations across WayPoint, Microsoft Teams, SharePoint, and tool endpoints. GitHub lives in Connected Apps → GitHub.
           </p>
         </div>
         <div className="row">
@@ -98,9 +52,6 @@ export function ToolConnectorsPanel({
           </button>
           <button className={`btn ${subTab === "teams_sp" ? "btn-primary" : ""}`} onClick={() => setSubTab("teams_sp")}>
             Teams &amp; SharePoint
-          </button>
-          <button className={`btn ${subTab === "gitlab" ? "btn-primary" : ""}`} onClick={() => setSubTab("gitlab")}>
-            GitLab Rules
           </button>
           <button className={`btn ${subTab === "mcp" ? "btn-primary" : ""}`} onClick={() => setSubTab("mcp")}>
             MCP Server (JSON-RPC)
@@ -197,117 +148,6 @@ export function ToolConnectorsPanel({
                 ))}
               </tbody>
             </table>
-          </div>
-        </>
-      )}
-
-      {subTab === "gitlab" && (
-        <>
-          {gitMsg && <div className="card card-accent">{gitMsg}</div>}
-          <div className="grid-2">
-            <div className="card">
-              <h3 style={{ marginTop: 0 }}>New Merge Request (Protected main)</h3>
-              <label className="muted">File</label>
-              <select
-                className="select"
-                value={selectedFile}
-                onChange={(e) => {
-                  setSelectedFile(e.target.value);
-                  setContent((repo[e.target.value] || "").replace("F-25: 6.0", "F-25: 6.5"));
-                }}
-              >
-                {files.map((f) => (
-                  <option key={f}>{f}</option>
-                ))}
-              </select>
-              <label className="muted" style={{ display: "block", marginTop: 8 }}>
-                New Content
-              </label>
-              <textarea className="textarea mono" rows={6} value={content} onChange={(e) => setContent(e.target.value)} />
-              <label className="muted" style={{ display: "block", marginTop: 8 }}>
-                Branch
-              </label>
-              <input className="input" value={branch} onChange={(e) => setBranch(e.target.value)} />
-              <label className="muted" style={{ display: "block", marginTop: 8 }}>
-                Title
-              </label>
-              <input className="input" value={mrTitle} onChange={(e) => setMrTitle(e.target.value)} />
-              <label className="muted" style={{ display: "block", marginTop: 8 }}>
-                Description (requires KR-* or REQ-*)
-              </label>
-              <input className="input" value={mrDesc} onChange={(e) => setMrDesc(e.target.value)} />
-              <div className="row" style={{ marginTop: 10 }}>
-                <button className="btn btn-primary" onClick={openMr}>
-                  Open Merge Request
-                </button>
-                <button className="btn" onClick={pushMain}>
-                  Try Pushing Straight to main
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>CODEOWNERS</h3>
-                <div className="muted">
-                  <span className="mono">config/*</span> -&gt; 3D / CAD Design Engineer
-                  <br />
-                  <span className="mono">flight/*, platform/*</span> -&gt; Systems / AI Engineer
-                  <br />
-                  <span className="mono">.gitlab-ci.yml</span> -&gt; CEO / Leadership
-                </div>
-              </div>
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>Automated Issues ({issues.length})</h3>
-                {issues.length === 0 ? (
-                  <div className="muted">No automated issues yet. Commit CR-302 or release Rev D to generate one.</div>
-                ) : (
-                  issues.map((i) => (
-                    <div key={i.id} style={{ marginBottom: 8 }}>
-                      <b>
-                        {i.id} {i.title}
-                      </b>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        {i.body}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Merge Requests ({mrs.length})</h3>
-            {mrs.map((m) => (
-              <div key={m.id} className="card" style={{ marginBottom: 8 }}>
-                <div className="between">
-                  <b>
-                    {m.id} {m.title}
-                  </b>
-                  <span className={`badge ${m.status === "Merged" ? "ok" : "warn"}`}>{m.status}</span>
-                </div>
-                <div className="row" style={{ margin: "6px 0" }}>
-                  {m.checks.map((c) => (
-                    <span key={c.name} className={`badge ${c.ok ? "ok" : "bad"}`}>
-                      {c.ok ? "✔" : "✘"} {c.name}: {c.detail}
-                    </span>
-                  ))}
-                </div>
-                {m.status === "Open" && (
-                  <div className="row">
-                    {Object.keys(m.approvals).includes(actor.user_id) && !m.approvals[actor.user_id] && (
-                      <button className="btn btn-ok" onClick={() => mrAction("approve", m.id)}>
-                        Approve MR
-                      </button>
-                    )}
-                    <button className="btn" onClick={() => mrAction("merge", m.id)}>
-                      Merge into main
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
           </div>
         </>
       )}

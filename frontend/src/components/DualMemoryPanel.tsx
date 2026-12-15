@@ -127,7 +127,11 @@ export function DualMemoryPanel({
           <div className="row" style={{ marginBottom: 10 }}>
             <span className="badge warn">WayPoint CRs: {memory.live_context.waypoint_change_requests.length}</span>
             <span className="badge">Pending SharePoint: {memory.live_context.pending_sharepoint_approvals.length}</span>
-            <span className="badge">Open GitLab MRs: {memory.live_context.open_gitlab_mrs.length}</span>
+            <span className="badge">
+              {memory.live_context.github?.configured
+                ? `GitHub ${memory.live_context.github.repo}: ${memory.live_context.github.open_pulls.length} open PRs · ${memory.live_context.github.open_issues.length} issues`
+                : "GitHub not connected"}
+            </span>
           </div>
 
           <b style={{ fontSize: 13 }}>Recent Live Events</b>

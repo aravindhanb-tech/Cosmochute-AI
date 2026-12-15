@@ -284,7 +284,7 @@ def save(name: str, value: Any) -> None:
 
 
 def emit(channel: str, text: str, **extra: Any) -> None:
-    """Emit structured event to activity feed (`teams|gitlab|waypoint|index|eventbridge|stepfn|mcp|audit`)."""
+    """Emit structured event to activity feed (`teams|github|waypoint|index|eventbridge|stepfn|mcp|audit`)."""
     with _LOCK:
         events = load("events", [])
         events.append({"time": now(), "channel": channel, "text": text, **extra})
@@ -476,9 +476,6 @@ def ensure_initialized() -> None:
     with _LOCK:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         (DOCS_DIR / "drafts").mkdir(parents=True, exist_ok=True)
-        if not (STATE_DIR / "repo.json").exists():
-            from backend.connectors import gitflow
-            gitflow.init_repo()
         with get_db() as conn:
             count = conn.execute("select count(*) from procedure_nodes").fetchone()[0]
             pcount = conn.execute("select count(*) from tracked_parameters").fetchone()[0]
@@ -489,16 +486,17 @@ def ensure_initialized() -> None:
             seed_baseline_procedures()
         if pcount == 0:
             seed_tracked_parameters()
-        if ucount == 0:
-            from backend.core.auth import seed_auth_users
-            seed_auth_users()
+        # Always re-sync role metadata: this also wipes any credentials left by older demo seeds.
+        from backend.core.auth import seed_auth_users
+        seed_auth_users()
+        _ = ucount
         if wcount == 0:
             from backend.core.automations import seed_default_workflows
             seed_default_workflows()
 
 
 def reset() -> None:
-    """Restore clean seed pack, WayPoint state, GitLab repo, and baseline DB tables."""
+    """Restore clean seed pack, WayPoint state, and baseline DB tables."""
     with _LOCK:
         # Demo pack removed: reset only clears runtime state; role definitions (data/users.json) are kept.
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -536,11 +534,9 @@ def reset() -> None:
                 conn.execute(f"delete from {tbl}")
             conn.commit()
 
-        from backend.connectors import gitflow
         from backend.core.auth import seed_auth_users
         from backend.core.automations import seed_default_workflows
         from backend.core.memorable_engine import seed_baseline_procedures
-        gitflow.init_repo()
         seed_baseline_procedures()
         seed_tracked_parameters()
         seed_auth_users()

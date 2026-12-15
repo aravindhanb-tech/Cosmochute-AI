@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from backend.connectors import gitlab_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
+from backend.connectors import github_client, m365_client, mcp_server, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools
 from backend.core.config import get_config
 
@@ -15,8 +15,20 @@ def _resp(code: int, body: Any, ctype: str = "application/json") -> dict[str, An
     }
 
 
+def _redirect(location: str) -> dict[str, Any]:
+    return {"statusCode": 302, "headers": {"Location": location, "Cache-Control": "no-store"}, "body": ""}
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     store.ensure_initialized()
+    bound = ms_oauth.bind_request(event.get("headers") or {})
+    try:
+        return _handle(event)
+    finally:
+        ms_oauth.unbind(bound)
+
+
+def _handle(event: dict[str, Any]) -> dict[str, Any]:
     method = event.get("requestContext", {}).get("http", {}).get("method", "GET")
     path = event.get("rawPath", "/")
     headers = event.get("headers") or {}
@@ -42,32 +54,42 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             })
         if method == "GET" and path == "/api/bedrock/status":
             return _resp(200, bedrock_reasoner.gateway_status())
+        if method == "GET" and path == "/api/auth/microsoft/status":
+            return _resp(200, ms_oauth.status())
+        if method == "GET" and path == "/api/auth/microsoft/login":
+            try:
+                return _redirect(ms_oauth.build_login_redirect())
+            except PermissionError as e:
+                return _redirect(ms_oauth.error_redirect(str(e)))
+        if method == "GET" and path == "/api/auth/callback":
+            try:
+                return _redirect(ms_oauth.handle_callback(query))
+            except Exception as e:
+                return _redirect(ms_oauth.error_redirect(str(e)))
+        if method == "POST" and path == "/api/auth/microsoft/exchange":
+            return _resp(200, ms_oauth.exchange_one_time_code(body.get("ms_code", "")))
+        if method == "POST" and path == "/api/auth/microsoft/signout":
+            return _resp(200, ms_oauth.sign_out_current())
         if method == "GET" and path == "/api/auth/roles":
             return _resp(200, auth.public_role_directory())
-        if method == "POST" and path == "/api/auth/login":
-            return _resp(200, auth.login(body["identifier"], body["passcode"]))
-        if method == "POST" and path == "/api/auth/update_profile":
-            actor_u = auth_policy.resolve_actor_from_request(headers, query.get("user") or body.get("user"))
-            return _resp(200, auth.update_profile(
-                actor_u,
-                display_name=body.get("display_name"),
-                new_email=body.get("email"),
-                current_password=body.get("current_password"),
-                new_password=body.get("new_password"),
-            ))
-
         if method == "POST" and path == "/webhooks/graph":
             code, ctype, out = sharepoint_client.handle_graph_webhook(query, raw_body)
             return _resp(code, out, ctype)
         if method == "POST" and path == "/webhooks/waypoint":
             return _resp(200, waypoint_client.handle_webhook(headers, raw_body))
-        if method == "POST" and path == "/webhooks/gitlab":
-            return _resp(200, gitlab_client.handle_webhook(headers, raw_body))
+        if method == "POST" and path == "/webhooks/github":
+            return _resp(200, github_client.handle_webhook(headers, raw_body))
         if method == "POST" and path == "/webhooks/teams/actions":
             return _resp(200, teams_client.handle_action_callback(headers, body))
 
         actor_id = auth_policy.resolve_actor_from_request(headers, query.get("user") or body.get("user"))
 
+        if method == "GET" and path in m365_client.API_GET:
+            return _resp(200, m365_client.api_get(actor_id, path, query))
+        if method == "GET" and path in github_client.API_GET:
+            return _resp(200, github_client.api_get(actor_id, path, query))
+        if method == "POST" and path == "/api/github/pulls/check":
+            return _resp(200, github_client.api_pr_check(actor_id, body))
         if method == "GET" and path == "/api/parameters":
             return _resp(200, store.list_tracked_parameters(store.user(actor_id)["groups"]))
         if method == "GET" and path == "/api/document/inspect":
@@ -205,6 +227,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if method == "POST" and path == "/api/mcp":
             return _resp(200, mcp_server.handle_jsonrpc(body))
         return _resp(404, {"error": f"Route not found: {method} {path}"})
+    except ms_oauth.MicrosoftNotConnected as e:
+        return _resp(401, {"error": str(e), "connected": False})
     except PermissionError as e:
         return _resp(403, {"error": str(e)})
     except Exception as e:

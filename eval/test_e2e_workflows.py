@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.connectors import gitflow, gitlab_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow  # noqa: E402
+from backend.connectors import github_checks, github_client, mcp_server, sharepoint_client, teams_client, waypoint, waypoint_client, workflow  # noqa: E402
 from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools  # noqa: E402
 from backend.core.config import SAMPLES_DIR, STATE_DIR  # noqa: E402
 from backend.qa.readers import read_document  # noqa: E402
@@ -23,25 +23,9 @@ def main() -> None:
     assert not any(x["session_id"] == c1["session_id"] for x in chats.list_sessions("role_systems_ai"))
 
     roles_dir = auth.public_role_directory()
-    assert len(roles_dir) == 7
-    assert all("passcode" not in r for r in roles_dir), "Public role directory must not expose passcodes"
-    demo_creds = [
-        ("ai@cosmochute.com", "ai123", "role_systems_ai"),
-        ("system1@cosmochute.com", "system123", "role_3d_cad"),
-        ("system2@cosmochute.com", "system123", "role_system2"),
-        ("system3@cosmochute.com", "system123", "role_system3"),
-        ("ceo@cosmochute.com", "ceo123", "role_ceo"),
-        ("cto@cosmochute.com", "cto123", "role_cto"),
-        ("coo@cosmochute.com", "coo123", "role_coo"),
-    ]
-    for email, code, uid in demo_creds:
-        res = auth.login(email, code)
-        assert res["ok"] and auth.verify_token(res["token"])["sub"] == uid
-    try:
-        auth.login("system3@cosmochute.com", "WRONG-PASS")
-        raise AssertionError("Expected wrong passcode to fail closed")
-    except PermissionError:
-        pass
+    assert roles_dir, "Role directory must not be empty"
+    assert all(r["email"] == "" and "passcode" not in r for r in roles_dir), "Roles carry no demo accounts or passcodes"
+    assert not hasattr(auth, "login"), "Static password sign-in must not exist (Microsoft sign-in only)"
 
     graph = memorable_engine.graph_snapshot(["general", "cad", "engineering", "systems"])
     assert graph["stats"]["active_procedures"] >= 5
@@ -98,15 +82,15 @@ def main() -> None:
     released = workflow.decide("role_ceo", apr["id"], "approve")
     assert released["status"] == "Released"
 
-    assert gitflow.push_main("role_3d_cad")["ok"] is False
-    bad_mr = gitflow.create_mr(
-        "role_3d_cad",
-        "bad-secret",
-        "Bad MR",
-        "No req link",
-        {"config/torque_table.yaml": "api_key = secret123\n"},
+    bad_checks = github_checks.run_checks(
+        title="Bad PR",
+        body="No req link",
+        head_ref="bad-secret",
+        files=[{"filename": "config/limits.yaml", "patch": "@@ -0,0 +1 @@\n+api_key = secret123456"}],
+        config_contents={"config/limits.yaml": "api_key = secret123456\n"},
+        codeowner_rules=[],
     )
-    assert any(not c["ok"] for c in bad_mr["checks"])
+    assert {c["name"] for c in bad_checks if not c["ok"]} == {"secret-scan", "config-format", "requirement-link", "codeowners"}
 
     mcp_init = mcp_server.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert mcp_init["result"]["serverInfo"]["name"] == "cosmochute-agentic-os-mcp"
@@ -139,26 +123,38 @@ def main() -> None:
         raise AssertionError("Expected DEV_MOCK_AUTH=false to reject bare ?user override without Bearer token")
     except PermissionError:
         pass
-    ai_login = auth.login("ai@cosmochute.com", "ai123")
-    assert auth_policy.resolve_actor_from_request({"Authorization": f"Bearer {ai_login['token']}"}, explicit_actor="role_ceo") == "role_systems_ai"
+    ai_user = store.user("role_systems_ai")
+    ai_token = auth.issue_token({**ai_user, "user_id": "role_systems_ai"})
+    assert auth_policy.resolve_actor_from_request({"Authorization": f"Bearer {ai_token}"}, explicit_actor="role_ceo") == "role_systems_ai"
     os.environ["DEV_MOCK_AUTH"] = "true"
 
     vcode, vtype, vbody = sharepoint_client.handle_graph_webhook({"validationToken": "verify-me-2026"}, b"")
     assert vcode == 200 and vtype == "text/plain" and vbody == "verify-me-2026"
-    note_raw = json.dumps({"value": [{"subscriptionId": "sub-1", "changeType": "updated", "resource": "drives/d1/items/Housing_v4.step"}]}).encode("utf-8")
+    note_raw = json.dumps({"value": [{"subscriptionId": "sub-1", "clientState": "e2e-state", "changeType": "updated", "resource": "drives/d1/items/i1"}]}).encode("utf-8")
+    os.environ["MICROSOFT_WEBHOOK_CLIENT_STATE"] = ""
+    try:
+        sharepoint_client.handle_graph_webhook({}, note_raw)
+        raise AssertionError("Graph notifications must be refused without a clientState (fail-closed)")
+    except PermissionError:
+        pass
+    os.environ["MICROSOFT_WEBHOOK_CLIENT_STATE"] = "e2e-state"
     _, _, g1 = sharepoint_client.handle_graph_webhook({}, note_raw)
     _, _, g2 = sharepoint_client.handle_graph_webhook({}, note_raw)
     assert g1["results"][0]["deduplicated"] is False and g2["results"][0]["deduplicated"] is True
 
-    gi1 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
-    gi2 = gitlab_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
-    assert gi1["deduplicated"] is False and gi2["deduplicated"] is True
-    gl_raw = json.dumps({"object_kind": "merge_request", "object_attributes": {"iid": 42, "state": "opened", "updated_at": "2026-12-11T12:00:00Z", "title": "Update limits"}}).encode("utf-8")
-    assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is False
-    assert gitlab_client.handle_webhook({}, gl_raw)["deduplicated"] is True
+    if not github_client.configured():
+        gi = github_client.create_sync_issue("CR-IDEMP-99", "Sync IDEMP", "Test idempotency")
+        assert gi["ok"] is False and gi["mode"] == "not_configured", "No simulated issue when GitHub is not configured"
+    gh_raw = json.dumps({"action": "opened", "issue": {"number": 42, "title": "Update limits"}}).encode("utf-8")
+    os.environ.pop("GITHUB_WEBHOOK_SECRET", None)
+    try:
+        github_client.handle_webhook({"X-GitHub-Event": "issues", "X-GitHub-Delivery": "d-42"}, gh_raw)
+        raise AssertionError("Unsigned GitHub webhooks must be refused when no secret is configured")
+    except PermissionError:
+        pass
 
     try:
-        teams_client.handle_action_callback({"Authorization": f"Bearer {ai_login['token']}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})
+        teams_client.handle_action_callback({"Authorization": f"Bearer {ai_token}"}, {"chatType": "oneOnOne", "verb": "approve", "id": "CR-302"})
         raise AssertionError("Private 1:1 DM callbacks must be rejected")
     except PermissionError:
         pass

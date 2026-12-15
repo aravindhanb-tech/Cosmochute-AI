@@ -1,38 +1,65 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, microsoftLoginHref } from "@/lib/api";
-import type { RoleUser } from "@/lib/types";
+import type { DocumentInspectResult, RoleUser } from "@/lib/types";
+import { DocumentInspectorPane } from "./DocumentInspectorPane";
 
-type MsFile = { id: string; name: string; web_url?: string; modified?: string; modified_by?: string; is_folder?: boolean };
-type MsSite = { id: string; name: string; web_url?: string };
+type MsFile = { id: string; drive_id?: string; name: string; web_url?: string; modified?: string; is_folder?: boolean; size?: number; cite?: string | null; summary?: string };
+type MsSite = { id: string; name: string; web_url?: string; description?: string };
+type MsDrive = { id: string; name: string; drive_type?: string; web_url?: string };
 type MsTeam = { id: string; name: string; description?: string };
-type MsChannel = { id: string; name: string; web_url?: string };
-type MsEvent = { subject: string; start?: string; organizer?: string; join_url?: string; web_url?: string };
+type MsChannel = { id: string; team_id: string; name: string; web_url?: string; membership?: string; cite?: string };
+type MsMessage = { id: string; created?: string; subject?: string; text: string; web_url?: string };
+type MsEvent = { subject: string; start?: string; online?: boolean; web_url?: string };
+type Section<T> = { items: T[]; skipped: string | null; error: string | null };
+type Listish<T> = T[] | { items?: T[]; skipped?: string };
 
 type Overview = {
   connected: boolean;
   configured?: boolean;
-  me?: { email?: string; name?: string; profile?: { jobTitle?: string } };
-  recent_files?: MsFile[];
-  sites?: MsSite[];
-  teams?: MsTeam[];
-  events?: MsEvent[];
+  allowed_accounts_configured?: boolean;
+  scopes?: string[];
+  capabilities?: Record<string, boolean>;
+  write_scopes_on_token?: string[];
+  recent_files?: Section<MsFile>;
+  sites?: Section<MsSite>;
+  teams?: Section<MsTeam>;
+  events?: Section<MsEvent>;
 };
 
-const box: React.CSSProperties = {
-  border: "1px solid var(--border, #e5e5e5)",
-  borderRadius: 10,
-  padding: "10px 12px",
-  minWidth: 0,
-};
+const box: React.CSSProperties = { border: "1px solid var(--border, #e5e5e5)", borderRadius: 10, padding: "10px 12px", minWidth: 0 };
+const head: React.CSSProperties = { fontWeight: 600, fontSize: 12.5, marginBottom: 6 };
+const row: React.CSSProperties = { fontSize: 12, padding: "3px 0", display: "flex", gap: 6, alignItems: "baseline", minWidth: 0 };
+const linkBtn: React.CSSProperties = { background: "none", border: 0, padding: 0, color: "var(--accent, #2563eb)", cursor: "pointer", fontSize: 12, textAlign: "left" };
+const fmt = (d?: string) => (d ? d.slice(0, 16).replace("T", " ") : "");
 
-/** Live data from the signed-in user's own Microsoft 365 tenant (SharePoint, OneDrive, Teams, Calendar). */
+function asList<T>(r: Listish<T>): { items: T[]; skipped: string | null } {
+  return Array.isArray(r) ? { items: r, skipped: null } : { items: r.items || [], skipped: r.skipped || null };
+}
+
+function Skip({ text }: { text: string | null | undefined }) {
+  return text ? <div className="muted" style={{ fontSize: 11.5, fontStyle: "italic" }}>{text}</div> : null;
+}
+
+/** Live Microsoft 365 for the signed-in account only (delegated Graph v1.0). Ids come from Graph, never from config. */
 export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "m365" | "teams" }) {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<MsFile[] | null>(null);
-  const [channels, setChannels] = useState<Record<string, MsChannel[]>>({});
+  const [hits, setHits] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
+  const [drives, setDrives] = useState<Record<string, { items: MsDrive[]; skipped: string | null }>>({});
+  const [path, setPath] = useState<{ drive_id: string; item_id: string; name: string }[]>([]);
+  const [children, setChildren] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
+  const [channels, setChannels] = useState<Record<string, { items: MsChannel[]; skipped: string | null }>>({});
+  const [channel, setChannel] = useState<MsChannel | null>(null);
+  const [chanFiles, setChanFiles] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
+  const [chanMsgs, setChanMsgs] = useState<{ items: MsMessage[]; skipped: string | null } | null>(null);
+  const [cite, setCite] = useState("");
+  const [citeLabel, setCiteLabel] = useState("");
+  const [doc, setDoc] = useState<DocumentInspectResult | null>(null);
+  const [docLoading, setDocLoading] = useState(false);
+
+  const fail = (e: unknown, fallback: string) => setError(e instanceof Error ? e.message : fallback);
 
   const load = useCallback(() => {
     setError("");
@@ -45,13 +72,57 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
     load();
   }, [load]);
 
+  async function openSource(c: string | null | undefined, label: string) {
+    if (!c) return;
+    setCite(c);
+    setCiteLabel(label);
+    setDocLoading(true);
+    try {
+      setDoc(await apiGet<DocumentInspectResult>(`/api/document/inspect?cite=${encodeURIComponent(c)}`, actor.user_id));
+    } catch (e) {
+      setDoc({ allowed: false, resource: label, reason: e instanceof Error ? e.message : "Could not open this source.", fallback_owner: "the file owner in SharePoint" });
+    } finally {
+      setDocLoading(false);
+    }
+  }
+
   async function runSearch(e: React.FormEvent) {
     e.preventDefault();
     if (!query.trim()) return;
     try {
-      setHits(await apiGet<MsFile[]>(`/api/m365/search?q=${encodeURIComponent(query.trim())}`, actor.user_id));
+      setHits(asList(await apiGet<Listish<MsFile>>(`/api/m365/search?q=${encodeURIComponent(query.trim())}`, actor.user_id)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Search failed.");
+      fail(err, "Search failed.");
+    }
+  }
+
+  async function toggleSite(siteId: string) {
+    if (drives[siteId]) {
+      const next = { ...drives };
+      delete next[siteId];
+      setDrives(next);
+      return;
+    }
+    try {
+      const res = asList(await apiGet<Listish<MsDrive>>(`/api/m365/drives?site_id=${encodeURIComponent(siteId)}`, actor.user_id));
+      setDrives({ ...drives, [siteId]: res });
+    } catch (err) {
+      fail(err, "Could not load document libraries.");
+    }
+  }
+
+  async function browse(next: { drive_id: string; item_id: string; name: string }[]) {
+    setPath(next);
+    if (!next.length) {
+      setChildren(null);
+      return;
+    }
+    const cur = next[next.length - 1];
+    try {
+      const q = `drive_id=${encodeURIComponent(cur.drive_id)}${cur.item_id ? `&item_id=${encodeURIComponent(cur.item_id)}` : ""}`;
+      setChildren(asList(await apiGet<Listish<MsFile>>(`/api/m365/children?${q}`, actor.user_id)));
+    } catch (err) {
+      fail(err, "Could not open folder.");
     }
   }
 
@@ -63,11 +134,20 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
       return;
     }
     try {
-      const res = await apiGet<MsChannel[]>(`/api/m365/channels?team_id=${encodeURIComponent(teamId)}`, actor.user_id);
+      const res = asList(await apiGet<Listish<MsChannel>>(`/api/m365/channels?team_id=${encodeURIComponent(teamId)}`, actor.user_id));
       setChannels({ ...channels, [teamId]: res });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load channels.");
+      fail(err, "Could not load channels.");
     }
+  }
+
+  async function openChannel(c: MsChannel) {
+    setChannel(c);
+    setChanFiles(null);
+    setChanMsgs(null);
+    const q = `team_id=${encodeURIComponent(c.team_id)}&channel_id=${encodeURIComponent(c.id)}`;
+    apiGet<Listish<MsFile>>(`/api/m365/channel/files?${q}`, actor.user_id).then((r) => setChanFiles(asList(r))).catch((e) => fail(e, "Could not load channel files."));
+    apiGet<Listish<MsMessage>>(`/api/m365/channel/messages?${q}`, actor.user_id).then((r) => setChanMsgs(asList(r))).catch((e) => fail(e, "Could not load channel messages."));
   }
 
   if (!data && !error) {
@@ -78,105 +158,196 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
     return (
       <div style={{ ...box, margin: "10px 16px" }} className="row">
         <div style={{ flex: 1, fontSize: 12.5 }}>
-          <b>Live Microsoft 365 not connected.</b>{" "}
+          <b>Live Microsoft 365 is not connected in this session.</b>{" "}
           <span className="muted">
             {data.configured
-              ? "Sign in with Microsoft to read your real SharePoint, OneDrive and Teams data."
-              : "Add your Entra ID app (tenant, client ID, secret) to .env to enable Microsoft sign-in."}
+              ? "Sign in with Microsoft to read the SharePoint, OneDrive and Teams data your own account can open."
+              : "Microsoft sign-in isn't configured on the backend yet."}
           </span>
         </div>
         {data.configured && (
           <a className="btn btn-primary" style={{ fontSize: 12 }} href={microsoftLoginHref()}>
-            Connect Microsoft account
+            Sign in with Microsoft
           </a>
         )}
       </div>
     );
   }
 
-  const fmt = (d?: string) => (d ? d.slice(0, 16).replace("T", " ") : "");
-  const files = hits ?? data?.recent_files ?? [];
+  const fileRow = (f: MsFile, onFolder?: () => void) => (
+    <div key={`${f.drive_id}:${f.id}`} style={row}>
+      <span aria-hidden>{f.is_folder ? "📁" : "📄"}</span>
+      {f.is_folder && onFolder ? (
+        <button type="button" style={linkBtn} onClick={onFolder}>{f.name}</button>
+      ) : (
+        <button type="button" style={linkBtn} title="Open in source viewer" onClick={() => openSource(f.cite, f.name)}>{f.name}</button>
+      )}
+      <span className="muted" style={{ whiteSpace: "nowrap" }}>· {fmt(f.modified)}</span>
+      {f.web_url && <a className="muted" href={f.web_url} target="_blank" rel="noreferrer" title="Open in Microsoft 365">↗</a>}
+    </div>
+  );
+
+  const files = hits ?? { items: data?.recent_files?.items ?? [], skipped: data?.recent_files?.skipped ?? null };
+  const caps = data?.capabilities || {};
 
   return (
     <div style={{ margin: "10px 16px", display: "grid", gap: 10 }}>
-      <div className="row" style={{ gap: 8, fontSize: 12.5 }}>
-        <span className="badge ok">Live · Microsoft Graph</span>
+      <div className="row" style={{ gap: 8, fontSize: 12.5, flexWrap: "wrap" }}>
+        <span className="badge ok">Live · Microsoft Graph v1.0 · delegated</span>
         <span className="muted" style={{ flex: 1 }}>
-          Signed in as <b>{data?.me?.name}</b> ({data?.me?.email})
+          Signed in as <b>{actor.email || actor.name}</b> · role {actor.role} · read-only · {Object.entries(caps).filter(([, v]) => v).map(([k]) => k.replace("_", " ")).join(", ") || "profile only"}
         </span>
         <button type="button" className="btn" style={{ fontSize: 12 }} onClick={load}>Refresh</button>
       </div>
+      {(data?.write_scopes_on_token?.length ?? 0) > 0 && (
+        <div className="badge warn" style={{ padding: "6px 10px" }}>
+          The token also carries write permissions ({data!.write_scopes_on_token!.join(", ")}). This app never uses them; ask IT to remove them for a strictly read-only grant.
+        </div>
+      )}
       {error && <div className="badge bad" style={{ padding: "6px 10px" }}>{error}</div>}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10 }}>
         {focus === "m365" && (
           <>
             <div style={box}>
               <form onSubmit={runSearch} className="row" style={{ gap: 6, marginBottom: 8 }}>
-                <input
-                  className="input"
-                  style={{ flex: 1, fontSize: 12.5 }}
-                  placeholder="Search SharePoint & OneDrive files..."
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
+                <input className="input" style={{ flex: 1, fontSize: 12.5 }} placeholder="Search SharePoint & OneDrive files..." value={query} onChange={(e) => setQuery(e.target.value)} />
                 <button className="btn" type="submit" style={{ fontSize: 12 }}>Search</button>
-                {hits && (
-                  <button className="btn" type="button" style={{ fontSize: 12 }} onClick={() => setHits(null)}>Clear</button>
-                )}
+                {hits && <button className="btn" type="button" style={{ fontSize: 12 }} onClick={() => setHits(null)}>Clear</button>}
               </form>
-              <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 6 }}>{hits ? `Results (${hits.length})` : "Recent files"}</div>
-              {files.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files found.</div>}
-              {files.slice(0, 12).map((f) => (
-                <div key={f.id} style={{ fontSize: 12, padding: "3px 0" }}>
-                  {f.is_folder ? "📁 " : "📄 "}
-                  <a href={f.web_url} target="_blank" rel="noreferrer">{f.name}</a>
-                  <span className="muted"> · {fmt(f.modified)}{f.modified_by ? ` · ${f.modified_by}` : ""}</span>
-                </div>
-              ))}
+              <div style={head}>{hits ? `Results (${hits.items.length})` : "Recent files"}</div>
+              <Skip text={files.skipped} />
+              {!files.skipped && files.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files found.</div>}
+              {files.items.slice(0, 15).map((f) => fileRow(f))}
             </div>
+
             <div style={box}>
-              <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 6 }}>SharePoint sites ({data?.sites?.length ?? 0})</div>
-              {(data?.sites || []).slice(0, 12).map((s) => (
-                <div key={s.id} style={{ fontSize: 12, padding: "3px 0" }}>
-                  <a href={s.web_url} target="_blank" rel="noreferrer">{s.name}</a>
+              <div style={head}>SharePoint sites ({data?.sites?.items.length ?? 0})</div>
+              <Skip text={data?.sites?.skipped || data?.sites?.error} />
+              {(data?.sites?.items || []).slice(0, 20).map((s) => (
+                <div key={s.id}>
+                  <div style={row}>
+                    <button type="button" className="btn" style={{ fontSize: 11.5, padding: "1px 7px" }} onClick={() => toggleSite(s.id)}>{drives[s.id] ? "▾" : "▸"}</button>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.name}</span>
+                    {s.web_url && <a className="muted" href={s.web_url} target="_blank" rel="noreferrer">↗</a>}
+                  </div>
+                  {drives[s.id] && (
+                    <div style={{ paddingLeft: 26 }}>
+                      <Skip text={drives[s.id].skipped} />
+                      {drives[s.id].items.map((d) => (
+                        <div key={d.id} style={row}>
+                          <span aria-hidden>🗂</span>
+                          <button type="button" style={linkBtn} onClick={() => browse([{ drive_id: d.id, item_id: "", name: `${s.name} › ${d.name}` }])}>{d.name}</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
+
+            {path.length > 0 && (
+              <div style={{ ...box, gridColumn: "1 / -1" }}>
+                <div className="row" style={{ gap: 4, fontSize: 12, marginBottom: 6, flexWrap: "wrap" }}>
+                  {path.map((p, i) => (
+                    <span key={`${p.drive_id}:${p.item_id}`}>
+                      {i > 0 && " › "}
+                      <button type="button" style={linkBtn} onClick={() => browse(path.slice(0, i + 1))}>{p.name}</button>
+                    </span>
+                  ))}
+                  <button type="button" className="btn" style={{ fontSize: 11.5, marginLeft: "auto" }} onClick={() => browse([])}>Close</button>
+                </div>
+                {!children && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
+                <Skip text={children?.skipped} />
+                {children && !children.skipped && children.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>This folder is empty.</div>}
+                {children?.items.map((f) =>
+                  fileRow(f, () => browse([...path, { drive_id: f.drive_id || path[path.length - 1].drive_id, item_id: f.id, name: f.name }]))
+                )}
+              </div>
+            )}
           </>
         )}
 
         {focus === "teams" && (
-          <div style={box}>
-            <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 6 }}>Your Teams ({data?.teams?.length ?? 0})</div>
-            {(data?.teams || []).map((t) => (
-              <div key={t.id} style={{ fontSize: 12, padding: "3px 0" }}>
-                <button type="button" className="btn" style={{ fontSize: 11.5, padding: "2px 8px" }} onClick={() => toggleTeam(t.id)}>
-                  {channels[t.id] ? "▾" : "▸"} {t.name}
-                </button>
-                {channels[t.id]?.map((c) => (
-                  <div key={c.id} style={{ paddingLeft: 22 }}>
-                    # <a href={c.web_url} target="_blank" rel="noreferrer">{c.name}</a>
+          <>
+            <div style={box}>
+              <div style={head}>Your Teams ({data?.teams?.items.length ?? 0})</div>
+              <Skip text={data?.teams?.skipped || data?.teams?.error} />
+              {(data?.teams?.items || []).map((t) => (
+                <div key={t.id} style={{ fontSize: 12, padding: "3px 0" }}>
+                  <button type="button" className="btn" style={{ fontSize: 11.5, padding: "2px 8px" }} onClick={() => toggleTeam(t.id)}>
+                    {channels[t.id] ? "▾" : "▸"} {t.name}
+                  </button>
+                  {channels[t.id] && (
+                    <div style={{ paddingLeft: 22 }}>
+                      <Skip text={channels[t.id].skipped} />
+                      {channels[t.id].items.map((c) => (
+                        <div key={c.id} style={row}>
+                          #
+                          <button type="button" style={linkBtn} onClick={() => openChannel(c)}>{c.name}</button>
+                          {c.membership && c.membership !== "standard" && <span className="badge" style={{ fontSize: 10 }}>{c.membership}</span>}
+                          <button type="button" className="muted" style={{ ...linkBtn, color: "inherit" }} title="Open in source viewer" onClick={() => openSource(c.cite, `${t.name} › ${c.name}`)}>⧉</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>Private 1:1 and group chats are never read.</div>
+            </div>
+
+            {channel && (
+              <div style={box}>
+                <div className="between" style={head}>
+                  <span># {channel.name}</span>
+                  <button type="button" className="btn" style={{ fontSize: 11.5 }} onClick={() => setChannel(null)}>Close</button>
+                </div>
+                <div style={{ fontWeight: 600, fontSize: 12, margin: "6px 0 4px" }}>Channel files</div>
+                {!chanFiles && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
+                <Skip text={chanFiles?.skipped} />
+                {chanFiles && !chanFiles.skipped && chanFiles.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files.</div>}
+                {chanFiles?.items.slice(0, 15).map((f) => fileRow(f))}
+                <div style={{ fontWeight: 600, fontSize: 12, margin: "10px 0 4px" }}>Recent messages</div>
+                {!chanMsgs && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
+                <Skip text={chanMsgs?.skipped} />
+                {chanMsgs?.items.slice(0, 10).map((m) => (
+                  <div key={m.id} style={{ fontSize: 12, padding: "4px 0", borderTop: "1px solid var(--line, #eee)" }}>
+                    <span className="muted">{fmt(m.created)}</span> {m.subject && <b>{m.subject} · </b>}
+                    {m.text.slice(0, 280)}
                   </div>
                 ))}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
 
         <div style={box}>
-          <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 6 }}>Upcoming meetings</div>
-          {(data?.events || []).length === 0 && <div className="muted" style={{ fontSize: 12 }}>No upcoming events.</div>}
-          {(data?.events || []).map((ev, i) => (
-            <div key={i} style={{ fontSize: 12, padding: "3px 0" }}>
-              <b>{fmt(ev.start)}</b> {ev.subject} <span className="muted">· {ev.organizer}</span>
-              {ev.join_url && (
-                <> · <a href={ev.join_url} target="_blank" rel="noreferrer">Join</a></>
-              )}
+          <div style={head}>Upcoming meetings (7 days)</div>
+          <Skip text={data?.events?.skipped || data?.events?.error} />
+          {!data?.events?.skipped && (data?.events?.items || []).length === 0 && <div className="muted" style={{ fontSize: 12 }}>No upcoming events.</div>}
+          {(data?.events?.items || []).map((ev, i) => (
+            <div key={i} style={row}>
+              <b>{fmt(ev.start)}</b> <span>{ev.subject}</span>
+              {ev.web_url && <a className="muted" href={ev.web_url} target="_blank" rel="noreferrer">↗</a>}
             </div>
           ))}
         </div>
       </div>
+
+      {cite && (
+        <DocumentInspectorPane
+          actor={actor}
+          selectedCite={citeLabel}
+          docData={doc}
+          loading={docLoading}
+          onInspectCite={(c) => openSource(c, c)}
+          onStateChanged={() => undefined}
+          onClose={() => {
+            setCite("");
+            setDoc(null);
+          }}
+        />
+      )}
     </div>
   );
 }
