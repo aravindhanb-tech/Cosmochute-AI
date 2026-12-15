@@ -1,4 +1,3 @@
-"""SpaceX-Pattern Decoupled Microsoft Graph (SharePoint/Teams OAuth) Connector Lambda."""
 from typing import Any
 
 from backend.connectors import ms_graph

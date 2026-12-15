@@ -1,4 +1,3 @@
-"""Comprehensive end-to-end verification of the unified Company AI Agentic OS."""
 import json
 import sys
 from pathlib import Path

@@ -1,8 +1,3 @@
-"""Run eval/questions.csv through ask() and write eval/results.md.
-
-    python eval/run_eval.py             # uses Gemini if GEMINI_API_KEY is set
-    python eval/run_eval.py --offline   # never uses Gemini
-"""
 import csv
 import json
 import sys

@@ -1,4 +1,3 @@
-"""Turn PDF, Word (.docx), and Excel (.xlsx) documents into sections and table rows."""
 import re
 import xml.etree.ElementTree as ET
 import zipfile

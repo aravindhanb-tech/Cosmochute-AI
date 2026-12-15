@@ -1,4 +1,3 @@
-"""Stateless Reasoning Compute: AWS Bedrock (Claude / Nova) + Deterministic Checked Replay."""
 import json
 import re
 from typing import Any

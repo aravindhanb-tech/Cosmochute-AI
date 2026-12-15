@@ -1,8 +1,3 @@
-"""Load the pack into an in-memory SQLite database.
-
-It is rebuilt on every run (about 50 ms for this pack), so it can never be out of
-date with data/ and docs/. `python build_db.py` prints what got loaded.
-"""
 import csv
 import sqlite3
 from pathlib import Path

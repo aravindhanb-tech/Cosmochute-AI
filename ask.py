@@ -1,8 +1,3 @@
-"""Answer a question about the Kestrel KR-1 from the data a user is allowed to see.
-
-    python ask.py --user u_anika "What is the verification method for KR-PWR-042?"
-    python ask.py --user u_anika          (chat mode: keep asking until 'exit')
-"""
 import argparse
 import difflib
 import json

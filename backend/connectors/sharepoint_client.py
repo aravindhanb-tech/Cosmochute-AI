@@ -1,4 +1,3 @@
-"""Live Microsoft SharePoint (Graph API) Client & Webhook Subscription Handler."""
 import hashlib
 import json
 import time

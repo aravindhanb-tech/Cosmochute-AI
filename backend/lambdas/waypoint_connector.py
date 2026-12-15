@@ -1,4 +1,3 @@
-"""SpaceX-Pattern Decoupled WayPoint Connector Lambda (Direct API + user_id/project RBAC)."""
 from typing import Any
 
 from backend.connectors import waypoint

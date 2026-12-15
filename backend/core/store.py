@@ -1,4 +1,3 @@
-"""Persistent state store, SQLite Agentic OS database, and SHA-256 immutable audit ledger."""
 import hashlib
 import json
 import shutil

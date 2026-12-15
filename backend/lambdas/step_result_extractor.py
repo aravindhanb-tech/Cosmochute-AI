@@ -1,4 +1,3 @@
-"""Step Functions Task 4: Composite result.ok Joiner & Scrubbed Trace Extractor Lambda."""
 from typing import Any
 
 from backend.core import memorable_engine, store

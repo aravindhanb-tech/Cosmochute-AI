@@ -1,4 +1,3 @@
-"""AWS Step Functions Harness: Ask Mode (Pull) + Continuous Planning & Push Mode (EventBridge)."""
 import re
 import time
 import uuid

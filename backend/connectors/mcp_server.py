@@ -1,7 +1,3 @@
-"""Native MCP (Model Context Protocol) JSON-RPC 2.0 Server for Comet Lab + Memorable tools.
-
-Supports both HTTP POST /api/mcp and standalone stdio transport (`python -m backend.connectors.mcp_server`).
-"""
 import json
 import sys
 from typing import Any

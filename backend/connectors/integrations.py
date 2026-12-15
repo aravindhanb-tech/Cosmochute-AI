@@ -1,4 +1,3 @@
-"""Post-release integration hooks across AI index, Teams, WayPoint, GitLab, and Memorable."""
 import csv
 
 from backend.connectors import gitflow, gitlab_client, teams_client

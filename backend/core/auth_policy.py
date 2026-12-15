@@ -1,4 +1,3 @@
-"""Fail-Closed Microsoft Account / Entra ID JWT Policy Enforcement & Identity Mapping."""
 import base64
 import hashlib
 import json

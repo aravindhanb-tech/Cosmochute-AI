@@ -1,4 +1,3 @@
-"""Step Functions Task 2: <60 ms Cascading Recall & Chained Graph Assembly Lambda."""
 from typing import Any
 
 from backend.core import memorable_engine, store

@@ -1,4 +1,3 @@
-"""Visual Node-Based Workflow Automations: CRUD, Live Execution, and Chat Creation."""
 import json
 import re
 import time

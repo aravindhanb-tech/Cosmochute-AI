@@ -1,4 +1,3 @@
-"""Run the 4 Cloud Verification Benchmarks & Fail-Closed RBAC Audit on the Agentic OS."""
 import json
 import sys
 from pathlib import Path

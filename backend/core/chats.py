@@ -1,4 +1,3 @@
-"""Persistent per-user Chat History (create, list, update messages, rename, pin, delete, clear by time range)."""
 from datetime import datetime, timedelta
 import json
 import uuid

@@ -1,4 +1,3 @@
-"""AWS API Gateway HTTP API Lambda Handler (mirrored 1:1 with backend/server.py)."""
 import json
 from typing import Any
 

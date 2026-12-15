@@ -1,4 +1,3 @@
-"""Per-user connected workspace apps using account credentials + extensible future tools registry."""
 import json
 import re
 import uuid

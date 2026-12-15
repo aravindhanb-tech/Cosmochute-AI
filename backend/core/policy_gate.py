@@ -1,4 +1,3 @@
-"""Fail-Closed Policy Gate: Entra ID SSO + WayPoint RBAC + Team Spaces ACL + Human Governance."""
 import re
 from dataclasses import dataclass
 from typing import Iterable

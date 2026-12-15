@@ -1,4 +1,3 @@
-"""Live GitLab REST API Client (Idempotent Issue Creation) + X-Gitlab-Token Webhook Handler."""
 import hmac
 import json
 from typing import Any

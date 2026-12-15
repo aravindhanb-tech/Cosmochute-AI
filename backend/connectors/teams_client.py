@@ -1,4 +1,3 @@
-"""Live Microsoft Teams Adaptive Card Publisher & Verified Action Callback Handler."""
 from typing import Any
 
 from backend.connectors import ms_graph, waypoint_client, workflow

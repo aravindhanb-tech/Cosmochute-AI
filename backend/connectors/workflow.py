@@ -1,4 +1,3 @@
-"""SharePoint / Power Automate Multi-Stage Approval Workflow with Two-Step Diff Inspection."""
 import csv
 import re
 import shutil

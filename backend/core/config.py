@@ -1,4 +1,3 @@
-"""Unified configuration and runtime mode resolution (Local Mode vs Live Connectors vs AWS Bedrock)."""
 import os
 from dataclasses import dataclass
 from pathlib import Path

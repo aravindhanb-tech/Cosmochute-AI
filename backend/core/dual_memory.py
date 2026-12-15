@@ -1,8 +1,3 @@
-"""Comet Lab Dual-Horizon Memory: separates slow-changing Durable Facts from real-time Live Context.
-
-Locally backed by SQLite FTS5 (built fresh for pack fidelity) + persistent state/agentic_os.db.
-In AWS production, swaps cleanly to Amazon Aurora PostgreSQL Serverless v2 + pgvector + RLS.
-"""
 import csv
 import json
 import sqlite3

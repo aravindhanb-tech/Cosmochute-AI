@@ -1,4 +1,3 @@
-"""Step Functions Task 3: Zero-LLM Checked Replay or AWS Bedrock Planner Bridge Lambda."""
 from typing import Any
 
 from backend.core import planner_harness, store

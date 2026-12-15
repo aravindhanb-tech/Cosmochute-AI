@@ -1,4 +1,3 @@
-"""Step Functions Task 1: Fail-Closed Policy Gate Lambda."""
 from typing import Any
 
 from backend.core import policy_gate, store

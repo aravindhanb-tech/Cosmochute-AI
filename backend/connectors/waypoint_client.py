@@ -1,14 +1,3 @@
-"""Live WayPoint Connector Client (API v4.0.0 Parity) + Webhook Receiver.
-
-Mirrors the FastAPI + PostgreSQL WayPoint backend architecture:
-  - Auth: POST /auth/login (HS256 JWT Bearer) or WAYPOINT_SERVICE_TOKEN
-  - Read: GET /projects, /projects/{id}/tree, /projects/{id}/requirements,
-          /projects/{id}/interfaces, /projects/{id}/change-requests, /auth/me/allocations
-  - Write (admin & se_lead only): POST /projects/{id}/change-requests (CRN deviation/waiver),
-          POST /requirements/{id}/comments
-Note: Per WayPoint v4.0.0, requirements are read-only in UI (updated via Excel import)
-and CRNs do not yet have a remote approval/status endpoint.
-"""
 import hashlib
 import hmac
 import json

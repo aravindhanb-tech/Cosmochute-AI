@@ -1,4 +1,3 @@
-"""Role-Based Authentication & Signed Session Tokens backed by DB (`auth_users` table)."""
 import base64
 import hashlib
 import hmac

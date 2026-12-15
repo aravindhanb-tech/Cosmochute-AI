@@ -1,4 +1,3 @@
-"""GitLab connector: protected main, CODEOWNERS, CI checks, and downstream config issues."""
 import fnmatch
 import re
 from typing import Any

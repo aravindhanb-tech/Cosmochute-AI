@@ -1,15 +1,3 @@
-"""Optional Gemini layer. Used only when GEMINI_API_KEY is set.
-
-Two calls per question:
-  1. keywords(): the question alone goes to Gemini and comes back as search terms,
-     so odd wording ("how heavy can it be") still finds the right rows. No pack data
-     is sent in this call.
-  2. answer(): Gemini gets the question plus the passages this user is already allowed
-     to see, and must answer only from them, citing [S1], [S2]...
-
-Any failure (no network, bad key, odd reply) returns None and ask.py falls back to
-the offline answer.
-"""
 import json
 import os
 import re

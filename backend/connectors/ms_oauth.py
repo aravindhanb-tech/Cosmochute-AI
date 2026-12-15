@@ -1,14 +1,3 @@
-"""Microsoft Entra ID sign-in (OAuth 2.0 auth code + PKCE) and delegated Microsoft Graph access.
-
-Flow:
-  1. Browser -> GET /api/auth/microsoft/login        -> 302 to login.microsoftonline.com
-  2. Microsoft -> GET /api/auth/callback?code&state   -> tokens exchanged server-side
-  3. Backend  -> 302 to the UI with a one-time `ms_code` (never the token itself)
-  4. UI       -> POST /api/auth/microsoft/exchange    -> Cosmo session token + user
-
-The Microsoft access/refresh tokens stay on the backend (memory + gitignored state/),
-keyed by the Cosmo user_id, and are used for live SharePoint / OneDrive / Teams reads.
-"""
 import base64
 import hashlib
 import json

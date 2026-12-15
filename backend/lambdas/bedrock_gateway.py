@@ -1,4 +1,3 @@
-"""Boeing-Pattern Centralized AWS Bedrock Gateway Lambda (Policy-Gated + Zero-Retention)."""
 from typing import Any
 
 from backend.core import bedrock_reasoner, policy_gate, store

@@ -1,4 +1,3 @@
-"""Shared connector transport: Contract Envelopes, retries, idempotency keys, and safe redirect downloads."""
 import hashlib
 import json
 import time

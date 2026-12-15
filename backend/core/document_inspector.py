@@ -1,4 +1,3 @@
-"""RBAC-checked Document Inspector for Split-Screen Web UI (Levels 1, 2, and 3)."""
 import csv
 import json
 import re

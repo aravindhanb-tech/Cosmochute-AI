@@ -1,4 +1,3 @@
-"""AWS EventBridge Cron & SharePoint/WayPoint Webhook Lambda Handler."""
 from typing import Any
 
 from backend.core import planner_harness, store

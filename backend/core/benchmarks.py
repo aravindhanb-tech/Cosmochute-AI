@@ -1,4 +1,3 @@
-"""4 Cloud Verification Benchmarks & Fail-Closed RBAC Audit (Slides 7 & 8)."""
 import json
 import uuid
 from typing import Any

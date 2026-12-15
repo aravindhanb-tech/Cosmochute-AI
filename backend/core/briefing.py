@@ -1,4 +1,3 @@
-"""Always-On 24/7 Agent Briefing, Booked-Call Capture (All-Day / Any-Time) & 4-Layer Memory Prep."""
 import uuid
 from datetime import datetime
 from typing import Any

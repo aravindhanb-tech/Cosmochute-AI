@@ -1,9 +1,3 @@
-"""Memorable 4-Layer Procedural Memory Engine:
-1. Scrubbed Trace Capture (strips confidential payloads before shared persistence)
-2. Zero-LLM Workflow Synthesis (extracts deterministic preconditions -> steps -> postconditions)
-3. Procedure Graph Assembly (chains workflows & prunes >15% hub artifacts)
-4. ~60 ms Cascading Recall (exact -> lexical -> semantic vector) + Checked Replay + result.ok Joiner
-"""
 import hashlib
 import json
 import math

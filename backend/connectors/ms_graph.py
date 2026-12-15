@@ -1,4 +1,3 @@
-"""Microsoft Graph Connector: Teams Adaptive Cards, Scoped Team Spaces & SharePoint Sync."""
 import uuid
 from typing import Any
 
