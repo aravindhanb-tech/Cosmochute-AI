@@ -41,6 +41,7 @@ import {
 } from "./AppIcons";
 import { ArtifactInspectorPane } from "./ArtifactInspectorPane";
 import { DocumentInspectorPane } from "./DocumentInspectorPane";
+import { ActionReviewCard } from "./ActionReviewCard";
 
 function userInitials(name: string): string {
   const words = name.replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/);
@@ -49,14 +50,22 @@ function userInitials(name: string): string {
 }
 
 function renderFormattedText(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, i) =>
-    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
-      <strong key={i}>{part.slice(2, -2)}</strong>
-    ) : (
-      <span key={i}>{part}</span>
-    )
-  );
+  // Bold (**x**) and https links ([label](https://...)) only; everything else stays plain text.
+  const parts = text.split(/(\*\*[^*]+\*\*|\[[^\]\n]{1,300}\]\(https:\/\/[^)\s]+\))/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    }
+    const link = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(part);
+    if (link) {
+      return (
+        <a key={i} href={link[2]} target="_blank" rel="noopener noreferrer" className="cite-link">
+          {link[1]}
+        </a>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
 }
 
 const TOOL_SCOPE_META: Record<string, { label: string; short: string; mention: string; hint: string }> = {
@@ -78,6 +87,18 @@ function readFileAsBase64(file: File): Promise<{ data: string; previewUrl?: stri
     };
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
+  });
+}
+
+const LIVE_APP_SOURCE = /^(teams|outlook|github|gh|calendar|chat):/i;
+
+/** Sources are only real documents (files, specs, ICDs, WayPoint items), never live app lookups. */
+function docSources(res: AskResponse): string[] {
+  return (res.sources || []).filter((src) => {
+    if (LIVE_APP_SOURCE.test(src)) return false;
+    const card = res.source_cards?.find((c) => c.cite === src);
+    const kind = `${card?.tool_id || ""} ${card?.kind || ""}`.toLowerCase();
+    return !/(teams|github|calendar|outlook)/.test(kind);
   });
 }
 
@@ -399,6 +420,8 @@ export function AskAndPlanConsole({
           message: clean,
           tool_scope: "all",
           use_llm: true,
+          tz_offset_min: new Date().getTimezoneOffset(),
+        tz_offset_min: new Date().getTimezoneOffset(),
           attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
         });
         const finalMsgs: ChatMessage[] = [...nextWithUser, { who: "bot", res }];
@@ -430,6 +453,7 @@ export function AskAndPlanConsole({
         message: clean,
         tool_scope: targetTool,
         use_llm: true,
+        tz_offset_min: new Date().getTimezoneOffset(),
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
       });
       setSplitToolMessages((prev) => ({
@@ -452,7 +476,7 @@ export function AskAndPlanConsole({
       return (
         <>
           <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-            Company Split Workspace · {actor.role}
+            Split workspace
           </div>
 
           <div style={{ display: "grid", gap: 8 }}>
@@ -786,6 +810,7 @@ export function AskAndPlanConsole({
         message: clean,
         tool_scope: activeScope,
         use_llm: true,
+        tz_offset_min: new Date().getTimezoneOffset(),
         attachments: [],
       });
       if (res.data_mode) {
@@ -814,7 +839,7 @@ export function AskAndPlanConsole({
         allowed: false,
         resource: cite,
         reason: e instanceof Error ? e.message : "You don't have access to this document. Ask the owner.",
-        fallback_owner: "CEO / Leadership (@ceo) or Systems / AI Engineer (@ai)",
+        fallback_owner: "the document owner in SharePoint",
       });
     } finally {
       setDocLoading(false);
@@ -845,10 +870,9 @@ export function AskAndPlanConsole({
     return (
       <>
         {res.tool_steps && res.tool_steps.length > 0 && (
-          <details className="claude-trace" open>
+          <details className="claude-trace">
             <summary className="muted" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
-              Ran {res.tool_steps.length} check{res.tool_steps.length === 1 ? "" : "s"} · {res.recall_ms} ms
-              {res.zero_llm_replay ? " · Verified" : ""}
+              {Array.from(new Set(res.tool_steps.map((s) => s.tool))).join(", ")} · {(res.recall_ms / 1000).toFixed(1)} s
             </summary>
             <div style={{ marginTop: 6 }}>
               {res.tool_steps.map((st) => (
@@ -881,8 +905,8 @@ export function AskAndPlanConsole({
                         View source
                       </button>
                     )}
-                    <span className="mono muted" style={{ fontSize: 11 }}>
-                      {st.duration_ms}ms
+                    <span className="muted" style={{ fontSize: 11 }}>
+                      {st.detail}
                     </span>
                   </div>
                 </div>
@@ -893,9 +917,9 @@ export function AskAndPlanConsole({
 
         {res.special_state === "access_restricted" && (
           <div className="card card-bad" style={{ marginBottom: 8 }}>
-            <div className="badge bad" style={{ marginBottom: 6 }}>Access restricted</div>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>
-              You don&apos;t have access to this document. Ask the owner.
+            <div className="badge bad" style={{ marginBottom: 6 }}>Not available</div>
+            <div style={{ fontSize: 14, lineHeight: 1.55 }}>
+              {res.answer ? renderFormattedText(res.answer) : "You don\u2019t have access to this. Ask the owner."}
             </div>
             {res.fallback_owner && (
               <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
@@ -958,6 +982,8 @@ export function AskAndPlanConsole({
           </div>
         )}
 
+        {res.os_action && res.os_action.tier !== "READ" && <ActionReviewCard action={res.os_action} />}
+
         {res.artifact && (
           <div className="artifact-launch-card">
             <div style={{ minWidth: 0 }}>
@@ -975,11 +1001,11 @@ export function AskAndPlanConsole({
           </div>
         )}
 
-        {res.sources && res.sources.length > 0 && (
+        {docSources(res).length > 0 && (
           <div style={{ marginTop: 10 }}>
             <div className="sources-bar" style={{ marginTop: 0 }}>
               <span className="sources-label">Sources:</span>
-              {res.sources.map((src) => {
+              {docSources(res).map((src) => {
                 const card = res.source_cards?.find((c) => c.cite === src);
                 const whoTag = card?.approved_by || card?.changed_by || card?.owner || "";
                 return (
@@ -1054,6 +1080,7 @@ export function AskAndPlanConsole({
         message: displayPrompt,
         tool_scope: activeScope,
         use_llm: true,
+        tz_offset_min: new Date().getTimezoneOffset(),
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
       });
       if (res.data_mode) {
@@ -1496,7 +1523,7 @@ export function AskAndPlanConsole({
               className="claude-input"
               placeholder={
                 selectedScope === "all"
-                  ? `Ask Cosmo Assistant or paste multi-line text (${actor.role})...`
+                  ? "Ask Cosmo Assistant anything…"
                   : `Ask directly inside ${scopeMeta.label} or paste text...`
               }
               value={input}
@@ -1974,7 +2001,7 @@ export function AskAndPlanConsole({
                     className="claude-input"
                     placeholder={
                       splitToolId === "chat"
-                        ? `Ask Cosmo Assistant in 2nd window (${actor.role})...`
+                        ? "Ask Cosmo Assistant in this window…"
                         : `Ask directly inside ${TOOL_SCOPE_META[splitToolId]?.label || splitToolId} or paste text...`
                     }
                     value={splitMiniInput}

@@ -283,3 +283,53 @@ create table if not exists calendar_events (
     auto_prepared boolean not null default true,
     created_at    timestamptz not null default now()
 );
+
+-- ============================================================================
+-- Company AI OS v1 (backend/aios): ontology, governed index, gate approvals, drafts, skills.
+-- Same shapes as the local SQLite tables in backend/aios/db.py.
+-- ============================================================================
+create table if not exists aios_objects (
+  obj_id text primary key, obj_type text not null, source text not null, external_ref text not null,
+  title text not null default '', status text not null default '', revision text not null default '',
+  content_hash text not null default '', data_class text not null default 'general', url text not null default '',
+  attrs jsonb not null default '{}', updated_at timestamptz not null default now()
+);
+create index if not exists ix_aios_objects_type on aios_objects(obj_type);
+
+create table if not exists aios_links (
+  src text not null, dst text not null, rel text not null, evidence text not null default '',
+  source text not null default '', created_at timestamptz not null default now(), primary key (src, dst, rel)
+);
+create index if not exists ix_aios_links_dst on aios_links(dst);
+
+create table if not exists aios_chunks (
+  chunk_id text primary key, source text not null, source_ref text not null, doc_id text not null, title text not null,
+  revision text not null, release_status text not null, data_class text not null, allowed_groups text[] not null,
+  section text not null default '', text text not null, url text not null default '',
+  embedding vector(1024), tsv tsvector generated always as (to_tsvector('english', title || ' ' || section || ' ' || text)) stored,
+  content_hash text not null, indexed_at timestamptz not null default now()
+);
+create index if not exists ix_aios_chunks_tsv on aios_chunks using gin(tsv);
+create index if not exists ix_aios_chunks_vec on aios_chunks using hnsw (embedding vector_cosine_ops);
+create index if not exists ix_aios_chunks_acl on aios_chunks using gin(allowed_groups);
+-- Pre-retrieval filter (always in the WHERE clause, before ranking):
+--   where release_status = 'released' and allowed_groups && $role_groups
+
+create table if not exists aios_approvals (
+  approval_id text primary key, tool text not null, actor_id text not null, role_key text not null,
+  params jsonb not null, preview jsonb not null, diff_hash text not null, idem_key text not null unique,
+  status text not null, inspected_at timestamptz, inspected_hash text, approved_at timestamptz, result jsonb,
+  created_at timestamptz not null default now(), expires_at timestamptz not null
+);
+
+create table if not exists aios_drafts (
+  draft_id text primary key, tool text not null, actor_id text not null, sandbox text not null,
+  payload jsonb not null, result jsonb not null, created_at timestamptz not null default now()
+);
+
+create table if not exists aios_skills (
+  skill_id text primary key, name text not null, trigger text not null, steps jsonb not null,
+  owner text not null, owner_role text not null, expires_at timestamptz not null,
+  verified_runs int not null default 0, failed_runs int not null default 0,
+  status text not null default 'candidate', created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);

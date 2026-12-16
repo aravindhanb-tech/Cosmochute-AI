@@ -135,7 +135,16 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"Unknown MCP tool: {name}")
 
 
-def handle_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
+def _all_tools() -> list[dict[str, Any]]:
+    from backend.aios import gate
+
+    return gate.mcp_tools() + MCP_TOOLS
+
+
+def handle_jsonrpc(payload: dict[str, Any], actor_id: str | None = None) -> dict[str, Any]:
+    """MCP JSON-RPC. The actor is always the authenticated caller (never taken from arguments).
+    Gate tools run with provenance 'model': READ runs, DRAFT/WRITE are refused by the gate, because an
+    MCP client may have read untrusted text. Approvals happen only in the Mission Control UI."""
     req_id = payload.get("id")
     method = payload.get("method", "")
     params = payload.get("params", {}) or {}
@@ -147,9 +156,18 @@ def handle_jsonrpc(payload: dict[str, Any]) -> dict[str, Any]:
                 "capabilities": {"tools": {}},
             }
         elif method == "tools/list":
-            result = {"tools": MCP_TOOLS}
+            result = {"tools": _all_tools()}
         elif method == "tools/call":
-            out = call_tool(params["name"], params.get("arguments", {}))
+            from backend.aios import gate, untrusted
+
+            if not actor_id:
+                raise PermissionError("Authentication required")
+            args = dict(params.get("arguments", {}) or {})
+            args.pop("actor_id", None)
+            if params["name"] in gate.REGISTRY:
+                out = gate.invoke(actor_id, params["name"], args, provenance=untrusted.MODEL)
+            else:
+                out = call_tool(params["name"], {**args, "actor_id": actor_id})
             result = {"content": [{"type": "text", "text": json.dumps(out, indent=2)}], "structuredContent": out}
         else:
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}

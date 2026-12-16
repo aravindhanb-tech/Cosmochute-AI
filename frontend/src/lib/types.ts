@@ -100,6 +100,9 @@ export interface SourceCardRef {
   cite: string;
   label: string;
   kind: string;
+  url?: string;
+  revision?: string;
+  section?: string;
   tool_id?: string;
   tool_name?: string;
   owner?: string;
@@ -353,7 +356,35 @@ export interface ArtifactSpec {
   summary_note?: string;
 }
 
+export interface GateApproval {
+  approval_id: string;
+  tool: string;
+  tier: "WRITE";
+  status: "staged" | "inspected" | "committed" | "rejected" | "expired" | "failed" | "blocked";
+  idem_key: string;
+  title?: string;
+  target?: string;
+  summary?: [string, string][];
+  warnings?: string[];
+  blocked?: string | null;
+  expires_in: number;
+  diff?: string;
+  diff_hash?: string;
+  result?: Record<string, unknown>;
+}
+
+export interface OsAction {
+  tool: string;
+  tier: "READ" | "DRAFT" | "WRITE";
+  principal: string;
+  status: string;
+  summary: string;
+  approval?: GateApproval | null;
+  draft?: Record<string, unknown> | null;
+}
+
 export interface AskResponse {
+  os_action?: OsAction | null;
   type: "text" | "approvals" | "blocked_fallback" | "workflow" | "draft_action";
   special_state?: "dont_know" | "access_restricted" | "draft_action";
   topic_owner?: string;
@@ -825,3 +856,22 @@ export interface ToolHistoryItem {
 }
 
 
+
+/** /api/aios/tools/live: real tool availability from the live token, plus the hash-chained execution log. */
+export interface LiveToolsStatus {
+  identity: Record<string, unknown>;
+  scopes: string[] | null;
+  scope_source: string;
+  connectors: Record<string, { state: string; detail: string }>;
+  tools: {
+    name: string;
+    tier: "READ" | "DRAFT" | "WRITE";
+    source: string;
+    description: string;
+    state: string;
+    missing?: { part: string; permission: string }[];
+    detail?: string;
+    label?: string;
+  }[];
+  activity: { at: string; kind: string; tool: string; label?: string; summary?: string; decision: string; detail: string; hash: string }[];
+}

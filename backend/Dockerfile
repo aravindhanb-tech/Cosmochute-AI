@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py ask.py synonyms.csv ./
+COPY app.py synonyms.csv ./
 COPY backend ./backend
 COPY data ./data
 RUN mkdir -p docs/drafts

@@ -391,6 +391,19 @@ def users() -> list[dict[str, Any]]:
     return json.loads((DATA_DIR / "users.json").read_text("utf-8"))["users"]
 
 
+def primary_role_id() -> str:
+    """The role used for system-initiated work (webhooks, scheduled checks): the first primary role."""
+    for u in users():
+        if u.get("is_primary_role"):
+            return u["user_id"]
+    raise KeyError("no primary role configured in data/users.json")
+
+
+def approvers_for(stage: str) -> list[str]:
+    """Role ids allowed to sign off `stage` (from can_approve_stages; nothing hard-coded)."""
+    return [u["user_id"] for u in users() if u.get("is_primary_role") and stage in (u.get("can_approve_stages") or [])]
+
+
 def user(user_id: str) -> dict[str, Any]:
     for u in users():
         if u["user_id"] == user_id:
@@ -541,5 +554,5 @@ def reset() -> None:
         seed_tracked_parameters()
         seed_auth_users()
         seed_default_workflows()
-        append_audit("system", "platform", "reset", "workspace", "ALLOW", "Reset workspace to baseline Kestrel KR-1 + Agentic OS seed")
+        append_audit("system", "platform", "reset", "workspace", "ALLOW", "Reset workspace")
         emit("audit", "Reset Agentic OS to clean baseline pack and seeded procedure graph")

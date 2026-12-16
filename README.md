@@ -2,7 +2,7 @@
 
 A unified, zero-Docker **Company AI Agentic OS** combining **Comet Lab's** enterprise tool-action & Dual-Horizon Memory model with **Memorable's** 4-layer procedural memory and continuous Step Functions planning—built on **Vercel (Next.js 16 + React 19)** and **AWS Serverless (API Gateway, Lambda, Step Functions, EventBridge, Aurora PostgreSQL + pgvector, Bedrock)**.
 
-All Kestrel KR-1 engineering pack data, CLI tooling (`ask.py`), 20-question QA eval (`eval/run_eval.py`), multi-stage approvals, and the GitHub integration (PRs, issues, Actions CI/CD) are consolidated into this single repository.
+Everything shown comes from your connected tools (Microsoft 365, Teams, SharePoint, GitHub, WayPoint). There is no demo data, no sample files and no Cosmo role system.
 
 ---
 
@@ -15,16 +15,19 @@ All Kestrel KR-1 engineering pack data, CLI tooling (`ask.py`), 20-question QA e
 | **Planning Harness** | `backend/core/planner_harness.py` | AWS Step Functions (`infra/aws/state_machine.asl.json`) |
 | **Dual-Horizon & Graph Store** | SQLite FTS5 + `state/agentic_os.db` (128-dim vector + RLS views) | Amazon Aurora PostgreSQL Serverless v2 + `pgvector` (`infra/aws/schema_aurora_pgvector.sql`) |
 | **Stateless Reasoning** | Zero-LLM Checked Replay + optional Gemini / Bedrock | AWS Bedrock (Claude / Nova over PrivateLink) |
-| **Direct Tool Connectors** | WayPoint (`REQ-089`, `CR-302`), Teams/SharePoint, GitHub, MCP JSON-RPC | WayPoint API, Microsoft Graph, GitHub REST API + Webhooks, MCP Servers |
+| **Direct Tool Connectors** | WayPoint, Teams/SharePoint, GitHub, MCP JSON-RPC | WayPoint API, Microsoft Graph, GitHub REST API + Webhooks, MCP Servers |
 
 ---
 
-## Role-Based Team Spaces (Fail-Closed RBAC)
+## Permissions come from your connected tools
 
-1. **`role_3d_cad` — 3D / CAD Design Engineer** (`Vercel Mission Control + SharePoint`): Uploads `Housing_v4.step` or `KR-ICD-MECH-001_RevD.docx`; triggers EventBridge drift detection.
-2. **`role_systems_ai` — Systems / AI Engineer** (`CLI + Vercel Plan Console`): Inspects chained plan graphs, live diffs (`CR-302`), and executes two-step `Inspect Diff -> Approve` sign-offs.
-3. **`role_intern` — Engineering Intern** (`Microsoft Teams + Scoped Team Space`): Queries assigned assembly specs & fastener torques; restricted `ORCHID` and vendor pricing fail closed and point to CEO / Lead.
-4. **`role_ceo` — CEO / Leadership** (`Teams Executive Brief + Vercel Goal View`): Tracks milestone risks, escalations, vendor pricing, and final approvals without low-level CAD/code noise.
+Cosmo has no roles of its own. You sign in once with your Microsoft work account (only accounts in `MICROSOFT_ALLOWED_ACCOUNTS`), and every tool decides what you can do with its own permissions:
+
+- **GitHub**: your token's repository permission. Read lets you comment and open issues; triage lets you close or reopen; write lets you merge, re-run workflows and open fix pull requests. GitHub's branch protection and review rules still apply.
+- **Microsoft 365 / Teams / SharePoint**: the delegated permissions your tenant admin consented to, plus each site's and channel's own access list.
+- **WayPoint**: the connected WayPoint account.
+
+Cosmo still refuses unknown identities and AI-agent sign-offs, records every action in the SHA-256 audit ledger, and asks you to confirm each change after showing a preview.
 
 ---
 
@@ -37,7 +40,7 @@ docker compose up -d --build
 Then open **http://localhost:3000**.
 
 ### Sign-in
-Use **Sign in with Microsoft**. Only accounts listed in `MICROSOFT_ALLOWED_ACCOUNTS` can sign in, and each is mapped to one Cosmo role by `MICROSOFT_ROLE_MAP` (see *Microsoft 365 Integration* below). There are no static demo accounts or passwords; the roles in `data/users.json` hold permissions only.
+Use **Sign in with Microsoft**. Only accounts listed in `MICROSOFT_ALLOWED_ACCOUNTS` can sign in (see *Microsoft 365 Integration* below). There are no demo accounts, passwords or Cosmo roles: what you can read and change comes from each connected tool (Microsoft Graph delegated permissions and SharePoint/Teams access, your GitHub repository permission, the WayPoint account).
 
 ### Option B — Run Locally Without Docker
 
@@ -54,28 +57,22 @@ npm run dev
 ```
 Or run `./run.ps1` (or double-click `run.bat`) on Windows. Open **http://localhost:3000**.
 
-### 2. Systems / AI Engineer CLI
+### 2. CLI
 ```bash
-python backend/cli.py --role role_systems_ai
+python backend/cli.py
 # or one-shot:
-python backend/cli.py --role role_systems_ai --ask "What is the ORCHID payload mass allocation?"
-```
-
-### 3. Legacy Kestrel KR-1 CLI & Evaluation Suite
-```bash
-python ask.py --user u_anika "What is the verification method for KR-PWR-042?"
-python eval/run_eval.py --offline
+python backend/cli.py --ask "What changed in the last CI run?"
 python eval/run_agentic_benchmarks.py
 ```
 
 ---
 
-## 5-Minute Walkthrough
+## Getting started
 
-1. **Ask & Fail-Closed RBAC**: Switch to `Engineering Intern`, ask `"What torque for wheel hub bolts?"` (answered with `0` LLM tokens via Checked Replay), then ask `"What is the vendor pricing for housing CNC machining?"` (fail-closed fallback pointing to CEO / Leadership).
-2. **Continuous Background Drift (`Housing_v4.step`)**: Open **Continuous Drift Loop** and click **Simulate Housing_v4.step Upload**. EventBridge + Step Functions detects `+45.0 g` mass drift and `-2.5 C` thermal margin gap against WayPoint `REQ-089` and pre-stages **`CR-302`**.
-3. **Two-Step Human Governance**: Switch to `Systems / AI Engineer`, open **Approvals & Diffs**, click **1. Inspect Diff**, then **2. Approve & Commit to WayPoint**. `CR-302` commits, opens a downstream GitHub sync issue in the connected repository, and compounds into Memorable's shared procedure graph.
-4. **4 Cloud Benchmarks**: Open **Benchmarks & Audit** and click **Run 4 Cloud Benchmarks** to verify token/tool savings, zero-LLM replay rate, continuous drift accuracy, and 0-leak RBAC with a valid SHA-256 audit hash chain.
+1. **Sign in** with your Microsoft work account. Teams, SharePoint and your calendar load live from Microsoft Graph.
+2. **GitHub**: open the GitHub space to see live pull requests, issues and Actions runs. Use **Diagnose & fix** on a failed run, or **Work on it** on a PR or issue. Every change shows a preview and runs only after you confirm.
+3. **Uploads**: upload a STEP model or a document revision. The CAD check uses only values in the file and WayPoint; if something is missing, it says so and stages nothing.
+4. **Benchmarks & Audit**: measures your own recorded runs and verifies the SHA-256 audit chain.
 
 ---
 
@@ -101,7 +98,6 @@ Sign-in is Microsoft Entra ID with the OAuth 2.0 authorization-code flow and PKC
 | `MICROSOFT_TENANT_ID` / `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Single-tenant app registration. The id_token's tenant, audience, issuer and nonce are checked. |
 | `MICROSOFT_REDIRECT_URI` | Must equal the app's *Web* redirect URI (local: `http://localhost:3000/api/auth/callback`). |
 | `MICROSOFT_ALLOWED_ACCOUNTS` | Accounts that may sign in (UPN or Entra object id). **Empty = nobody.** |
-| `MICROSOFT_ROLE_MAP` | `account=role_id` pairs. The backend still enforces the role's groups fail-closed. |
 | `MICROSOFT_LOGIN_SCOPES` | Leave empty. The app then requests `https://graph.microsoft.com/.default`, which returns exactly the delegated permissions IT consented to. |
 | `SESSION_SECRET` (`TOKEN_ENCRYPTION_KEY`) | Signs Cosmo session tokens and seals Microsoft tokens at rest with AES-GCM. Without `cryptography`, tokens stay in memory only. |
 
@@ -153,6 +149,6 @@ GitHub is the only source-control integration. Everything is read live from the 
 **One-time repository setup** (*Settings*):
 1. **Environments → `production`**: add required reviewers. This is the human sign-off before every deploy.
 2. **Variables**: `AWS_DEPLOY_ROLE_ARN`, `AWS_REGION`, `SAM_STACK_NAME`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`. Each deploy job is skipped until its variables exist.
-3. **Secrets**: `COSMO_GITHUB_TOKEN` and `COSMO_GITHUB_WEBHOOK_SECRET`, plus `COSMO_MICROSOFT_CLIENT_SECRET`, `COSMO_MICROSOFT_ALLOWED_ACCOUNTS`, `COSMO_MICROSOFT_ROLE_MAP`, `COSMO_MICROSOFT_WEBHOOK_CLIENT_STATE` and `COSMO_SESSION_SECRET` (all passed to the Lambdas), and `VERCEL_TOKEN`. Variables: also `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_REDIRECT_URI` and `FRONTEND_URL`. GitHub reserves the `GITHUB_` prefix for secrets, hence the `COSMO_` names.
+3. **Secrets**: `COSMO_GITHUB_TOKEN` and `COSMO_GITHUB_WEBHOOK_SECRET`, plus `COSMO_MICROSOFT_CLIENT_SECRET`, `COSMO_MICROSOFT_ALLOWED_ACCOUNTS`, `COSMO_MICROSOFT_WEBHOOK_CLIENT_STATE` and `COSMO_SESSION_SECRET` (all passed to the Lambdas), and `VERCEL_TOKEN`. Variables: also `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_REDIRECT_URI` and `FRONTEND_URL`. GitHub reserves the `GITHUB_` prefix for secrets, hence the `COSMO_` names.
 4. **Branch protection on `main`**: require the `CI` jobs and `cosmo/thread-check` status checks.
 

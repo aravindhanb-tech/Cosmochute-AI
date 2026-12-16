@@ -30,7 +30,7 @@ from backend.connectors import github_checks
 from backend.connectors.common import idempotency_key
 from backend.core.config import get_config
 from backend.core.dual_memory import record_live_event
-from backend.core.store import append_audit, claim_event_idempotency, emit, record_event_idempotency_result
+from backend.core.store import append_audit, claim_event_idempotency, emit, primary_role_id, record_event_idempotency_result
 
 STATUS_CONTEXT = "cosmo/thread-check"
 PR_CHECK_ACTIONS = {"opened", "synchronize", "reopened", "edited", "ready_for_review"}
@@ -551,7 +551,7 @@ def _notify_pipeline(run: dict[str, Any], action: str) -> dict[str, Any]:
                 title=f"GitHub Actions failed: {r.get('name')}",
                 summary=f"{label} concluded {r.get('conclusion')}. {r.get('html_url') or ''}",
                 action_ref={"type": "github_run", "id": str(r.get("id")), "url": r.get("html_url")},
-                target_role="role_systems_ai",
+                target_role=primary_role_id(),
             )
     else:
         emit("github", f"Actions: {label} {action or r.get('status')}", url=r.get("html_url"))
@@ -578,7 +578,17 @@ API_GET: dict[str, Any] = {
     "/api/github/actions/workflows": lambda q: list_workflows(),
     "/api/github/activity": lambda q: list_activity(int(q.get("limit", 30))),
     "/api/github/codeowners": lambda q: codeowners_view(),
+    # Detail reads for in-tool actions (live; the assistant uses the same data to explain failures).
+    "/api/github/pr": lambda q: _actions().pr_detail(q.get("number")),
+    "/api/github/run": lambda q: _actions().run_detail(q.get("run_id")),
+    "/api/github/file": lambda q: _actions().file_at(q.get("path", ""), q.get("ref") or None),
 }
+
+
+def _actions():
+    from backend.connectors import github_actions
+
+    return github_actions
 
 
 def api_get(actor_id: str, path: str, q: dict[str, Any]) -> dict[str, Any]:

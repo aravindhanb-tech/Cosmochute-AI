@@ -12,6 +12,7 @@ from backend.core.store import (
     append_audit,
     claim_event_idempotency,
     emit,
+    primary_role_id,
     record_event_idempotency_result,
     user,
 )
@@ -56,7 +57,7 @@ def _api(method: str, path: str, body: dict[str, Any] | None = None, extra: dict
 
 
 def _project_map() -> dict[str, str]:
-    """WAYPOINT_PROJECT_MAP='PRJ-KR1=<uuid>,PRJ-ORCHID=<uuid>' -> {alias: uuid}."""
+    """WAYPOINT_PROJECT_MAP='ALIAS=<uuid>,ALIAS2=<uuid>' -> {alias: uuid}."""
     out: dict[str, str] = {}
     for pair in get_config().waypoint_project_map.split(","):
         if "=" in pair:
@@ -66,7 +67,7 @@ def _project_map() -> dict[str, str]:
 
 
 def _resolve_project(project_id: str) -> str:
-    """Translate a Cosmo project alias (PRJ-KR1) to the WayPoint project UUID; UUIDs pass through."""
+    """Translate a Cosmo project alias to the WayPoint project UUID; UUIDs pass through."""
     return _project_map().get(project_id, project_id)
 
 
@@ -87,7 +88,7 @@ def _flatten(reqs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def check_project_member(actor_id: str, project_id: str = "PRJ-KR1") -> bool:
+def check_project_member(actor_id: str, project_id: str = "") -> bool:
     """Verify the project exists for the service account via GET /projects on live WayPoint, else local RBAC."""
     actor = user(actor_id)
     cfg = get_config()
@@ -100,17 +101,18 @@ def check_project_member(actor_id: str, project_id: str = "PRJ-KR1") -> bool:
     return False
 
 
-def get_requirement(req_id: str, actor_id: str, project_id: str = "PRJ-KR1") -> dict[str, Any] | None:
+def get_requirement(req_id: str, actor_id: str, project_id: str = "") -> dict[str, Any] | None:
     """Fetch a requirement from live WayPoint (`GET /projects/{id}/requirements`) or local fallback.
 
     Live mode searches the given project first, then every mapped project, and fails closed when the
-    requirement lives in a project whose access group the actor lacks (e.g. ORCHID -> restricted).
+    requirement lives in a project whose access group the actor lacks (listed in WAYPOINT_RESTRICTED_PROJECTS).
     """
     ident = policy_gate.resolve_identity(actor_id)
     cfg = get_config()
     if cfg.waypoint_api_live:
-        first = _resolve_project(project_id)
-        candidates = [first] + [u for u in _project_map().values() if u != first]
+        mapped = list(_project_map().values())
+        first = _resolve_project(project_id) if project_id else (mapped[0] if mapped else "")
+        candidates = [p for p in [first] + [u for u in mapped if u != first] if p]
         for pid in candidates:
             status, res = _api("GET", f"/projects/{pid}/requirements")
             if status != 200 or not isinstance(res, list):
@@ -135,13 +137,11 @@ def create_crn(
     requirement_id: str,
     change_type: str = "deviation",
     reason: str = "",
-    project_id: str = "PRJ-KR1",
+    project_id: str = "",
 ) -> dict[str, Any]:
-    """Create a Deviation or Waiver CRN (`POST /projects/{id}/change-requests`) as admin/se_lead."""
+    """Create a Deviation or Waiver CRN (`POST /projects/{id}/change-requests`). WayPoint itself
+    enforces whether the connected account may do this (a 403 comes back as-is)."""
     cfg = get_config()
-    wp_role = local_wp.wp_role_for(actor_id)
-    if wp_role not in ("admin", "se_lead"):
-        raise PermissionError(f"WayPoint RBAC ({wp_role}): only admin or se_lead can create CRNs.")
     if cfg.waypoint_api_live:
         key = idempotency_key("waypoint_crn", project_id, requirement_id, change_type, reason[:64])
         pid = _resolve_project(project_id)
@@ -163,10 +163,10 @@ def create_draft_cr(actor_id: str, payload: dict[str, Any], idem_key: str | None
     """Create CRN in live WayPoint (`POST /projects/{id}/change-requests`) or pre-stage locally."""
     cfg = get_config()
     if cfg.waypoint_api_live:
-        project_id = str(payload.get("project_id") or "PRJ-KR1")
+        project_id = str(payload.get("project_id") or "")
         return create_crn(
             actor_id=actor_id,
-            requirement_id=str(payload.get("req_id") or payload.get("requirement_id") or "REQ-089"),
+            requirement_id=str(payload.get("req_id") or payload.get("requirement_id") or ""),
             change_type=str(payload.get("change_type") or "deviation"),
             reason=str(payload.get("reason") or payload.get("title") or "Deviation flagged by Cosmo Assistant"),
             project_id=project_id,
@@ -224,23 +224,27 @@ def handle_webhook(headers: dict[str, Any], raw_body: bytes) -> dict[str, Any]:
     if not is_new:
         return {"ok": True, "deduplicated": True, "prior": prior}
 
-    actor_id = str(payload.get("actor_id") or "role_3d_cad")
-    req_id = str(payload.get("req_id", "REQ-089"))
+    actor_id = str(payload.get("actor_id") or primary_role_id())
+    req_id = str(payload.get("req_id", ""))
     envelope = make_contract_envelope(
         source="waypoint",
         actor_id=actor_id,
-        project_scope=str(payload.get("project_id") or "PRJ-KR1"),
+        project_scope=str(payload.get("project_id") or ""),
         clearance_tier=str(payload.get("access_group") or "general"),
         resource_id=req_id,
         approval_required=True,
         payload=payload,
     )
-    res = planner_harness.run_continuous_critic(
-        actor_id=actor_id,
-        trigger_type="cad_upload",
-        artifact_name=str(payload.get("artifact", "Housing_v4.step")),
-    )
-    record_event_idempotency_result(ev_hash, {"staged_cr": res.get("staged_cr", {}).get("cr_id")})
+    if payload.get("artifact") and payload.get("step_content"):
+        res = planner_harness.run_continuous_critic(
+            actor_id=actor_id,
+            trigger_type="cad_upload",
+            artifact_name=str(payload["artifact"]),
+            step_content=str(payload["step_content"]),
+        )
+    else:
+        res = {"ok": True, "staged_cr": None, "message": "Event recorded; no CAD file attached to check."}
+    record_event_idempotency_result(ev_hash, {"staged_cr": (res.get("staged_cr") or {}).get("cr_id")})
     append_audit(actor_id, "waypoint_webhook", "ingest_event", envelope["resource_id"], "ALLOW", f"Webhook {event_id} processed")
     emit("waypoint", f"Live WayPoint event {payload.get('event_type', 'requirement_updated')} processed for {envelope['resource_id']}")
     return {"ok": True, "deduplicated": False, "envelope": envelope, "critic": res}

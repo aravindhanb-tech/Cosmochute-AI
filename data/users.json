@@ -1,199 +1,31 @@
 {
+  "_comment": "One principal: the signed-in Microsoft account. Cosmo adds no roles of its own; what you can see and do comes from each connected tool's permissions (GitHub repository permission, Microsoft 365 delegated permissions and SharePoint/Teams access, WayPoint account).",
   "users": [
     {
-      "user_id": "role_systems_ai",
-      "name": "Systems / AI Engineer",
-      "role": "Systems / AI Engineer",
-      "team_space": "space_systems_ai",
-      "team_space_label": "Systems & AI Control Plane",
-      "primary_interface": "CLI + Web Control Console",
-      "entra_role": "Systems.AI.Engineer",
-      "waypoint_role": "Approver",
+      "user_id": "me",
+      "name": "Signed-in account",
+      "role": "Signed-in account",
+      "team_space": "space_all",
+      "team_space_label": "All spaces",
+      "primary_interface": "Web Control Console + CLI",
+      "entra_role": "",
+      "waypoint_role": "",
       "groups": [
-        "general",
-        "restricted",
         "cad",
         "engineering",
-        "systems"
-      ],
-      "can_approve_stages": [
-        "Systems review",
-        "WayPoint CR sign-off"
-      ],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_3d_cad",
-      "name": "CAD & Mechanical Engineer (System 1)",
-      "role": "CAD & Mechanical Engineer (System 1)",
-      "team_space": "space_cad_mech",
-      "team_space_label": "CAD & Mechanical Engineering",
-      "primary_interface": "Web Console + SharePoint",
-      "entra_role": "CAD.Design.Engineer",
-      "waypoint_role": "Author",
-      "groups": [
-        "general",
-        "cad",
-        "engineering"
-      ],
-      "can_approve_stages": [
-        "Mechanical review"
-      ],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_system2",
-      "name": "Avionics & Power Engineer (System 2)",
-      "role": "Avionics & Power Engineer (System 2)",
-      "team_space": "space_systems_ai",
-      "team_space_label": "Systems & AI Control Plane",
-      "primary_interface": "Web Console + WayPoint",
-      "entra_role": "Systems.Avionics.Engineer",
-      "waypoint_role": "Approver",
-      "groups": [
-        "general",
-        "cad",
-        "engineering",
-        "systems"
-      ],
-      "can_approve_stages": [
-        "Systems review",
-        "WayPoint CR sign-off"
-      ],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_system3",
-      "name": "Integration & Test Engineer (System 3)",
-      "role": "Integration & Test Engineer (System 3)",
-      "team_space": "space_cad_mech",
-      "team_space_label": "CAD & Mechanical Engineering",
-      "primary_interface": "Microsoft Teams + Web Console",
-      "entra_role": "Test.Integration.Engineer",
-      "waypoint_role": "Viewer",
-      "groups": [
-        "general",
-        "engineering"
-      ],
-      "can_approve_stages": [],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_ceo",
-      "name": "CEO / Leadership",
-      "role": "CEO / Leadership",
-      "team_space": "space_executive",
-      "team_space_label": "Executive Goals & Governance",
-      "primary_interface": "Teams Executive Brief + Web Console",
-      "entra_role": "Executive.CEO",
-      "waypoint_role": "FinalApprover",
-      "groups": [
-        "general",
-        "restricted",
-        "vendor_pricing",
         "exec_strategy",
-        "engineering",
-        "systems"
-      ],
-      "can_approve_stages": [
-        "Final sign-off",
-        "WayPoint CR sign-off"
-      ],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_cto",
-      "name": "CTO / Chief Architect",
-      "role": "CTO / Chief Architect",
-      "team_space": "space_executive",
-      "team_space_label": "Executive Goals & Governance",
-      "primary_interface": "CLI + Web Control Console",
-      "entra_role": "Executive.CTO",
-      "waypoint_role": "FinalApprover",
-      "groups": [
         "general",
         "restricted",
-        "cad",
-        "engineering",
         "systems",
-        "exec_strategy"
+        "vendor_pricing"
       ],
       "can_approve_stages": [
         "Systems review",
-        "Final sign-off",
-        "WayPoint CR sign-off"
+        "Mechanical review",
+        "WayPoint CR sign-off",
+        "Final sign-off"
       ],
       "is_primary_role": true
-    },
-    {
-      "user_id": "role_coo",
-      "name": "COO / Operations",
-      "role": "COO / Operations",
-      "team_space": "space_executive",
-      "team_space_label": "Executive Goals & Governance",
-      "primary_interface": "Teams Operations + Web Console",
-      "entra_role": "Executive.COO",
-      "waypoint_role": "FinalApprover",
-      "groups": [
-        "general",
-        "vendor_pricing",
-        "exec_strategy",
-        "engineering"
-      ],
-      "can_approve_stages": [
-        "Final sign-off",
-        "WayPoint CR sign-off"
-      ],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "role_intern",
-      "name": "Engineering Intern",
-      "role": "Engineering Intern",
-      "team_space": "space_intern_scoped",
-      "team_space_label": "Scoped Assembly Team Space",
-      "primary_interface": "Microsoft Teams + Scoped Team Space",
-      "entra_role": "Engineering.Intern",
-      "waypoint_role": "Viewer",
-      "groups": [
-        "general",
-        "intern_subsystem"
-      ],
-      "can_approve_stages": [],
-      "is_primary_role": true
-    },
-    {
-      "user_id": "u_anika",
-      "name": "Anika Rao (Legacy Eval)",
-      "role": "Mechanical Engineer",
-      "team_space": "space_cad_mech",
-      "team_space_label": "CAD & Mechanical Engineering",
-      "primary_interface": "CLI / Eval",
-      "entra_role": "CAD.Design.Engineer",
-      "waypoint_role": "Author",
-      "groups": [
-        "general"
-      ],
-      "can_approve_stages": [],
-      "is_primary_role": false
-    },
-    {
-      "user_id": "u_rahul",
-      "name": "Rahul Menon (Legacy Eval)",
-      "role": "Payload Systems Lead",
-      "team_space": "space_systems_ai",
-      "team_space_label": "Systems & AI Control Plane",
-      "primary_interface": "CLI / Eval",
-      "entra_role": "Systems.AI.Engineer",
-      "waypoint_role": "Approver",
-      "groups": [
-        "general",
-        "restricted"
-      ],
-      "can_approve_stages": [
-        "Systems review"
-      ],
-      "is_primary_role": false
     }
   ]
 }

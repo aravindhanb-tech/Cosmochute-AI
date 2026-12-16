@@ -620,8 +620,7 @@ export function MissionControlApp() {
     try {
       await apiPost("/api/critic/trigger", {
         user: actor.user_id,
-        trigger_type: "cad_upload",
-        artifact: "Housing_v4.step",
+        trigger_type: "eventbridge_cron",
       });
       await refresh(actor.user_id);
     } finally {

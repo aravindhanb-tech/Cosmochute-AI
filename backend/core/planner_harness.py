@@ -1,3 +1,4 @@
+import os
 import re
 import time
 import uuid
@@ -7,11 +8,11 @@ from typing import Any
 from backend.connectors import github_client, ms_graph, waypoint, workflow
 from backend.core import bedrock_reasoner, dual_memory, memorable_engine, policy_gate
 from backend.core.config import SAMPLES_DIR, STATE_DIR
-from backend.core.store import append_audit, emit, load, now, save, update_tracked_parameter, user
+from backend.core.store import append_audit, emit, load, now, primary_role_id, save, update_tracked_parameter, user
 from backend.qa.readers import read_document
 
-REQ_ID = re.compile(r"\b(?:KR-[A-Z]{2,4}-\d{3}|REQ-\d{3})\b", re.I)
-DOC_ID = re.compile(r"\bKR-[A-Z]{2,4}-[A-Z]{2,5}-\d{3}\b", re.I)
+REQ_ID = re.compile(r"\b(?:[A-Z]{2,6}-[A-Z]{2,6}-\d{3,}|REQ-\d{3,})\b", re.I)
+DOC_ID = re.compile(r"\b[A-Z]{2,6}-[A-Z]{2,6}-[A-Z]{2,6}-\d{3,}\b", re.I)
 ITEM_ID = re.compile(r"\bF-\d{2}\b", re.I)
 APPROVAL_WORDS = re.compile(r"\b(pending|approval|approvals|waiting for me|my queue|to review|daily brief|today's brief|hourly brief|morning brief)\b", re.I)
 EXEC_BRIEF_WORDS = re.compile(r"\b(milestone|design freeze|freeze|blocker|risk|executive brief|schedule drift|cr-302)\b", re.I)
@@ -91,7 +92,7 @@ def _build_composable_artifact(ident: Any, question: str, effective_scope: str) 
         })
     return {
         "artifact_id": f"ART-{uuid.uuid4().hex[:6].upper()}",
-        "title": "Kestrel KR-1 Parameter & Risk Matrix",
+        "title": "Parameter & Risk Matrix",
         "subtitle": f"Live WayPoint & ICD telemetry scoped to {ident.role} ({len(rows)} tracked parameters)",
         "kind": "matrix",
         "columns": ["Baseline", "Current", "Limit", "Margin Status"],
@@ -435,18 +436,12 @@ def _exact_lookup(db: dual_memory.ScopedConnection, question: str, groups: tuple
     exact: list[tuple[str, str | None]] = []
 
     for r in dict.fromkeys(req_ids):
-        if r == "REQ-089":
-            wp = dual_memory.load_waypoint_state()
-            wr = next((x for x in wp.get("requirements", []) if x["req_id"] == "REQ-089" and x.get("access_group", "general") in groups), None)
-            if wr:
-                exact.append(
-                    (
-                        f"REQ-089 ({wr['title']}): Baseline mass {wr['baseline_mass_g']} g "
-                        f"(max {wr['max_mass_g']} g); min thermal margin +{wr['min_thermal_margin_c']} C "
-                        f"(current +{wr['current_thermal_margin_c']} C).",
-                        f"WayPoint REQ-089 Rev {wr['revision']}",
-                    )
-                )
+        # Live WayPoint requirement (whatever WayPoint returns; no hard-coded requirement ids).
+        wp = dual_memory.load_waypoint_state()
+        wr = next((x for x in wp.get("requirements", []) if str(x.get("req_id", "")).upper() == r), None)
+        if wr:
+            text = wr.get("shall_statement") or wr.get("text") or wr.get("description") or ""
+            exact.append((f"{r} ({wr.get('title', '')}): {text}".strip(), f"WayPoint {r} Rev {wr.get('revision', '')}".strip()))
             continue
 
         rows = db.execute(
@@ -548,7 +543,7 @@ def _scoped_fts_and_semantic_search(
         return [(d, c) for cov, _, d, c in scored[:3] if cov >= best - 0.05]
 
     # Semantic vector fallback inside permitted my_search view only (never sees restricted rows).
-    # Never bypass FTS rejection when an unknown uppercase entity (e.g. ORCHID) is absent from this user's view.
+    # Never bypass FTS rejection when an unknown uppercase entity (e.g. a program code name) is absent from this user's view.
     upper_entities = [w.lower() for w in re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", cleaned)]
     if any(not hits_for.get(ent) for ent in upper_entities):
         return []
@@ -610,9 +605,9 @@ def _build_source_cards(sources: list[str]) -> list[dict[str, str]]:
             tool_id = "waypoint"
             tool_name = "WayPoint"
             kind = "WayPoint"
-            linked_cr = cr_by_id.get("CR-302") if "REQ-089" in cite.upper() else None
+            linked_cr = next((c for c in cr_by_id.values() if m_req and c.get("req_id", "").upper() == m_req.group(0).upper()), None)
             owner = "Systems Engineering"
-            changed_by = linked_cr.get("staged_by", "CAD & Mechanical Engineer (System 1)") if linked_cr else "Systems Engineering"
+            changed_by = linked_cr.get("staged_by", "") if linked_cr else "WayPoint"
             approved_by = (linked_cr.get("approved_by") or linked_cr.get("inspected_by") or "Pending Approval") if linked_cr else "Systems Engineering"
         elif "SOP" in cite or "VND" in cite or "EXEC" in cite:
             tool_id = "m365"
@@ -979,10 +974,12 @@ def run_ask_mode(
     attachments: list[dict[str, Any]] | None = None,
     tool_scope: str = "all",
 ) -> dict[str, Any]:
-    """Run the pipeline, then (for @All) attach live Microsoft 365 documents to the digital thread."""
+    """Run the pipeline. Documents that were not used to answer are never attached as Sources
+    (set COSMO_ATTACH_RELATED_DOCS=true to append unused related documents as a suggestion line instead)."""
     result = _run_ask_mode_core(actor_id, question, use_llm, attachments, tool_scope)
     effective_scope, clean_q = _resolve_tool_scope(question, tool_scope)
-    if effective_scope == "all" and isinstance(result, dict) and result.get("type") == "text" and result.get("answer"):
+    if os.environ.get("COSMO_ATTACH_RELATED_DOCS", "").lower() == "true" and effective_scope == "all" \
+            and isinstance(result, dict) and result.get("type") == "text" and result.get("answer") and result.get("sources"):
         from backend.connectors import m365_client
 
         try:
@@ -990,13 +987,7 @@ def run_ask_mode(
         except Exception:
             extra = None
         if extra:
-            result["answer"] = f"{result['answer']}\n\n{extra['line']}"
-            result["sources"] = list(result.get("sources") or []) + extra["sources"]
-            result["source_cards"] = list(result.get("source_cards") or []) + extra["source_cards"]
-            result.setdefault("tool_steps", []).append({
-                "id": "m365_thread", "tool": "Microsoft 365", "label": f"Linked {len(extra['sources'])} live SharePoint document(s)",
-                "detail": "Delegated Microsoft Search", "status": "ok", "duration_ms": 0.0, "source_ref": extra["sources"][0],
-            })
+            result["answer"] = f"{result['answer']}\n\n_{extra['line']}_"
     return result
 
 
@@ -1099,7 +1090,8 @@ def _run_ask_mode_core(
     # Draft action state: create draft card for Power Automate approval (never Apply / Release in chat)
     if DRAFT_ACTION_RE.search(question):
         draft_id = f"DRF-{uuid.uuid4().hex[:5].upper()}"
-        target_id = "REQ-089" if "089" in question or "housing" in question.lower() or "mass" in question.lower() else "KR-ICD-MECH-001"
+        _ids = REQ_ID.findall(question) + DOC_ID.findall(question)
+        target_id = _ids[0].upper() if _ids else "the requested item"
         summary = f"Proposed draft prepared from '{question.strip()}' against {target_id}. Ready for Power Automate human approval."
         append_audit(actor_id, ident.team_space, "draft_create", draft_id, "ALLOW", summary)
         route_info = bedrock_reasoner.route_model_by_data_class("general")
@@ -1115,7 +1107,7 @@ def _run_ask_mode_core(
                 "status": "Draft",
                 "approval_channel": "Power Automate -> Teams / Outlook",
             },
-            "sources": [target_id] if target_id == "REQ-089" else ["KR-ICD-MECH-001 Rev C"],
+            "sources": [target_id] if _ids else [],
             "source_cards": [],
             "data_mode": route_info["badge_label"],
             "data_class": "general",
@@ -1372,7 +1364,7 @@ def _run_ask_mode_core(
         "source_ref": None,
     })
 
-    if ident.actor_id == "role_ceo" and EXEC_BRIEF_WORDS.search(question):
+    if EXEC_BRIEF_WORDS.search(question):
         milestones = waypoint.list_milestones(ident.groups)
         crs = waypoint.list_change_requests(ident.groups)
         open_crs = [c for c in crs if c["status"] in ("Pre-Staged", "Pending")]
@@ -1601,7 +1593,7 @@ def _run_ask_mode_core(
     })
 
     roma_plan = _roma_decompose_and_plan(question, ident.role, recall, ident.groups)
-    acc_grp = "restricted" if any("KR-PLD-" in s or "ORCHID" in s for s in synth["sources"]) else "general"
+    acc_grp = synth.get("data_class") or "general"
     route_meta = bedrock_reasoner.route_model_by_data_class(acc_grp, use_cloud=not zero_llm)
     memorable_engine.record_verified_trace(
         role_space=ident.team_space,
@@ -1653,29 +1645,28 @@ def _run_ask_mode_core(
 
 
 def _parse_step_metadata(content: str, filename: str) -> dict[str, Any]:
-    """Extract engineering mass and thermal metadata from a STEP CAD artifact."""
-    def _num(key: str, default: float) -> float:
-        m = re.search(rf"{key}=([+-]?\d+(?:\.\d+)?)", content)
-        return float(m.group(1)) if m else default
+    """Extract mass / thermal metadata from a STEP CAD artifact's header. Missing values stay None
+    (never filled with example numbers)."""
+    def _num(key: str) -> float | None:
+        m = re.search(rf"{key}=([+-]?\d+(?:\.\d+)?)", content or "")
+        return float(m.group(1)) if m else None
 
-    m_req = re.search(r"TARGET_REQ=([A-Z]+-\d+)", content)
-    target_req = m_req.group(1) if m_req else "REQ-089"
+    m_req = re.search(r"TARGET_REQ=([A-Z]+-\d+)", content or "")
     return {
         "filename": filename,
-        "target_req": target_req,
-        "baseline_mass_g": _num("BASELINE_MASS_G", 1800.0),
-        "measured_mass_g": _num("MEASURED_MASS_G", 1845.0),
-        "delta_mass_g": _num("DELTA_MASS_G", 45.0),
-        "thermal_margin_c": _num("THERMAL_MARGIN_C", 2.5),
-        "required_thermal_margin_c": _num("REQUIRED_THERMAL_MARGIN_C", 5.0),
-        "thermal_gap_c": _num("THERMAL_GAP_C", -2.5),
+        "target_req": m_req.group(1) if m_req else None,
+        "baseline_mass_g": _num("BASELINE_MASS_G"),
+        "max_mass_g": _num("MAX_MASS_G"),
+        "measured_mass_g": _num("MEASURED_MASS_G"),
+        "thermal_margin_c": _num("THERMAL_MARGIN_C"),
+        "required_thermal_margin_c": _num("REQUIRED_THERMAL_MARGIN_C"),
     }
 
 
 def run_continuous_critic(
-    actor_id: str = "role_3d_cad",
+    actor_id: str,
     trigger_type: str = "cad_upload",
-    artifact_name: str = "Housing_v4.step",
+    artifact_name: str = "",
     step_content: str | None = None,
 ) -> dict[str, Any]:
     """EventBridge + Step Functions Continuous Planning & Drift Critic Loop."""
@@ -1686,7 +1677,7 @@ def run_continuous_critic(
         {"state": "PolicyGate", "status": "ALLOW", "actor": ident.role},
     ]
 
-    recall = memorable_engine.cascade_recall(f"cad upload drift {artifact_name} req-089", ident.groups)
+    recall = memorable_engine.cascade_recall(f"cad upload drift {artifact_name}", ident.groups)
     trace_steps.append(
         {
             "state": "ChainedPlanRecall",
@@ -1697,16 +1688,25 @@ def run_continuous_critic(
     )
 
     wp = dual_memory.load_waypoint_state()
-    req_089 = next((r for r in wp.get("requirements", []) if r["req_id"] == "REQ-089"), None)
 
     if trigger_type == "cad_upload":
-        if step_content is None:
-            sample_path = SAMPLES_DIR / artifact_name
-            step_content = sample_path.read_text("utf-8") if sample_path.exists() else ""
+        if not artifact_name or not step_content:
+            raise ValueError("A CAD upload check needs the uploaded STEP file content.")
         cad = _parse_step_metadata(step_content, artifact_name)
-        baseline_mass = req_089["baseline_mass_g"] if req_089 else cad["baseline_mass_g"]
-        max_mass = req_089["max_mass_g"] if req_089 else 1825.0
-        min_thermal = req_089["min_thermal_margin_c"] if req_089 else cad["required_thermal_margin_c"]
+        req = next((r for r in wp.get("requirements", []) if cad["target_req"] and r.get("req_id") == cad["target_req"]), None) or {}
+        baseline_mass = req.get("baseline_mass_g", cad["baseline_mass_g"])
+        max_mass = req.get("max_mass_g", cad["max_mass_g"])
+        min_thermal = req.get("min_thermal_margin_c", cad["required_thermal_margin_c"])
+        missing = [k for k, v in (("target requirement", cad["target_req"]), ("measured mass", cad["measured_mass_g"]),
+                                  ("mass limit", max_mass), ("thermal margin", cad["thermal_margin_c"]),
+                                  ("required thermal margin", min_thermal)) if v is None]
+        if missing:
+            trace_steps.append({"state": "InsufficientData", "missing": missing})
+            return {"ok": False, "trigger": trigger_type, "artifact": artifact_name, "drift_detected": False,
+                    "staged_cr": None, "missing": missing, "stepfn_trace": trace_steps,
+                    "message": "Not enough data to check this file: " + ", ".join(missing) + ". Nothing was staged.",
+                    "latency_ms": round((time.perf_counter() - t0) * 1000, 2)}
+        baseline_mass = baseline_mass if baseline_mass is not None else max_mass
 
         mass_drift = round(cad["measured_mass_g"] - baseline_mass, 2)
         thermal_gap = round(cad["thermal_margin_c"] - min_thermal, 2)
@@ -1724,16 +1724,15 @@ def run_continuous_critic(
 
         staged_cr = None
         if drift_detected:
-            update_tracked_parameter("PRM-HSG-MASS", cad["measured_mass_g"], f"DRIFT (+{mass_drift} g)", artifact_name)
-            update_tracked_parameter("PRM-HSG-THM", cad["thermal_margin_c"], f"CONFLICT ({thermal_gap} C)", artifact_name)
+            cr_id = f"CR-{uuid.uuid4().hex[:6].upper()}"
             staged_cr = waypoint.stage_change_request(
-                cr_id="CR-302",
-                title=f"Housing v4 Mass (+{mass_drift}g) & Thermal Margin ({thermal_gap}C) Update",
+                cr_id=cr_id,
+                title=f"{artifact_name}: mass {mass_drift:+} g, thermal margin {thermal_gap:+} C vs {cad['target_req']}",
                 req_id=cad["target_req"],
                 artifact=artifact_name,
                 staged_by=actor_id,
                 diff={
-                    "field": f"{cad['target_req']} Housing Envelope",
+                    "field": f"{cad['target_req']} envelope",
                     "baseline": f"Mass {baseline_mass} g (max {max_mass} g), Thermal margin >= +{min_thermal} C",
                     "proposed": f"Mass {cad['measured_mass_g']} g (+{mass_drift} g), Thermal margin +{cad['thermal_margin_c']} C ({thermal_gap} C gap)",
                     "delta_summary": f"+{mass_drift} g mass drift & {thermal_gap} C thermal gap vs {cad['target_req']}",
@@ -1749,9 +1748,9 @@ def run_continuous_critic(
                 access_group="general",
             )
             ms_graph.publish_exec_brief(
-                title="Friday Design Freeze Drift Alert (CR-302 Staged)",
-                summary=f"{artifact_name} introduced +{mass_drift}g mass & {thermal_gap}C thermal gap vs {cad['target_req']}.",
-                blockers=[f"WayPoint CR-302 awaiting Systems / AI Engineer Inspect Diff -> Approve"],
+                title=f"Design drift alert ({cr_id} staged)",
+                summary=f"{artifact_name} introduced {mass_drift:+} g mass & {thermal_gap:+} C thermal gap vs {cad['target_req']}.",
+                blockers=[f"WayPoint {cr_id} awaiting Inspect Diff -> Approve"],
             )
             trace_steps.append({"state": "DriftBranch", "drift_detected": True, "staged_cr": staged_cr["cr_id"]})
         else:
@@ -1765,7 +1764,7 @@ def run_continuous_critic(
             steps=[
                 {"tool": "sharepoint.parse_step", "op": f"Extract mass & thermal margin from {artifact_name}"},
                 {"tool": "waypoint.check_margin", "op": f"Compare against {cad['target_req']}"},
-                {"tool": "waypoint.stage_cr", "op": "Pre-stage CR-302 with diff & physics check"},
+                {"tool": "waypoint.stage_cr", "op": "Pre-stage a CR with diff & physics check"},
             ],
             postconditions=["cr_staged_awaiting_human"],
             schema_hash="sha_cad_drift_v1",
@@ -1774,7 +1773,7 @@ def run_continuous_critic(
             tokens_used=0,
             tool_calls=3,
             latency_ms=latency,
-            keywords=["housing_v4", "req-089", "cr-302", "cad", "drift"],
+            keywords=["cad", "drift", str(cad["target_req"]).lower()],
         )
         return {
             "ok": True,
@@ -1791,7 +1790,7 @@ def run_continuous_critic(
 
     emit("eventbridge", "EventBridge Cron: evaluating active company milestones against live WayPoint, SharePoint & GitHub state")
     pending_crs = [c for c in wp.get("change_requests", []) if c["status"] == "Pre-Staged"]
-    pending_docs = workflow.pending_for("role_systems_ai") + workflow.pending_for("role_ceo")
+    pending_docs = workflow.pending_for(primary_role_id())
     runs = github_client.list_workflow_runs(15) if github_client.configured() else {"items": []}
     latest_by_workflow: dict[str, dict[str, Any]] = {}
     for r in runs.get("items", []):

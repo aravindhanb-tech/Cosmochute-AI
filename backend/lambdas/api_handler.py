@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from backend.connectors import github_client, m365_client, mcp_server, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
-from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools
+from backend.core import actions, auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, store, tools
 from backend.core.config import get_config
 
 
@@ -88,6 +88,12 @@ def _handle(event: dict[str, Any]) -> dict[str, Any]:
             return _resp(200, m365_client.api_get(actor_id, path, query))
         if method == "GET" and path in github_client.API_GET:
             return _resp(200, github_client.api_get(actor_id, path, query))
+        if method == "GET" and path == "/api/actions/catalog":
+            return _resp(200, actions.catalog(actor_id))
+        if method == "POST" and path == "/api/actions/preview":
+            return _resp(200, actions.preview(actor_id, str(body.get("action", "")), body.get("params") or {}))
+        if method == "POST" and path == "/api/actions/execute":
+            return _resp(200, actions.execute(actor_id, str(body.get("confirm_token", ""))))
         if method == "POST" and path == "/api/github/pulls/check":
             return _resp(200, github_client.api_pr_check(actor_id, body))
         if method == "GET" and path == "/api/parameters":
@@ -163,7 +169,7 @@ def _handle(event: dict[str, Any]) -> dict[str, Any]:
                 actor_id,
                 body["draft_id"],
                 body.get("title", "Draft Change Request"),
-                body.get("target", "REQ-089"),
+                body["target"],
                 body.get("summary", ""),
             ))
         if method == "POST" and path == "/v1/recall":
@@ -217,7 +223,7 @@ def _handle(event: dict[str, Any]) -> dict[str, Any]:
         if method == "POST" and path == "/api/waypoint/decide":
             return _resp(200, waypoint.decide_change_request(actor_id, body["cr_id"], body["action"], body.get("comment", "")))
         if method == "POST" and path == "/api/waypoint/crn":
-            return _resp(200, waypoint.submit_crn(actor_id, body["requirement_id"], body.get("change_type", "deviation"), body.get("reason", ""), body.get("project_id", "PRJ-KR1")))
+            return _resp(200, waypoint.submit_crn(actor_id, body["requirement_id"], body.get("change_type", "deviation"), body.get("reason", ""), body.get("project_id", "")))
         if method == "POST" and path == "/api/waypoint/comment":
             return _resp(200, waypoint.add_requirement_comment(actor_id, body["requirement_id"], body.get("text", "")))
         if method == "POST" and path == "/api/decide":
@@ -228,7 +234,7 @@ def _handle(event: dict[str, Any]) -> dict[str, Any]:
             return _resp(200, mcp_server.handle_jsonrpc(body))
         return _resp(404, {"error": f"Route not found: {method} {path}"})
     except ms_oauth.MicrosoftNotConnected as e:
-        return _resp(401, {"error": str(e), "connected": False})
+        return _resp(401, {"error": str(e), "connected": False, "session_expired": True})
     except PermissionError as e:
         return _resp(403, {"error": str(e)})
     except Exception as e:

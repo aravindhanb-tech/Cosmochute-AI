@@ -20,10 +20,24 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
     cache: "no-store",
   });
   const data = await res.json();
+  if (res.status === 401 && data?.session_expired && typeof window !== "undefined") {
+    // One sign-in for the whole app: the Microsoft session behind this login ended, so return to
+    // the login page once instead of every tool asking to sign in on its own.
+    endSession();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data as T;
+}
+
+let ending = false;
+export function endSession(): void {
+  if (ending || typeof window === "undefined") return;
+  ending = true;
+  window.localStorage.removeItem("cosmo-token");
+  window.localStorage.removeItem("cosmo-user");
+  window.location.replace("/?ms_error=" + encodeURIComponent("Your Microsoft session ended. Sign in again."));
 }
 
 export const apiGet = <T>(path: string, userId?: string): Promise<T> => {

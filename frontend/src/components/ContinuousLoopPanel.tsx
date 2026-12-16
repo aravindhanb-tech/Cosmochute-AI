@@ -16,22 +16,21 @@ export function ContinuousLoopPanel({
 }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
-  const [docId, setDocId] = useState("KR-ICD-MECH-001");
-  const [revision, setRevision] = useState("D");
-  const [title, setTitle] = useState("Mechanical Interface Control Document");
+  const [docId, setDocId] = useState("");
+  const [revision, setRevision] = useState("");
+  const [title, setTitle] = useState("");
   const [dataClass, setDataClass] = useState("general");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState("");
   const [error, setError] = useState("");
 
-  async function triggerCritic(triggerType: "cad_upload" | "eventbridge_cron") {
+  async function triggerCritic(triggerType: "eventbridge_cron") {
     setBusy(true);
     setError("");
     try {
       const res = await apiPost<Record<string, unknown>>("/api/critic/trigger", {
         user: actor.user_id,
         trigger_type: triggerType,
-        artifact: "Housing_v4.step",
       });
       setResult(res);
       onStateChanged();
@@ -44,7 +43,7 @@ export function ContinuousLoopPanel({
 
   async function handleUpload() {
     if (!uploadFile) {
-      setError("Choose samples/Housing_v4.step or samples/KR-ICD-MECH-001_RevD.docx first.");
+      setError("Choose a STEP model or a document revision to upload first.");
       return;
     }
     setBusy(true);
@@ -85,9 +84,6 @@ export function ContinuousLoopPanel({
           </p>
         </div>
         <div className="row">
-          <button className="btn btn-primary" disabled={busy} onClick={() => triggerCritic("cad_upload")}>
-            Check Housing_v4.step
-          </button>
           <button className="btn" disabled={busy} onClick={() => triggerCritic("eventbridge_cron")}>
             Run Milestone Check
           </button>

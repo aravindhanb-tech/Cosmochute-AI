@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from backend.core.store import emit, load, now, save
+from backend.core.store import approvers_for, emit, load, now, primary_role_id, save
 
 
 def local_document_preview(file_rel: str, doc_id: str, access_group: str, actor_groups: tuple[str, ...] | list[str]) -> dict[str, Any]:
@@ -101,7 +101,7 @@ def publish_exec_brief(title: str, summary: str, blockers: list[str]) -> dict[st
         title=title,
         summary=body,
         action_ref={"type": "exec_brief"},
-        target_role="role_ceo",
+        target_role=(approvers_for("Final sign-off") or [primary_role_id()])[0],
         access_group="exec_strategy",
     )
 

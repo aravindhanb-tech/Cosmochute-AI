@@ -47,10 +47,6 @@ def _visible_calendar_events(actor: dict[str, Any], crs: list[dict[str, Any]], p
         if ag == "systems" and not (groups & {"systems", "exec_strategy"}):
             continue
         note = r["prep_note"]
-        if r["event_id"] == "MTG-101":
-            note = f"Auto-checked Housing_v4.step tolerances & WayPoint REQ-089 ({cr_note})."
-        elif r["event_id"] == "MTG-102":
-            note = f"{cr_note} · {doc_note}. Ready for two-step diff inspection."
         visible.append({
             "meeting_id": r["event_id"],
             "time": r["meeting_time"],
@@ -64,6 +60,34 @@ def _visible_calendar_events(actor: dict[str, Any], crs: list[dict[str, Any]], p
             "auto_prepared": bool(r["auto_prepared"]),
         })
     return visible[:8]
+
+
+def _live_meetings(actor_id: str) -> list[dict[str, Any]]:
+    """Today's and upcoming meetings from the signed-in account's own Outlook calendar (delegated Graph).
+    Returns [] when no Microsoft session is bound or Calendars.Read is not granted."""
+    try:
+        from backend.connectors import m365_client
+
+        events = m365_client.upcoming_events(actor_id, days=2, top=8)
+    except Exception:
+        return []
+    out = []
+    for i, e in enumerate(events):
+        start = str(e.get("start") or "")
+        out.append({
+            "meeting_id": f"live-{i}-{start[:16]}",
+            "time": start[:16].replace("T", " ") + " UTC",
+            "day_scope": "Upcoming",
+            "title": e.get("subject") or "(no subject)",
+            "platform": "Microsoft Teams" if e.get("online") else "Outlook calendar",
+            "organizer": "",
+            "prep_note": "From your Microsoft 365 calendar.",
+            "prep_prompt": f"Prepare a brief for {e.get('subject') or 'this meeting'}",
+            "booked_by": "microsoft",
+            "auto_prepared": False,
+            "web_url": e.get("web_url") or "",
+        })
+    return out
 
 
 def book_calendar_call(
@@ -186,7 +210,7 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
         if github_client.configured():
             open_pulls = github_client.list_pulls("open", 10).get("items", [])
 
-    meetings = _visible_calendar_events(actor, open_crs, pending_docs)
+    meetings = _live_meetings(actor_id) + _visible_calendar_events(actor, open_crs, pending_docs)
     layers = memorable_engine.four_layer_snapshot(groups)
     l4 = layers["layer4_retrieval"]
 
@@ -271,9 +295,9 @@ def build_always_on_brief(actor_id: str) -> dict[str, Any]:
         completed_tasks.append({
             "id": "TASK-MEETINGS",
             "tool_id": "teams",
-            "title": f"Prepared briefs for {len(meetings)} engineering call(s) today",
+            "title": f"{len(meetings)} meeting(s) on your calendar",
             "detail": f"Next: {meetings[0]['time']} · {meetings[0]['title']}",
-            "badge": "Auto-prepped",
+            "badge": "Live calendar" if meetings[0].get("booked_by") == "microsoft" else "Booked in Cosmo",
             "chat_prompt": meetings[0].get("prep_prompt") or f"Prepare summary for {meetings[0]['title']}",
         })
 

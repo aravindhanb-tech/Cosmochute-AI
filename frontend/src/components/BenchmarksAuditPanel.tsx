@@ -64,7 +64,7 @@ export function BenchmarksAuditPanel({
             <div className="metric-val" style={{ color: "var(--brand)" }}>
               {latest.plan_accuracy_pct}%
             </div>
-            <div className="muted" style={{ fontSize: 12 }}>Housing_v4.step (+45g / -2.5C vs REQ-089)</div>
+            <div className="muted" style={{ fontSize: 12 }}>Recorded runs that finished successfully</div>
           </div>
           <div className="card card-ok">
             <div className="muted">Fail-Closed RBAC Audit</div>

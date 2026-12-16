@@ -8,22 +8,24 @@ from backend.connectors import integrations, ms_graph
 from backend.core.auth import handle_for
 from backend.core.config import DATA_DIR, DOCS_DIR, ROOT_DIR
 from backend.core.policy_gate import enforce_human_approver
-from backend.core.store import append_audit, emit, load, now, save, user
+from backend.core.store import append_audit, approvers_for, emit, load, now, primary_role_id, save, user
 from backend.qa.readers import read_document
 
 _CORE_REGISTER_COLS = ["doc_id", "title", "revision", "status", "release_date", "access_group", "file"]
 
+# Approval stages per data class. Who signs each stage comes from the roles' can_approve_stages
+# (data/users.json), never from hard-coded role ids.
 STAGES = {
-    "general": [
-        ("Mechanical review", "role_3d_cad"),
-        ("Systems review", "role_systems_ai"),
-        ("Final sign-off", "role_ceo"),
-    ],
-    "restricted": [
-        ("Systems review", "role_systems_ai"),
-        ("Final sign-off", "role_ceo"),
-    ],
+    "general": ["Mechanical review", "Systems review", "Final sign-off"],
+    "restricted": ["Systems review", "Final sign-off"],
 }
+
+
+def _stage_approver(stage: str) -> str:
+    approvers = approvers_for(stage)
+    if not approvers:
+        raise PermissionError(f"No role can sign off '{stage}'. Add it to a role's can_approve_stages.")
+    return approvers[0]
 
 
 def register() -> list[dict[str, str]]:
@@ -106,7 +108,7 @@ def save_word_document(
     revision = revision.strip().upper()
     clean_title = (title or doc_id).strip()
     if not re.fullmatch(r"KR-[A-Z]+(-[A-Z]+)?-\d{3}", doc_id):
-        raise ValueError("Document ID must follow format KR-ICD-MECH-001 or KR-SPEC-001")
+        raise ValueError("Document ID must look like ABC-SPEC-001 or ABC-ICD-MECH-001")
     if not re.fullmatch(r"[A-Z]", revision):
         raise ValueError("Revision must be a single letter (e.g. D)")
     if data_class not in STAGES:
@@ -213,7 +215,7 @@ def current(doc_id: str) -> dict[str, str] | None:
 def submit(author: str, filename: str, data: bytes, doc_id: str, revision: str, data_class: str, title: str = "") -> dict[str, Any]:
     doc_id, revision = doc_id.strip().upper(), revision.strip().upper()
     if not re.fullmatch(r"KR-[A-Z]+(-[A-Z]+)?-\d{3}", doc_id):
-        raise ValueError("Document ID should look like KR-ICD-MECH-001")
+        raise ValueError("Document ID should look like ABC-ICD-MECH-001")
     if not re.fullmatch(r"[A-Z]", revision):
         raise ValueError("Revision should be a single letter, e.g. D")
     if data_class not in STAGES:
@@ -249,7 +251,7 @@ def submit(author: str, filename: str, data: bytes, doc_id: str, revision: str, 
         "status": "Pending",
         "stage": 0,
         "inspected_stages": [],
-        "stages": [{"name": n, "approver": a, "decision": None} for n, a in STAGES[data_class]],
+        "stages": [{"name": n, "approver": _stage_approver(n), "decision": None} for n in STAGES[data_class]],
         "summary": summarise(old, path),
         "replaces": old["revision"] if old else None,
     }
@@ -325,7 +327,7 @@ def decide(user_id: str, req_id: str, action: str, comment: str = "") -> dict[st
     if not req or req["status"] != "Pending":
         raise ValueError("This request is not waiting for a decision")
     stage = req["stages"][req["stage"]]
-    enforce_human_approver(user_id, stage["name"], [stage["approver"]])
+    enforce_human_approver(user_id, stage["name"], approvers_for(stage["name"]))
     if action not in ("approve", "reject"):
         raise ValueError("action must be approve or reject")
     if action == "reject" and not comment.strip():
@@ -398,10 +400,10 @@ def release(req: dict[str, Any]) -> None:
     write_register(rows)
     owners = load("doc_owners", {})
     final_stage = req.get("stages", [])[-1] if req.get("stages") else {}
-    approver_id = final_stage.get("approver", "role_ceo")
+    approver_id = final_stage.get("approver") or primary_role_id()
     approver_obj = user(approver_id)
     app_handle = handle_for(approver_obj.get("email", ""), approver_id)
-    sub_obj = user(req.get("submitted_by", "role_3d_cad"))
+    sub_obj = user(req.get("submitted_by") or primary_role_id())
     sub_handle = handle_for(sub_obj.get("email", ""), sub_obj["user_id"])
     owners[f"{req['doc_id']}:{req['revision']}"] = {
         "released_by": approver_obj["role"],

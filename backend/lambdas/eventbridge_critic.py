@@ -7,8 +7,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     store.ensure_initialized()
     detail = event.get("detail") or {}
     trigger_type = detail.get("trigger_type", "eventbridge_cron")
-    actor_id = detail.get("actor_id", "role_3d_cad")
-    artifact = detail.get("artifact", "Housing_v4.step")
+    actor_id = detail.get("actor_id") or store.primary_role_id()
+    artifact = detail.get("artifact", "")
     return planner_harness.run_continuous_critic(
         actor_id=actor_id,
         trigger_type=trigger_type,

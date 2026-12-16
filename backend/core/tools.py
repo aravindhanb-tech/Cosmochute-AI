@@ -106,7 +106,8 @@ def _all_tool_definitions(user_id: str) -> list[dict[str, Any]]:
 def ensure_default_connections(user_id: str) -> None:
     """Auto-connect company tools on sign-in using the user's verified login account credentials."""
     actor = user(user_id)
-    email = actor.get("email") or actor["user_id"]
+    # Never persist an account address: the signed-in Microsoft identity lives only in the sealed session.
+    email = actor["user_id"]
     entra_role = actor.get("entra_role", actor["role"])
     ts = now()
     with get_db() as conn:
@@ -140,11 +141,24 @@ def list_tools(user_id: str) -> list[dict[str, Any]]:
         rows = conn.execute("select * from tool_connections where user_id = ?", (user_id,)).fetchall()
     by_id = {r["tool_id"]: dict(r) for r in rows}
 
+    # Microsoft 365 and Teams are connected only through the live delegated session of this request.
+    ms_session: dict[str, Any] | None = None
+    try:
+        from backend.connectors import ms_oauth
+
+        ms_session = ms_oauth.current_session(user_id)
+    except Exception:
+        ms_session = None
+
     out: list[dict[str, Any]] = []
     for item in _all_tool_definitions(user_id):
         tid = item["tool_id"]
         saved = by_id.get(tid)
         connected = bool(saved["connected"]) if saved else False
+        if tid in ("m365", "teams"):
+            connected = ms_session is not None
+            if ms_session:
+                item = {**item, "scopes": sorted(x for x in ms_session.get("scopes", []) if "." in x and not x.startswith("."))}
         if tid == "github":
             # GitHub is account-token based, not SSO: it is connected only when the token + repo are configured.
             connected = connected and bool(readiness.get("github"))
@@ -152,7 +166,7 @@ def list_tools(user_id: str) -> list[dict[str, Any]]:
             **item,
             "connected": connected,
             "live_env_configured": bool(readiness.get(tid, False) or (not item.get("builtin", True) and item.get("endpoint_url"))),
-            "account_email": (saved["account_email"] if saved else actor.get("email", "")) or actor["user_id"],
+            "account_email": (ms_session or {}).get("ms_email") or actor["user_id"],
             "entra_role": (saved["entra_role"] if saved else actor.get("entra_role", actor["role"])),
             "connected_at": saved["connected_at"] if saved else None,
             "summary": _live_summary(tid, actor, item if not item.get("builtin", True) else None),
@@ -234,7 +248,8 @@ def set_connection(user_id: str, tool_id: str, connected: bool) -> list[dict[str
     if not meta:
         raise ValueError(f"Unknown tool: {tool_id}")
     actor = user(user_id)
-    email = actor.get("email") or actor["user_id"]
+    # Never persist an account address: the signed-in Microsoft identity lives only in the sealed session.
+    email = actor["user_id"]
     entra_role = actor.get("entra_role", actor["role"])
     ts = now() if connected else None
 

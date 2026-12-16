@@ -94,6 +94,18 @@ def map_claims_to_role(claims: dict[str, Any]) -> str:
     raise PermissionError(f"Fail-closed: Microsoft account '{email or 'unknown'}' is not mapped to any authorized project role")
 
 
+def _require_live_microsoft_session(claims: dict[str, Any]) -> None:
+    """One sign-in for the whole app: a token issued by Microsoft sign-in is valid only while that
+    Microsoft session is alive, so tools never ask to sign in separately."""
+    msid = claims.get("msid")
+    if not msid:
+        return
+    from backend.connectors import ms_oauth
+
+    if not ms_oauth.session_alive(msid):
+        raise ms_oauth.MicrosoftNotConnected("Your Microsoft session has ended. Please sign in again.")
+
+
 def resolve_actor_from_request(headers: dict[str, str] | Any, explicit_actor: str | None = None) -> str:
     """Resolve authenticated actor_id from Bearer token (enforced strictly when DEV_MOCK_AUTH=false)."""
     cfg = get_config()
@@ -118,6 +130,7 @@ def resolve_actor_from_request(headers: dict[str, str] | Any, explicit_actor: st
         # Try our signed HMAC session token issued after DB sign-in
         local_claims = auth.verify_token(token)
         if local_claims and local_claims.get("sub"):
+            _require_live_microsoft_session(local_claims)
             policy_gate.resolve_identity(local_claims["sub"])
             return local_claims["sub"]
         raise PermissionError("Fail-closed: invalid or unverified Bearer token")
@@ -126,6 +139,7 @@ def resolve_actor_from_request(headers: dict[str, str] | Any, explicit_actor: st
     if token:
         local_claims = auth.verify_token(token)
         if local_claims and local_claims.get("sub"):
+            _require_live_microsoft_session(local_claims)
             return local_claims["sub"]
     if explicit_actor:
         policy_gate.resolve_identity(explicit_actor)
