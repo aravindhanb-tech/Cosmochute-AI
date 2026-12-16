@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, waypoint_tools as WP, workflows
-from backend.aios import m365_people as MP, waypoint_docs as WD
+from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -102,6 +102,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.calendar_bookings, schema=_obj({"days": "integer"})),
     Tool("sharepoint.brief", Tier.READ, "sharepoint", "Short brief of a SharePoint document with revision and section citations.",
          W.sharepoint_brief, schema=_obj({"cite": "string", "url": "string", "query": "string", "focus": "string"})),
+    Tool("documents.open_file", Tier.READ, "index",
+         "Find a file by its name (e.g. report.pdf) in SharePoint/OneDrive, WayPoint and Cosmo's document library, and give a "
+         "short cited overview; with cite + focus, read a section or answer a question about the open file.", DF.open_file,
+         schema=_obj({"filename": "string", "cite": "string", "focus": "string"})),
     Tool("index.answer", Tier.READ, "index", "Answer only from released, permitted, indexed sources (refuses otherwise).",
          W.released_answer, schema=_obj({"question": "string"}, ["question"])),
     Tool("github.list_repos", Tier.READ, "github",
@@ -109,8 +113,14 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.github_list_repos, schema=_obj({"name": "string", "owner": "string", "visibility": "string", "limit": "integer"})),
     Tool("github.list_prs", Tier.READ, "github", "Open pull requests with linked requirement ids.",
          W.github_list_prs, schema=_obj({"state": "string"})),
-    Tool("github.list_issues", Tier.READ, "github", "Open issues with linked requirement ids.",
-         W.github_list_issues, schema=_obj({"state": "string"})),
+    Tool("github.list_issues", Tier.READ, "github",
+         "Open issues of the repository, or with recent/mine/days: issues raised or updated lately across your GitHub "
+         "account's repositories (read live), with linked requirement ids.",
+         W.github_list_issues, schema=_obj({"state": "string", "days": "integer", "mine": "boolean", "recent": "boolean"})),
+    Tool("notifications.check", Tier.READ, "cosmo",
+         "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
+         "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
+         W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
     Tool("github.pr_inspect", Tier.READ, "github", "PR diff, checks and WayPoint/spec cross-check.",
          W.github_pr_inspect, schema=_obj({"number": "integer"}, ["number"])),
     Tool("github.diagnose", Tier.READ, "github", "Diagnose an issue, a PR's failing checks or a failed run.",

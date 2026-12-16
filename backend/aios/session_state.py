@@ -133,6 +133,10 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
         r = result.get("requirement") or result
         if r.get("req_id"):
             out.append(_ent("waypoint", r["req_id"], r.get("title", "")))
+    elif tool == "documents.open_file":
+        d = (result.get("brief") or {}).get("document") or {}
+        if result.get("found") and d.get("cite"):
+            out.append(_ent("document", d["cite"], result.get("filename") or d.get("name") or "", revision=d.get("revision")))
     elif tool == "sharepoint.brief":
         d = result.get("document") or {}
         if d.get("cite"):
@@ -160,6 +164,12 @@ def absorb(state: dict[str, Any], calls: list[tuple[str, dict[str, Any], Any]], 
             # a drill-down into one item of the current list keeps the list ("the second one" still means the list's second)
             state["focus"] = [{"kind": e["kind"], "ref": e["ref"]} for e in new[:6]]
         state["focus_at"] = time.time()
+    for tool, _a, result in calls:          # a file the user opened stays the subject until they move on to something else
+        if tool == "documents.open_file" and isinstance(result, dict) and result.get("found") and result.get("brief"):
+            d = result["brief"]["document"]
+            state["doc_lock"] = {"ref": d["cite"], "name": result.get("filename") or d.get("name", ""), "at": time.time()}
+        elif tool not in ("documents.open_file", "index.answer", "sharepoint.brief", "documents"):
+            state.pop("doc_lock", None)
     lookups = [{"tool": t, "args": {k: v for k, v in (a or {}).items() if k in _REPLAYABLE}} for t, a, _ in calls
                if t in _LIST_TOOLS]
     if lookups:
@@ -172,6 +182,11 @@ def absorb(state: dict[str, Any], calls: list[tuple[str, dict[str, Any], Any]], 
 _LIST_TOOLS = {"teams.chats", "calendar.free_busy", "calendar.meetings", "calendar.bookings", "teams.mentions", "teams.messages", "teams.activity", "github.list_prs",
                "github.list_issues", "gitlab.list_mrs", "gitlab.list_issues", "gitlab.pipelines"}
 _REPLAYABLE = {"name", "kind", "people", "duration", "when", "person", "query", "channel", "chat", "state", "booked_by_others", "topic"}
+
+
+def doc_lock(state: dict[str, Any]) -> dict[str, Any] | None:
+    lk = state.get("doc_lock")
+    return lk if lk and time.time() - float(lk.get("at") or 0) <= FOCUS_TTL_S else None
 
 
 def focus(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -286,7 +301,8 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
         elif k == "waypoint":
             steps.append(step_cls("waypoint.requirement", {"req_id": e["ref"]}, f"follow-up about {e['ref']}"))
         elif k == "document":
-            steps.append(step_cls("sharepoint.brief", {"cite": e["ref"], "focus": q[:200]}, f"follow-up about {e.get('title') or 'the document'}"))
+            steps.append(step_cls("documents.open_file", {"cite": e["ref"], "filename": e.get("title", ""), "focus": q[:300]},
+                                  f"follow-up about {e.get('title') or 'the document'}"))
         elif k == "group":
             steps.append(step_cls("teams.chats", {"name": e.get("title", ""), "posts": True}, f"follow-up about {e.get('title', '')}"))
         elif k == "person":

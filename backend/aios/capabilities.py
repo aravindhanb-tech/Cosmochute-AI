@@ -16,7 +16,7 @@ from typing import Any
 
 _CACHE: dict[str, tuple[float, set[str]]] = {}
 _TTL = 120
-ALWAYS = {"index.answer", "ontology.impact", "git.changes"}
+ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "ontology.impact", "git.changes"}
 
 
 def _microsoft(actor_id: str) -> set[str]:
@@ -49,7 +49,7 @@ def _github() -> set[str]:
         except Exception:
             repo_ok = False
         if not repo_ok:
-            return {"github.list_repos"}          # the token works without the configured repo: listing still answers
+            return {"github.list_repos", "github.list_issues"}   # account-wide reads still answer without the repo
         out = {"github.list_repos", "github.list_prs", "github.list_issues", "github.pr_inspect", "github.diagnose"}
         if github_actions.has_permission("push"):
             out |= {"github.draft_fix_pr", "github.merge_pr"}

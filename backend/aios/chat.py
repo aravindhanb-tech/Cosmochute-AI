@@ -201,6 +201,11 @@ def try_handle(actor_id: str, question: str, extra: dict[str, Any] | None = None
         intent = None
     if intent == "brief" and _doc_args(q) is None:
         intent = None
+    if intent in ("brief", "sync") or not intent:
+        from backend.aios import doc_files
+
+        if doc_files.filename_in(q):
+            return None          # a named file: the planner searches every place it could be, not only SharePoint
     if not intent:
         return None
     try:

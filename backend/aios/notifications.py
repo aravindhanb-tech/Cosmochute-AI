@@ -5,11 +5,15 @@
   document  SharePoint/OneDrive files released or approved recently that aren't indexed at that revision yet;
             finding one starts a background index sync for this person (released files only)
   mention   Teams @mentions of you in the last day
-  git       GitHub PRs awaiting your review / assigned to you, failed GitHub Actions runs on your branches,
-            GitLab MRs where you're reviewer or assignee, failed GitLab pipelines on your branches
+  git       GitHub PRs awaiting your review / assigned to you, failed GitHub Actions runs on your branches (latest per
+            workflow and branch), GitLab MRs where you're reviewer or assignee, failed GitLab pipelines on your branches
+  issue     GitHub issues raised or updated in the last COSMO_NOTIFY_ISSUE_DAYS (3) across your account's repositories,
+            read live (a just-raised issue, including your own, shows on the next check)
+  waypoint  documents added to your WayPoint projects in the last 3 days
   webhook   pushed events (GitHub / GitLab / WayPoint webhooks) stored in aios_notifications
-Each source is read through the same tool gate as chat (so its permissions and audit apply). A source the
-token doesn't allow is skipped quietly. Results are cached per person for COSMO_NOTIFY_CACHE_SECONDS (60).
+Each source is read through the same tool gate as chat (so its permissions and audit apply). There is no sample data:
+an app with nothing new gives an empty list, and every app's state (checked / not connected / couldn't be read) is
+returned in `sources`. Results are cached per person for COSMO_NOTIFY_CACHE_SECONDS (60); "Check now" bypasses it.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ _SQL = """create table if not exists aios_notifications (
   notif_id text primary key, audience text not null, kind text not null, source text not null, title text not null,
   detail text not null default '', url text not null default '', prompt text not null default '', at text not null,
   created_at real not null)"""
-_CACHE: dict[str, tuple[float, list[dict[str, Any]], list[str]]] = {}
+_CACHE: dict[str, tuple[float, list[dict[str, Any]], list[dict[str, Any]]]] = {}
 _SYNCING: dict[str, float] = {}
 
 
@@ -195,7 +199,12 @@ def git(actor_id: str, principal: Any) -> list[dict[str, Any]]:
                             "title": f"PR #{p['number']} {p['title']}", "detail": role.capitalize(), "url": p.get("html_url") or "",
                             "prompt": f"Show PR #{p['number']} diff", "at": p.get("updated_at")})
         mine = {p.get("head_ref") for p in github_client.list_pulls("open", 30).get("items", []) if p.get("author") == me}
-        for r in github_client.list_workflow_runs(15).get("items", []):
+        latest: set[tuple[str, str]] = set()
+        for r in github_client.list_workflow_runs(15).get("items", []):     # newest first: the latest run per workflow+branch
+            k = (str(r.get("name")), str(r.get("branch")))
+            if k in latest:
+                continue
+            latest.add(k)
             if r.get("conclusion") == "failure" and (r.get("actor") == me or r.get("branch") in mine):
                 out.append({"id": _nid("gh-run", r.get("id")), "kind": "git", "source": "GitHub", "title": f"CI failed: {r.get('name') or 'workflow'}",
                             "detail": f"on {r.get('branch')}", "url": r.get("html_url") or "", "prompt": f"Diagnose run {r.get('id')}",
@@ -222,6 +231,80 @@ def git(actor_id: str, principal: Any) -> list[dict[str, Any]]:
     return out
 
 
+def issues(actor_id: str, principal: Any) -> list[dict[str, Any]]:
+    from backend.connectors import github_client
+
+    if not github_client.configured():
+        return []
+    days = int(os.environ.get("COSMO_NOTIFY_ISSUE_DAYS", "3") or 3)
+    res = github_client.account_issues(days)
+    if res.get("error"):
+        raise RuntimeError(res["error"])
+    me = _github_me()
+    out = []
+    for i in res.get("items", [])[:12]:
+        created_now = i.get("created_at") == i.get("updated_at") or (i.get("created_at") or "")[:16] == (i.get("updated_at") or "")[:16]
+        who = "You opened it" if me and i.get("author") == me else (f"Opened by {i.get('author')}" if created_now else "Updated")
+        state = " · closed" if i.get("state") == "closed" else ""
+        out.append({"id": _nid("gh-issue", i.get("html_url"), i.get("updated_at")), "kind": "issue", "source": "GitHub",
+                    "title": f"Issue #{i['number']} {i.get('title', '')}", "detail": f"{who} · {i.get('repo') or ''}{state}".strip(" ·"),
+                    "url": i.get("html_url") or "", "prompt": "Show my recently raised or updated GitHub issues",
+                    "at": i.get("updated_at"), "assigned": bool(me and me in (i.get("assignees") or []))})
+    return out
+
+
+def waypoint(actor_id: str, principal: Any) -> list[dict[str, Any]]:
+    from backend.aios import waypoint_docs
+    from backend.connectors import waypoint_session
+
+    if not waypoint_session.connected(actor_id):
+        return []
+    cutoff = _now() - dt.timedelta(days=3)
+    out = []
+    for d in waypoint_docs.documents(actor_id, force=True):
+        at = _parse(d.get("uploaded_at"))
+        if at and at >= cutoff:
+            out.append({"id": _nid("wpdoc", d.get("id"), d.get("revision")), "kind": "document", "source": "WayPoint",
+                        "title": f"{d.get('doc_number')} {d.get('title') or ''}".strip(),
+                        "detail": f"New in {d.get('project')} · revision {d.get('revision') or '-'} · {d.get('status') or ''}".strip(" ·"),
+                        "url": "", "prompt": f"{d.get('filename') or d.get('doc_number')}", "at": d.get("uploaded_at")})
+    return out[:6]
+
+
+def _connected(actor_id: str) -> dict[str, tuple[bool, str]]:
+    """App -> (connected, note) from the person's own credentials; nothing is assumed."""
+    out: dict[str, tuple[bool, str]] = {}
+    try:
+        from backend.connectors import ms_oauth
+
+        ms = ms_oauth.is_connected(actor_id)
+    except Exception:
+        ms = False
+    out["Microsoft 365"] = (ms, "" if ms else "Microsoft isn't signed in")
+    try:
+        from backend.connectors import github_client
+
+        gh = github_client.configured()
+    except Exception:
+        gh = False
+    out["GitHub"] = (gh, "" if gh else "GitHub isn't connected")
+    try:
+        from backend.connectors import gitlab_client
+
+        gl = gitlab_client.configured()
+    except Exception:
+        gl = False
+    out["GitLab"] = (gl, "" if gl else "GitLab isn't connected")
+    try:
+        from backend.connectors import waypoint_session
+
+        wp = waypoint_session.connected(actor_id)
+    except Exception:
+        wp = False
+    out["WayPoint"] = (wp, "" if wp else "WayPoint isn't connected")
+    return out
+
+
 def _identities() -> set[str]:
     ids = {"all"}
     try:
@@ -236,7 +319,9 @@ def _identities() -> set[str]:
     return ids
 
 
-SOURCES = {"meetings": meetings, "documents": documents, "mentions": mentions, "git": git}
+SOURCES = {"meetings": meetings, "documents": documents, "mentions": mentions, "git": git, "issues": issues, "waypoint": waypoint}
+_APP = {"meetings": ("Calendar", "Microsoft 365"), "documents": ("SharePoint", "Microsoft 365"), "mentions": ("Teams", "Microsoft 365"),
+        "git": ("GitHub / GitLab", "GitHub"), "issues": ("GitHub issues", "GitHub"), "waypoint": ("WayPoint", "WayPoint")}
 
 
 def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
@@ -246,14 +331,26 @@ def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
     ttl = int(os.environ.get("COSMO_NOTIFY_CACHE_SECONDS", "60") or 60)
     hit = _CACHE.get(principal.audit_id)
     if hit and not refresh and hit[0] > time.time():
-        return {"items": hit[1], "skipped": hit[2], "cached": True}
+        return {"items": hit[1], "skipped": [x["name"] for x in hit[2] if x["status"] == "error"], "sources": hit[2], "cached": True}
     items: list[dict[str, Any]] = []
-    skipped: list[str] = []
+    sources: list[dict[str, Any]] = []
+    conn_state = _connected(actor_id)
     for name, fn in SOURCES.items():
+        label, app = _APP[name]
+        ok, note = conn_state.get(app, (True, ""))
+        if name == "git" and not ok and conn_state.get("GitLab", (False, ""))[0]:
+            ok, note = True, ""
         try:
-            items += fn(actor_id, principal)
-        except Exception:
-            skipped.append(name)
+            got = fn(actor_id, principal)
+            items += got
+            if not ok and not got:
+                sources.append({"name": name, "label": label, "status": "not_connected", "count": 0, "note": note})
+            else:
+                sources.append({"name": name, "label": label, "status": "checked", "count": len(got), "note": ""})
+        except Exception as e:
+            sources.append({"name": name, "label": label, "status": "error", "count": 0,
+                            "note": f"couldn't be read just now ({str(e)[:120] or type(e).__name__})"})
+    skipped = [x["name"] for x in sources if x["status"] == "error"]
     items += _pushed(_identities())
     seen, uniq = set(), []
     for it in items:
@@ -261,8 +358,8 @@ def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
             seen.add(it["id"])
             uniq.append(it)
     uniq.sort(key=lambda x: (not x.get("urgent"), -(_parse(x.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)).timestamp()))
-    _CACHE[principal.audit_id] = (time.time() + ttl, uniq[:40], skipped)
-    return {"items": uniq[:40], "skipped": skipped, "cached": False}
+    _CACHE[principal.audit_id] = (time.time() + ttl, uniq[:40], sources)
+    return {"items": uniq[:40], "skipped": skipped, "sources": sources, "cached": False}
 
 
 # ---------------------------------------------------------------- webhooks

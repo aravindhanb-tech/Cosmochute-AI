@@ -62,9 +62,22 @@ const HISTORY_BUCKETS = [
 
 type HistoryBucket = (typeof HISTORY_BUCKETS)[number];
 export type LiveNotification = {
-  id: string; kind: "meeting" | "document" | "mention" | "git"; source: string; title: string; detail: string;
-  url?: string; join_url?: string; prompt?: string; at?: string; urgent?: boolean;
+  id: string; kind: "meeting" | "document" | "mention" | "git" | "issue"; source: string; title: string; detail: string;
+  url?: string; join_url?: string; prompt?: string; at?: string; urgent?: boolean; assigned?: boolean;
 };
+export type NotificationSource = { name: string; label: string; status: "checked" | "not_connected" | "error"; count: number; note: string };
+
+function relTime(ts?: string): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const mins = Math.round((Date.now() - d.getTime()) / 60_000);
+  if (mins < -1) return `in ${-mins} min`;
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
 
 function chatTimeBucket(ts?: string): HistoryBucket {
   if (!ts) return "Last 1 hour";
@@ -134,6 +147,8 @@ export function MissionControlApp() {
   const [eventsFeed, setEventsFeed] = useState<{ time: string; channel: string; text: string }[]>([]);
   const [seenNotifIds, setSeenNotifIds] = useState<string[]>([]);
   const [liveNotifs, setLiveNotifs] = useState<LiveNotification[]>([]);
+  const [notifSources, setNotifSources] = useState<NotificationSource[]>([]);
+  const [notifError, setNotifError] = useState("");
   const [drawerNewIds, setDrawerNewIds] = useState<string[]>([]);
 
   const accountRef = useRef<HTMLDivElement | null>(null);
@@ -505,10 +520,13 @@ export function MissionControlApp() {
   async function loadLiveNotifs(force = false) {
     if (!sessionUser) return;
     try {
-      const r = await apiGet<{ items: LiveNotification[] }>(`/api/aios/notifications${force ? "?refresh=1" : ""}`, sessionUser.user_id);
+      const r = await apiGet<{ items: LiveNotification[]; sources?: NotificationSource[] }>(
+        `/api/aios/notifications${force ? "?refresh=1" : ""}`, sessionUser.user_id);
       setLiveNotifs(r.items || []);
-    } catch {
-      /* a source that can't be read is skipped; keep the last feed */
+      setNotifSources(r.sources || []);
+      setNotifError("");
+    } catch (e) {
+      setNotifError(e instanceof Error ? e.message : "Notifications couldn't be checked just now.");
     }
   }
 
@@ -557,18 +575,19 @@ export function MissionControlApp() {
 
   // Live feed from the person's own sources: imminent meetings, released documents, Teams mentions, PR/MR/CI updates.
   const notificationsList: NotificationEntry[] = liveNotifs.map((n) => {
-    const assigned = n.kind === "meeting" || n.kind === "mention" || /review requested|assigned/i.test(n.detail || "");
+    const assigned = n.kind === "meeting" || n.kind === "mention" || !!n.assigned || /review requested|assigned|you opened/i.test(n.detail || "");
     return {
       id: n.id,
       category: assigned ? ("assigned" as const) : ("auto" as const),
       toolId: n.source === "SharePoint" ? "m365" : n.source === "GitLab" ? "gitlab" : n.source === "GitHub" ? "github"
         : n.source === "WayPoint" ? "waypoint" : "teams",
-      badge: n.kind === "meeting" ? (n.detail.startsWith("In progress") ? "Now" : "Soon") : n.kind === "document" ? "Released"
-        : n.kind === "mention" ? "Mention" : n.source,
+      badge: n.kind === "meeting" ? (n.detail.startsWith("In progress") ? "Now" : "Soon")
+        : n.kind === "document" ? (n.source === "WayPoint" ? "New" : "Released")
+        : n.kind === "mention" ? "Mention" : n.kind === "issue" ? "Issue" : n.source,
       tone: (n.kind === "meeting" || /fail/i.test(n.title) ? "warn" : n.kind === "document" ? "ok" : "neutral") as "ok" | "warn" | "neutral",
       title: n.title,
       detail: n.detail,
-      time: n.at || "",
+      time: relTime(n.at),
       prompt: n.prompt || `Tell me about ${n.title}`,
     };
   });
@@ -1048,6 +1067,17 @@ export function MissionControlApp() {
                 <span className="badge">{assignedNotifsCount} for you</span>
                 <span className="badge">{coreToolsConnected} synced apps</span>
               </div>
+              {notifSources.length > 0 && (
+                <div className="muted" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.5 }}>
+                  {notifSources.map((x) => (
+                    <div key={x.name} title={x.note}>
+                      {x.status === "checked" ? "✓" : x.status === "error" ? "!" : "–"} {x.label}:{" "}
+                      {x.status === "checked" ? `${x.count} new` : x.note}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {notifError && <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>{notifError}</div>}
             </div>
 
             {/* Filter Pills */}
@@ -1075,7 +1105,7 @@ export function MissionControlApp() {
             <div className="notif-scroll">
               {visibleNotifications.length === 0 ? (
                 <div className="muted" style={{ padding: 16, textAlign: "center", fontSize: 12.5 }}>
-                  No notifications in this filter right now.
+                  {notificationsList.length === 0 ? "Nothing new from your connected apps right now." : "No notifications in this filter right now."}
                 </div>
               ) : (
                 visibleNotifications.map((n) => (

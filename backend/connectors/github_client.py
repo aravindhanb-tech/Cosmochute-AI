@@ -19,7 +19,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import datetime as dt
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -296,10 +298,46 @@ def list_pulls(state: str = "open", limit: int = 30) -> dict[str, Any]:
     return _envelope(lambda: {"items": [_pr(p) for p in _get("/repos/{repo}/pulls", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"})]})
 
 
-def list_issues(state: str = "open", limit: int = 30) -> dict[str, Any]:
+def list_issues(state: str = "open", limit: int = 30, fresh: bool = False) -> dict[str, Any]:
     def _inner() -> dict[str, Any]:
-        raw = _get("/repos/{repo}/issues", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"})
+        raw = _get("/repos/{repo}/issues", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"},
+                   cache=not fresh)
         return {"items": [_issue(i) for i in raw if "pull_request" not in i]}
+    return _envelope(_inner)
+
+
+def _repo_of(i: dict[str, Any]) -> str:
+    r = (i.get("repository") or {}).get("full_name")
+    if r:
+        return r
+    m = re.search(r"/repos/([^/]+/[^/]+)/issues", i.get("url") or "") or re.search(r"github\.com/([^/]+/[^/]+)/issues", i.get("html_url") or "")
+    return m.group(1) if m else ""
+
+
+def account_issues(days: int = 7, state: str = "all", filter_: str = "all", limit: int = 50) -> dict[str, Any]:
+    """Issues updated in the last `days` across every repository the token's account is involved with (created by,
+    assigned to, mentioning or subscribed: GitHub's /issues), plus the configured repository, read live (never cached)."""
+    def _inner() -> dict[str, Any]:
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max(1, min(days, 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        q = {"state": state, "sort": "updated", "direction": "desc", "since": since, "per_page": min(limit, 100)}
+        rows: dict[str, dict[str, Any]] = {}
+        errors: list[str] = []
+        try:
+            for i in _get("/issues", {**q, "filter": filter_}, cache=False) or []:
+                rows[i.get("html_url") or str(i.get("id"))] = i
+        except GitHubError as e:
+            errors.append(f"your account's issues couldn't be read ({e.status})")
+        if get_config().github_repo:
+            try:
+                for i in _get("/repos/{repo}/issues", q, cache=False) or []:
+                    rows.setdefault(i.get("html_url") or str(i.get("id")), i)
+            except GitHubError as e:
+                errors.append(f"{get_config().github_repo} couldn't be read ({e.status})")
+        if errors and not rows:
+            raise GitHubError(403, "; ".join(errors))
+        items = [{**_issue(i), "repo": _repo_of(i)} for i in rows.values() if "pull_request" not in i]
+        items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        return {"items": items[:limit], "since": since, "partial": errors}
     return _envelope(_inner)
 
 
@@ -568,6 +606,16 @@ def handle_webhook(headers: dict[str, Any], raw_body: bytes) -> dict[str, Any]:
         iss = payload.get("issue") or {}
         result["ref"] = f"#{iss.get('number')}"
         emit("github", f"Issue #{iss.get('number')} {action}: {iss.get('title', '')}", url=iss.get("html_url"))
+        _invalidate()                                  # the next read sees the change, never a cached copy
+        from backend.aios import notifications
+
+        people = {(iss.get("user") or {}).get("login")} | {a.get("login") for a in iss.get("assignees") or []}
+        repo = (payload.get("repository") or {}).get("full_name") or ""
+        for who in sorted(x for x in people if x):
+            notifications.push(f"github:{who}", "issue", "GitHub", f"Issue #{iss.get('number')} {iss.get('title', '')}",
+                               f"{'Comment' if event == 'issue_comment' else str(action).capitalize()} · {repo}".strip(" ·"),
+                               iss.get("html_url") or "", "Show my recently raised or updated GitHub issues",
+                               dedupe=f"github|issue|{iss.get('html_url')}|{who}|{iss.get('updated_at')}|{action}")
     elif event == "workflow_run":
         run = payload.get("workflow_run") or {}
         result["ref"] = f"run:{run.get('id')}"

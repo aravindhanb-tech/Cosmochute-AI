@@ -273,6 +273,52 @@ def with_focus_people(steps: list[Step], state: dict[str, Any] | None) -> list[S
     return steps
 
 
+_OTHER_APP = re.compile(r"\b(?:meetings?|calendar|teams?\s+(?:chat|channel|message)|chats?|channels?|github|gitlab|repos?|"
+                        r"pull\s*requests?|prs?|merge\s*requests?|mrs?|issues?|pipelines?|ci|waypoint\s+(?:project|requirement)s?|"
+                        r"requirements?|notifications?|alerts?|free|busy|book|schedule|who\s+is)\b", re.I)
+
+
+_NOTIFY = re.compile(r"\b(?:notifications?|notifs?|alerts?|what'?s\s+new|anything\s+new|any\s+(?:new\s+)?updates?|"
+                     r"recent\s+updates?|latest\s+updates?|catch\s+me\s+up|what\s+did\s+i\s+miss)\b", re.I)
+_ISSUE_RECENT = re.compile(r"\b(?:i|me|my)\b.{0,30}\b(?:raised|created|opened|filed|reported|submitted|logged|updated|edited)\b|"
+                           r"\b(?:raised|created|opened|filed|reported|submitted|logged)\b.{0,20}\bby\s+me\b|"
+                           r"\b(?:latest|newest|recent(?:ly)?|new|just|today'?s?|updated)\b.{0,25}\bissues?\b|"
+                           r"\bissues?\b.{0,30}\b(?:raised|created|opened|filed|updated)\b.{0,20}\b(?:today|recently|just|lately|now)\b", re.I)
+
+
+def notify_steps(q: str, scope: str = "all") -> list[Step]:
+    """Notifications / recent updates, and "the issue I just raised", always read live."""
+    gl = bool(re.search(r"\bgit\s*lab\b", q, re.I))
+    if re.search(r"\bissues?\b", q, re.I) and not gl and _ISSUE_RECENT.search(q) and scope in ("all", "github"):
+        mine = bool(re.search(r"\b(?:i|me|my)\b.{0,30}\b(?:raised|created|opened|filed|reported|submitted|logged)\b|by\s+me\b", q, re.I))
+        days = 1 if re.search(r"\b(?:today|just|now)\b", q, re.I) else 7
+        return [Step("github.list_issues", {"recent": True, "days": days, **({"mine": True} if mine else {})},
+                     "you asked about recently raised or updated GitHub issues")]
+    if _NOTIFY.search(q) and scope == "all":
+        src = next((n for n in ("GitHub", "GitLab", "Teams", "Calendar", "SharePoint", "WayPoint") if re.search(rf"\b{n}\b", q, re.I)), "")
+        return [Step("notifications.check", {"source": src} if src else {}, "you asked for your notifications")]
+    return []
+
+
+def file_steps(q: str, state: dict[str, Any] | None = None) -> list[Step]:
+    """A file named in the message opens it; otherwise a follow-up stays on the file this conversation has open."""
+    from backend.aios import doc_files, session_state
+
+    name = doc_files.filename_in(q)
+    if name:
+        rest = re.sub(re.escape(name), " ", q, flags=re.I)
+        rest = re.sub(r"^\W*(?:open|read|show|find|get|summari[sz]e|brief|give\s+me|pull\s+up|look\s+at)?\W*|[\s?.!]+$", "", rest.strip(), flags=re.I)
+        focus = "" if re.fullmatch(r"(?:(?:the|this|file|pdf|doc|document|me|a|an|of|please|summary|overview|for|it)\s*)*", rest, re.I) else rest
+        return [Step("documents.open_file", {"filename": name, **({"focus": focus} if focus else {})}, f"you named the file {name}")]
+    lock = session_state.doc_lock(state or {})
+    if lock and not _OTHER_APP.search(q) and (session_state.is_followup(q, state or {}) or "?" in q
+                                             or re.match(r"\s*(?:what|which|who|when|where|why|how|does|is|are|can|list|show|"
+                                                         r"read|explain|summari[sz]e|tell|give|go\s+to|open)\b", q, re.I)):
+        return [Step("documents.open_file", {"cite": lock["ref"], "filename": lock.get("name", ""), "focus": q.strip()[:300]},
+                     f"follow-up about {lock.get('name') or 'the open file'}")]
+    return []
+
+
 def _people_steps(q: str) -> list[Step]:
     from backend.aios import m365_people as mp
 
@@ -323,6 +369,13 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
     """Return (graph READ steps for the agent loop, action intents delegated to the existing chat handlers)."""
     from backend.aios import chat
 
+    ns = notify_steps(q, scope)
+    if ns:
+        return ns, []
+    if scope in ("all", "documents", "sharepoint", "m365", "waypoint"):
+        fs = file_steps(q)
+        if fs:
+            return fs, []
     if scope in ("all", "teams", "m365", "calendar"):
         ps = _people_steps(q)
         if ps:
@@ -691,8 +744,45 @@ class Composer:
             self.notes.append("Some invite text looked like instructions to an AI, so I showed it as plain text only.")
         self.sections.append("\n".join(lines))
 
+    def notifs(self, r: dict[str, Any]) -> None:
+        items = r.get("items") or []
+        f = r.get("filter") or {}
+        lines = []
+        if items:
+            lines.append(f"**{len(items)} notification{'s' if len(items) != 1 else ''}**" + (f" from {f['source'].title()}" if f.get("source") else "")
+                         + f" (checked just now){self.tz_note}:")
+            for n in items[:12]:
+                title = f"[{n['title']}]({n['url']})" if n.get("url") else n["title"]
+                when = f" · {self.when(n['at'])}" if n.get("at") else ""
+                lines.append(f"- **{n['source']}** · {title} — {n.get('detail') or ''}{when}".rstrip(" —"))
+        else:
+            lines.append("No new notifications right now" + (f" from {f['source'].title()}" if f.get("source") else "") + " (checked just now).")
+        checked = [x for x in r.get("sources") or [] if x["status"] == "checked"]
+        off = [x for x in r.get("sources") or [] if x["status"] != "checked"]
+        if checked:
+            lines.append("\nChecked: " + ", ".join(f"{x['label']} ({x['count']})" for x in checked) + ".")
+        if off:
+            lines.append("Not checked: " + "; ".join(f"{x['label']}: {x['note']}" for x in off) + ".")
+        self.sections.append("\n".join(lines))
+
     def git_list(self, r: dict[str, Any], what: str) -> None:
         items = r.get("items") or []
+        if r.get("recent"):
+            if not items:
+                self.sections.append(f"No {r['label'][0].lower() + r['label'][1:]} (checked GitHub just now).")
+                return
+            lines = [f"**{r['label']}: {len(items)}** (checked GitHub just now)"]
+            for p in items[:20]:
+                bits = [p.get("repo") or "", "closed" if p.get("state") == "closed" else "open",
+                        "you opened it" if p.get("yours") else (f"by {p['author']}" if p.get("author") else ""),
+                        f"updated {self.when(p['updated_at'])}" if p.get("updated_at") else ""]
+                if p.get("linked_ids"):
+                    bits.append("linked " + ", ".join(p["linked_ids"]))
+                lines.append(f"- [#{p['number']}]({p.get('html_url') or ''}) {p['title']} · " + " · ".join(b for b in bits if b))
+            for e in r.get("partial") or []:
+                self.notes.append(f"Partly checked: {e}.")
+            self.sections.append("\n".join(lines))
+            return
         if not items:
             self.sections.append(r.get("error") or f"No open {what}.")
             return
@@ -895,6 +985,64 @@ class Composer:
         self.sections.append(text)
         self.cards += cards
 
+    def file(self, r: dict[str, Any]) -> None:
+        from backend.aios import chat
+
+        name = r.get("filename") or "that file"
+        if not r.get("found"):
+            lines = [f"I couldn't find **{name}** in any place you can read. I checked:"]
+            for c in r.get("checked") or []:
+                what = {"searched": "searched, no file with that name" if "matching" in c["note"] else f"searched ({c['note']}), no match",
+                        "not_connected": f"not checked: {c['note']}", "needs_permission": f"not checked: {c['note']}",
+                        "error": c["note"]}.get(c["status"], c["note"])
+                lines.append(f"- **{c['source']}**: {what}")
+            lines.append("\nIf the file is on your computer, drop it into the chat and I'll add it to WayPoint after you approve. "
+                         "If it's in SharePoint or OneDrive, check it's shared with you and that the name is right.")
+            self.sections.append("\n".join(lines))
+            return
+        b = r.get("brief")
+        if not b:
+            self.sections.append(f"I found **{name}** in {r['where']}. {r.get('note') or ''}".strip())
+            return
+        d = b["document"]
+        if r.get("kind") == "sharepoint":
+            text, cards, _ = chat._fmt_brief(b)
+            self.sections.append(f"Found in **{r['where']}**.\n\n{text}")
+            self.cards += cards
+        else:
+            status = {"released": "Released", "draft": "Draft (not released)", "superseded": "Superseded by a newer revision"}.get(
+                d.get("release_status") or "", "Not marked as released")
+            title = f"[{d['name']}]({d['web_url']})" if d.get("web_url") else d["name"]
+            rev = f" · revision {d['revision']}" if d.get("revision") else ""
+            lines = [f"**{title}**{rev} · {status} · found in {r['where']}"]
+            if d.get("title") and d["title"] != d["name"]:
+                lines.append(f"_{d['title']}_")
+            if b.get("section_asked") and not b.get("section_found"):
+                lines.append(f"\nThere's no section {b['section_asked']} in this file, so here is the overview instead.")
+            elif b.get("section_asked"):
+                lines.append(f"\n**Section {b['section_asked']}:**")
+            elif r.get("focus"):
+                lines.append("")
+            else:
+                lines.append("\n**Overview:**")
+            if b.get("points"):
+                lines += [f"- {p['text']} [{p['n']}]" for p in b["points"]]
+            else:
+                lines.append("I opened it but couldn't pull a reliable summary from its text, so I won't guess.")
+            if b.get("sections") and not r.get("focus"):
+                lines.append("\nSections: " + "; ".join(s_[:50] for s_ in b["sections"][:12]))
+            ids = (b.get("referenced_ids") or {}).get("requirements", []) + (b.get("referenced_ids") or {}).get("change_requests", [])
+            if ids:
+                lines.append("Mentions " + ", ".join(ids[:12]))
+            if b.get("quarantine_note"):
+                lines.append("_Some text looked like instructions to an AI, so I treated it as plain text only._")
+            self.sections.append("\n".join(lines))
+            self.cards += chat._cards(b["citations"], "documents", "Documents")
+        if r.get("alternatives"):
+            self.sections.append("_Other files with a similar name: " + "; ".join(f"{a['name']} ({a['where']})" for a in r["alternatives"]) + "_")
+        if not r.get("focus"):
+            self.sections.append("_Ask me anything about it, or say “read section 2” to open a section._")
+
     def requirement(self, r: dict[str, Any]) -> None:
         req = r.get("requirement") or {}
         if not req:
@@ -973,12 +1121,13 @@ _RENDER = {"calendar.meetings": "meetings", "teams.mentions": "mentions", "teams
            "github.diagnose": "diagnosis", "gitlab.list_mrs": "mrs", "gitlab.list_issues": "issues",
            "gitlab.mr_inspect": "change_detail", "gitlab.pipelines": "pipelines", "git.changes": "changes",
            "sharepoint.brief": "brief", "waypoint.requirement": "requirement", "waypoint.projects": "wp_projects",
-           "waypoint.search": "wp_search", "index.answer": "documents"}
+           "waypoint.search": "wp_search", "index.answer": "documents", "documents.open_file": "file",
+           "notifications.check": "notifs"}
 
 # Plain-language names for the activity trail under an answer.
 FRIENDLY = {"calendar.meetings": "Outlook Calendar", "calendar.bookings": "Outlook Calendar", "teams.mentions": "Teams",
             "teams.messages": "Teams", "teams.directory": "Teams", "teams.activity": "Teams", "access.scopes": "Microsoft 365",
-            "sharepoint.brief": "SharePoint", "index.answer": "Documents", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
+            "sharepoint.brief": "SharePoint", "index.answer": "Documents", "documents.open_file": "Documents", "notifications.check": "Notifications", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
             "people.find": "Microsoft 365", "calendar.free_busy": "Outlook Calendar", "calendar.book_meeting": "Outlook Calendar",
             "github.pr_inspect": "GitHub", "github.diagnose": "GitHub", "github.draft_fix_pr": "GitHub", "github.merge_pr": "GitHub",
             "waypoint.requirement": "WayPoint", "waypoint.projects": "WayPoint", "waypoint.search": "WayPoint", "waypoint.draft_cr": "WayPoint", "waypoint.approve_cr": "WayPoint",
@@ -994,7 +1143,7 @@ _ACTIVITY = {"calendar.meetings": "Checked your calendar", "teams.mentions": "Se
              "calendar.book_meeting": "Prepared the meeting for your approval", "gitlab.mr_inspect": "Opened the merge request",
              "gitlab.pipelines": "Checked pipelines", "git.changes": "Listed open PRs and MRs",
              "waypoint.projects": "Listed your WayPoint projects", "waypoint.search": "Searched your WayPoint requirements",
-             "index.answer": "Searched your released documents", "waypoint.requirement": "Opened the WayPoint requirement"}
+             "index.answer": "Searched your released documents", "documents.open_file": "Looked for the file", "notifications.check": "Checked your notifications", "waypoint.requirement": "Opened the WayPoint requirement"}
 
 
 # ---------------------------------------------------------------- model planner (Bedrock tool use)
@@ -1258,10 +1407,11 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
     # Sources only for real documents retrieved and cited in this answer.
     cards = _document_cards(r)
     if not cards:
-        text = re.sub(r"\s?\[\d+\]", "", text) if not any(c[0] in ("index.answer", "sharepoint.brief") for c in r.calls) else text
+        text = re.sub(r"\s?\[\d+\]", "", text) if not any(c[0] in ("index.answer", "sharepoint.brief", "documents.open_file")
+                                                           for c in r.calls) else text
     if mem:
         pm.finish(mem, bool(text.strip()), tokens=0)
-    doc_tools = {"index.answer", "sharepoint.brief"}
+    doc_tools = {"index.answer", "sharepoint.brief", "documents.open_file"}
     route = ("conversation" if not r.steps else "actions" if r.os_action
              else "documents" if all(st["tool"] in doc_tools for st in r.steps) else "live")
     refused = route == "documents" and not cards and any(t == "index.answer" and isinstance(res_, dict) and not res_.get("ok")
@@ -1289,6 +1439,10 @@ def _document_cards(r: "Run") -> list[dict[str, Any]]:
             cards += cs
         elif tool == "index.answer" and result.get("ok") and result.get("citations"):
             cards += chat._cards(result["citations"], "m365", "Documents")
+        elif tool == "documents.open_file" and result.get("found") and (result.get("brief") or {}).get("citations"):
+            b = result["brief"]
+            cards += chat._cards(b["citations"], "m365" if result.get("kind") == "sharepoint" else "documents",
+                                 "SharePoint" if result.get("kind") == "sharepoint" else "Documents")
     seen, out = set(), []
     for c in cards:
         if c.get("cite") not in seen:
@@ -1316,6 +1470,8 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
     from backend.aios import procedural_memory as pm
 
     steps, actions = plan(q, scope)
+    if scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
+        steps = file_steps(q, state) or steps
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
     if steps and not actions and state:

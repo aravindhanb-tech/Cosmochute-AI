@@ -420,8 +420,25 @@ def github_list_prs(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def github_list_issues(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """Open issues of the configured repository, or (recent / mine) issues updated lately across every repository your
+    GitHub account is involved with, read live so a just-raised or just-edited issue is never missed."""
     gh, _ = _gh()
-    res = gh.list_issues(str(args.get("state") or "open"), 30)
+    recent = bool(args.get("days") or args.get("mine") or args.get("recent"))
+    if recent:
+        days = int(args.get("days") or 7)
+        res = gh.account_issues(days, str(args.get("state") or "all"), "created" if args.get("mine") else "all")
+        if res.get("error"):
+            raise Skipped(_gh_diag(res["error"]))
+        me = _gh_login()
+        for it in res.get("items", []):
+            it["yours"] = bool(me and it.get("author") == me)
+        if args.get("mine") and me:
+            res["items"] = [i for i in res["items"] if i["yours"]]
+        res["label"] = (f"GitHub issues you opened, updated in the last {days} day{'s' if days != 1 else ''}" if args.get("mine")
+                        else f"GitHub issues updated in the last {days} day{'s' if days != 1 else ''}")
+        res["recent"] = True
+    else:
+        res = gh.list_issues(str(args.get("state") or "open"), 30, fresh=True)
     for it in res.get("items", []):
         r = ontology.reconcile_issue(it)
         it["linked_ids"] = r["ids"]["requirements"] + r["ids"]["change_requests"]
@@ -429,6 +446,37 @@ def github_list_issues(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
         it.pop("body", None)
     append_audit(ctx.principal.audit_id, "aios", "read:github_issues", "github:issues", "ALLOW", f"{len(res.get('items', []))} issue(s)")
     return res
+
+
+def notifications_check(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    from backend.aios import notifications
+
+    feed = notifications.live_feed(ctx.actor_id, refresh=True)
+    items = feed["items"]
+    src, kind = str(args.get("source") or "").lower(), str(args.get("kind") or "").lower()
+    if src:
+        items = [i for i in items if i["source"].lower() == src]
+    if kind:
+        items = [i for i in items if i["kind"] == kind]
+    append_audit(ctx.principal.audit_id, "aios", "read:notifications", "notifications", "ALLOW", f"{len(items)} item(s)")
+    return {"items": items, "sources": feed.get("sources", []), "filter": {"source": src, "kind": kind}}
+
+
+def _gh_login() -> str:
+    from backend.aios import notifications
+
+    return notifications._github_me()
+
+
+def _gh_diag(err: str) -> str:
+    e = str(err or "")
+    if "401" in e or "Bad credentials" in e:
+        return "GitHub rejected the token (401). Reconnect GitHub with a valid token."
+    if "403" in e:
+        return f"GitHub refused the request (403): the token needs read access to Issues. {e[:160]}"
+    if "not set" in e or "not configured" in e.lower():
+        return "GitHub isn't connected for your account."
+    return f"GitHub couldn't be read just now: {e[:200]}"
 
 
 def github_pr_inspect(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
