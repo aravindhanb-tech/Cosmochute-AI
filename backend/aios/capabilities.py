@@ -48,9 +48,11 @@ def _github() -> set[str]:
             repo_ok = bool(github_actions.repo_permission())
         except Exception:
             repo_ok = False
+        issues = {"github.issue", "github.pr_reviews", "github.create_issue", "github.update_issue", "github.comment",
+                  "github.review_pr"}         # each names its repository; GitHub's own answer decides access, reported plainly
         if not repo_ok:
-            return {"github.list_repos", "github.list_issues"}   # account-wide reads still answer without the repo
-        out = {"github.list_repos", "github.list_prs", "github.list_issues", "github.pr_inspect", "github.diagnose"}
+            return {"github.list_repos", "github.list_issues"} | issues   # account-wide reads still answer without the repo
+        out = {"github.list_repos", "github.list_prs", "github.list_issues", "github.pr_inspect", "github.diagnose"} | issues
         if github_actions.has_permission("push"):
             out |= {"github.draft_fix_pr", "github.merge_pr"}
         return out

@@ -111,6 +111,34 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None, params: di
     raise GitHubError(0, "retries exhausted")
 
 
+def call_full(method: str, path: str, body: dict[str, Any] | None = None, params: dict[str, Any] | None = None
+              ) -> tuple[int, Any, dict[str, str]]:
+    """One API call with the response headers (for permission diagnostics). `path` is a full API path (no {repo})."""
+    _require()
+    cfg = get_config()
+    url = f"{cfg.github_api_url.rstrip('/')}{path}"
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = _headers()
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw else {}), {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
+        try:
+            return exc.code, (json.loads(raw) if raw else {}), hdrs
+        except json.JSONDecodeError:
+            return exc.code, {"message": raw[:300]}, hdrs
+    except urllib.error.URLError as exc:
+        raise GitHubError(0, f"cannot reach {cfg.github_api_url}: {exc.reason}") from exc
+
+
 def _get(path: str, params: dict[str, Any] | None = None, cache: bool = True) -> Any:
     key = f"{get_config().github_repo}|{path}|{json.dumps(params or {}, sort_keys=True)}"
     hit = _CACHE.get(key)

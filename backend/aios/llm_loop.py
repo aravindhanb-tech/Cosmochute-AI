@@ -361,7 +361,10 @@ class _Native:
             more = []
             explicit = bool(agent.time_args(self.q))
             for _id, tool, args, out in self.seen:
-                fix = agent.adapt(agent.Step(tool, args, ""), out, explicit)
+                fix = agent.adapt(agent.Step(tool, args, ""), out, explicit) or agent.doc_fallback(
+                    agent.Step(tool, args, ""), out, self.ctx["usable"])
+                if fix and fix.tool == "sharepoint.ask" and any(t == "sharepoint.ask" for _i, t, _a, _o in self.seen):
+                    fix = None
                 if fix:
                     more.append((fix.tool, fix.args))
                 elif (tool == "sharepoint.brief" and out.get("status") != "ok" and "index.answer" in self.ctx["usable"]
@@ -397,6 +400,9 @@ class _Native:
             key = (tool, json.dumps({k: v for k, v in args.items() if k in ("ref", "number", "req_id", "query", "question")}, sort_keys=True))
             if tool == "sharepoint.brief" and out.get("status") != "ok" and any(t == "index.answer" for _i, t, _a, _o in self.seen):
                 continue                 # the document index answered instead
+            if tool == "index.answer" and not (out.get("result") or {}).get("ok") and any(
+                    t == "sharepoint.ask" and o.get("status") == "ok" for _i, t, _a, o in self.seen):
+                continue                 # SharePoint was read live instead; its answer (or what it searched) replaces the refusal
             latest[key] = (tool, args, out)
         apps, run = [], agent.Run(self.ctx["actor_id"], None, comp=comp)  # type: ignore[arg-type]
         for tool, args, out in latest.values():

@@ -112,9 +112,19 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
     elif tool in ("github.list_prs", "github.pr_inspect"):
         for p in (result.get("items") or ([result["pr"]] if result.get("pr") else []))[:10]:
             out.append(_ent("pr", p.get("number"), p.get("title"), provider="github", state=p.get("state"), url=p.get("html_url")))
+    elif tool == "github.issue":
+        i = result.get("issue") or {}
+        if i.get("number"):
+            out.append(_ent("pr" if i.get("is_pr") else "issue", i["number"], i.get("title"), provider="github", state=i.get("state"),
+                            repo=i.get("repo"), url=i.get("html_url")))
+    elif tool == "github.pr_reviews":
+        pr = result.get("pr") or {}
+        if pr.get("number"):
+            out.append(_ent("pr", pr["number"], pr.get("title"), provider="github", state=pr.get("state"), repo=pr.get("repo"),
+                            url=pr.get("html_url")))
     elif tool == "github.list_issues":
         for i in (result.get("items") or [])[:10]:
-            out.append(_ent("issue", i.get("number"), i.get("title"), provider="github", state=i.get("state")))
+            out.append(_ent("issue", i.get("number"), i.get("title"), provider="github", state=i.get("state"), repo=i.get("repo")))
     elif tool == "github.diagnose":
         if result.get("run_id"):
             out.append(_ent("run", result["run_id"], result.get("title", "CI run"), provider="github"))

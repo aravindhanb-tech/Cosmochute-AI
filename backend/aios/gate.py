@@ -30,6 +30,7 @@ from typing import Any, Callable
 from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, waypoint_tools as WP, workflows
 from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
 from backend.aios import sharepoint_ask as SPA
+from backend.aios import github_write as GW
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -126,6 +127,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
          "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
          W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
+    Tool("github.issue", Tier.READ, "github", "One GitHub issue with its description, state, labels and latest comments.",
+         GW.issue_read, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
+    Tool("github.pr_reviews", Tier.READ, "github", "Reviews on a GitHub pull request and who is still asked to review it.",
+         GW.pr_reviews, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
     Tool("github.pr_inspect", Tier.READ, "github", "PR diff, checks and WayPoint/spec cross-check.",
          W.github_pr_inspect, schema=_obj({"number": "integer"}, ["number"])),
     Tool("github.diagnose", Tier.READ, "github", "Diagnose an issue, a PR's failing checks or a failed run.",
@@ -164,6 +169,24 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.waypoint_draft_cr, sandbox=W.sandbox_local,
          schema=_obj({"req_id": "string", "title": "string", "reason": "string", "proposed": "string"}, ["req_id"])),
     # ---------------- WRITE (two-step human approval)
+    Tool("github.create_issue", Tier.WRITE, "github",
+         "Open a new GitHub issue (title, optional body, labels, assignees; repo as owner/name, default repository otherwise). "
+         "Staged for your review; nothing is created until you approve.",
+         preview=GW.create_issue_preview, commit=GW.create_issue_commit,
+         schema=_obj({"title": "string", "body": "string", "labels": "array", "assignees": "array", "repo": "string"}, ["title"])),
+    Tool("github.update_issue", Tier.WRITE, "github",
+         "Edit, close (completed / not planned) or reopen a GitHub issue, change labels or assignees, optionally with a comment. "
+         "Staged for your review.", preview=GW.update_issue_preview, commit=GW.update_issue_commit,
+         schema=_obj({"number": "integer", "repo": "string", "title": "string", "body": "string", "state": "string",
+                      "state_reason": "string", "add_labels": "array", "remove_labels": "array", "assignees": "array",
+                      "comment": "string"}, ["number"])),
+    Tool("github.comment", Tier.WRITE, "github", "Add a comment to a GitHub issue or pull request. Staged for your review.",
+         preview=GW.comment_preview, commit=GW.comment_commit,
+         schema=_obj({"number": "integer", "body": "string", "repo": "string"}, ["number", "body"])),
+    Tool("github.review_pr", Tier.WRITE, "github",
+         "Submit a pull-request review: COMMENT, APPROVE or REQUEST_CHANGES, with text. Pinned to the commit you reviewed; "
+         "staged for your review.", preview=GW.review_preview, commit=GW.review_commit,
+         schema=_obj({"number": "integer", "event": "string", "body": "string", "repo": "string"}, ["number", "event"])),
     Tool("github.merge_pr", Tier.WRITE, "github", "Merge a pull request into its base branch.",
          preview=W.write_github_merge_preview, commit=W.write_github_merge_commit,
          schema=_obj({"number": "integer", "method": "string"}, ["number"])),

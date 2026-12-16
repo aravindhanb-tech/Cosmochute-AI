@@ -62,12 +62,6 @@ the focused items. It never falls through to the document search.
 | Internal (general) | Cosmo Model when configured. A low-confidence decision may escalate to Bedrock (`COSMO_MODEL_ESCALATE_BELOW`). |
 | Restricted / export-controlled | Cosmo Model or deterministic only. Never Bedrock. |
 
-Sync-and-Index RAG stays separate from live calls. RAG keeps:
-- pre-retrieval ACL filtering;
-- reranking;
-- citation validation;
-- clean "I don't know" refusals.
-
 ## Settings
 
 See `.env.example`:

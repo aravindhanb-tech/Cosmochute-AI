@@ -166,6 +166,14 @@ r9, tools9 = chat("@Microsoft what does the zebra crossing guide say?", "s9")
 check("a file mentioning one word in passing is not passed off as the answer", "found no document" in r9["answer"]
       and "Wheel design" not in r9["answer"] and not r9.get("sources"))
 
+capabilities._microsoft = lambda a: {"sharepoint.ask", "sharepoint.brief", "teams.mentions", "teams.messages",
+                                     "calendar.meetings", "index.answer"}
+capabilities._CACHE.clear()
+r10, tools10 = chat("what does the Concept of Operations say about battery depth of discharge?", "s10")
+check("All tools: the synced index has nothing, so SharePoint is read live and answers from the PDF",
+      "index.answer" in tools10 and "sharepoint.ask" in tools10 and "sixty percent" in r10["answer"]
+      and "won't guess" not in r10["answer"] and r10.get("sources") == [f"m365:{DRIVE}:it-cos"])
+
 n = len(MENTION_CALLS)
 r7, tools7 = chat("@Microsoft who mentioned me in teams?", "s7")
 check("explicit Teams mention question still checks Teams @mentions", set(tools7) == {"teams.mentions"} and len(MENTION_CALLS) > n)

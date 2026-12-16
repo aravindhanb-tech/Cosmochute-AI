@@ -335,6 +335,146 @@ def context_steps(q: str, state: dict[str, Any] | None, scope: str = "all", focu
     return []
 
 
+# ---------------------------------------------------------------- GitHub issues and PR reviews
+
+_GH_CREATE = re.compile(r"\b(?:create|open|raise|file|log|submit|make|report|add|start)\b(?:\s+(?:a|an|new|the|one|another))*\s+"
+                        r"(?:new\s+)?(?:github\s+)?(?:issue|bug(?:\s+report)?|ticket)\b", re.I)
+_GH_CLOSE = re.compile(r"\b(?:close|resolve|solve|mark\b.{0,25}\b(?:as\s+)?(?:done|fixed|resolved|completed?|not\s+planned))\b", re.I)
+_GH_REOPEN = re.compile(r"\bre-?open\b", re.I)
+_GH_COMMENT = re.compile(r"\b(?:comment|reply|respond|add\s+(?:a\s+)?(?:comment|note|reply)|post\s+(?:a\s+)?(?:comment|note|reply)|"
+                         r"write\s+(?:a\s+)?(?:comment|reply))\b", re.I)
+_GH_EDIT = re.compile(r"\b(?:rename|retitle|(?:change|update|edit|set)\b.{0,25}\b(?:title|description|body)|"
+                      r"(?:add|apply|put|remove|drop)\b.{0,20}\blabels?\b|label\s+(?:it|this|issue)|assign\b)", re.I)
+_GH_APPROVE = re.compile(r"\bapprove\b", re.I)
+_GH_CHANGES = re.compile(r"\brequest(?:ing)?\s+changes\b|\bchanges?\s+requested\b", re.I)
+_GH_REVIEW_W = re.compile(r"\b(?:leave|add|submit|post|write|give)\s+(?:a\s+|my\s+)?review\b|\breview\s+comment\b", re.I)
+_GH_REVIEWS_R = re.compile(r"\b(?:reviews?|reviewers?|reviewed|approvals?)\b", re.I)
+_GH_ISSUE_R = re.compile(r"\b(?:show|open|read|get|view|details?|status|what(?:'s|\s+is|\s+does)|tell\s+me\s+about|comments?\s+on|"
+                         r"latest\s+on|look\s+at)\b", re.I)
+_GH_PR_WORD = re.compile(r"\b(?:pr|prs|pull\s*requests?)\b", re.I)
+_GH_ITEM = re.compile(r"(?:\b(?:issue|bug|ticket|pr|pull\s*request)\s*(?:no\.?|number)?\s*#?\s*(\d{1,7})\b)|(?<![\w/])#(\d{1,7})\b", re.I)
+_GH_REPO = re.compile(r"\b(?:in|on|to|for|from)\s+(?:the\s+)?(?:repo(?:sitory)?\s+)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b|"
+                      r"\b(?:in|on|to|for)\s+(?:the\s+)?([A-Za-z0-9_.-]+)\s+repo(?:sitory)?\b|\brepo(?:sitory)?\s+([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)", re.I)
+_QUOTE = re.compile(r"[\"“”']([^\"“”']{2,300})[\"“”']")
+_GH_ASK = {"github.create_issue": _GH_CREATE, "github.update_issue": re.compile("|".join(r.pattern for r in (_GH_CLOSE, _GH_REOPEN, _GH_EDIT)), re.I),
+           "github.comment": _GH_COMMENT, "github.review_pr": re.compile("|".join(r.pattern for r in (_GH_APPROVE, _GH_CHANGES, _GH_REVIEW_W)), re.I)}
+
+
+def _gh_text(q: str, keys: str) -> str:
+    """The free text after a keyword ('saying …', 'with the comment …', 'titled …'), or a quoted string."""
+    parts, depth, cur = [], 0, ""
+    for ch in keys:                       # top-level alternatives, tried in the order written (most specific first)
+        depth += ch == "("
+        depth -= ch == ")"
+        if ch == "|" and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    for k in parts + [cur]:
+        m = re.search(rf"(?:\b|(?<=\s)|^)(?:{k})(?:\b|(?=\s)|$)\s*[:\-–]?\s*[\"“']?(.+?)[\"”']?\s*$", q, re.I | re.S)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return ""
+
+
+def _gh_target(q: str, state: dict[str, Any] | None) -> tuple[int | None, str, str]:
+    """(number, kind, repo) named in the message, or the issue / PR this conversation is about."""
+    from backend.aios import session_state
+
+    m = _GH_ITEM.search(q)
+    kind = "pr" if _GH_PR_WORD.search(q) else "issue"
+    rm = _GH_REPO.search(q)
+    repo = next((g for g in (rm.groups() if rm else ()) if g), "")
+    if repo.lower() in ("github", "the", "this", "that", "it"):
+        repo = ""
+    if m:
+        return int(m.group(1) or m.group(2)), kind, repo
+    if re.search(r"\b(?:it|this|that|the\s+(?:same\s+)?(?:issue|pr|pull\s*request|one|bug|ticket))\b", q, re.I):
+        for e in session_state.focus(state or {}):
+            if e.get("provider") == "github" and e.get("kind") in ("issue", "pr") and str(e.get("ref", "")).isdigit():
+                return int(e["ref"]), e["kind"], repo or str(e.get("repo") or "")
+    return None, kind, repo
+
+
+def github_steps(q: str, scope: str = "all", state: dict[str, Any] | None = None) -> list[Step]:
+    """GitHub issues and PR reviews, read live or staged for approval. Only when GitHub is the subject."""
+    if scope not in ("all", "github") or re.search(r"\bgit\s*lab\b|\bmerge\s*requests?\b|\bMR\s*!?\d", q, re.I):
+        return []
+    if scope == "all" and not (re.search(r"\bgit\s*hub\b", q, re.I) or _GH_ITEM.search(q) or _GH_CREATE.search(q)
+                               or (_GH_PR_WORD.search(q) and (_GH_APPROVE.search(q) or _GH_CHANGES.search(q) or _GH_REVIEW_W.search(q)))):
+        if not any(e.get("provider") == "github" for e in _focus(state)):
+            return []
+    if re.search(r"\b(?:CR|CRN)-[\w-]+|\bchange\s+requests?\b|\bwaypoint\b", q, re.I):
+        return []
+    number, kind, repo = _gh_target(q, state)
+    r = {"repo": repo} if repo else {}
+
+    if _GH_CREATE.search(q) and not _GH_PR_WORD.search(q.split(" titled ")[0]):
+        title = _gh_text(re.split(r"\s+(?:with\s+(?:the\s+)?(?:body|description|details)|saying|describing|labell?ed|"
+                                  r"assign(?:ed)?\s+to)\b", q, flags=re.I)[0], r"titled|called|named|title|about|for|:")
+        quoted = _QUOTE.search(q)
+        title = (quoted.group(1) if quoted and not title else title)
+        title = re.sub(r"\s+(?:in|on|to)\s+(?:the\s+)?(?:repo(?:sitory)?\s+)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\s*$|\s+in\s+(?:the\s+)?"
+                       r"[A-Za-z0-9_.-]+\s+repo(?:sitory)?\s*$", "", title, flags=re.I).strip(" .\"“”'")
+        body = _gh_text(q, r"with\s+(?:the\s+)?(?:body|description|details)|saying|describing|details?|description")
+        labels = re.search(r"\blabell?ed\s+(?:as\s+)?([\w ,-]+?)(?=\s+(?:and\s+)?assign|\s*$)", q, re.I)
+        who = re.search(r"\bassign(?:ed)?\s+(?:it\s+)?to\s+@?([\w-]+(?:\s*(?:,|and)\s*@?[\w-]+)*)", q, re.I)
+        args = {"title": title, **r, **({"body": body} if body and body != title else {}),
+                **({"labels": [x.strip() for x in re.split(r",|\band\b", labels.group(1)) if x.strip()]} if labels else {}),
+                **({"assignees": [x.strip() for x in re.split(r",|\band\b", who.group(1)) if x.strip()]} if who else {})}
+        return [Step("github.create_issue", args, "you asked to open a GitHub issue")]
+    if number is None:
+        return []
+    if kind == "pr" and (_GH_APPROVE.search(q) or _GH_CHANGES.search(q) or _GH_REVIEW_W.search(q)):
+        event = "REQUEST_CHANGES" if _GH_CHANGES.search(q) else "APPROVE" if _GH_APPROVE.search(q) else "COMMENT"
+        body = _gh_text(q, r"saying|that\s+says|with\s+(?:the\s+)?(?:comment|message|note|text|body)|comment(?:ing)?|because|:")
+        return [Step("github.review_pr", {"number": number, "event": event, **r, **({"body": body} if body else {})},
+                     f"you asked to {'approve' if event == 'APPROVE' else 'request changes on' if event == 'REQUEST_CHANGES' else 'review'} "
+                     f"PR #{number}")]
+    if _GH_CLOSE.search(q) or _GH_REOPEN.search(q) or _GH_EDIT.search(q):
+        args: dict[str, Any] = {"number": number, **r}
+        if _GH_REOPEN.search(q):
+            args["state"] = "open"
+        elif _GH_CLOSE.search(q):
+            args["state"] = "closed"
+            if re.search(r"\bnot\s+planned|won'?t\s+fix|wontfix|duplicate|invalid\b", q, re.I):
+                args["state_reason"] = "not_planned"
+        t = re.search(r"\b(?:rename|retitle)\b.{0,30}?\bto\s+(.+)$|\btitle\b\s+to\s+(.+)$", q, re.I)
+        if t:
+            args["title"] = (t.group(1) or t.group(2)).strip(" .\"“”'")
+        b = re.search(r"\b(?:description|body)\b\s+to\s+(.+)$", q, re.I)
+        if b:
+            args["body"] = b.group(1).strip(" \"“”'")
+        lab = re.search(r"\b(add|apply|put|remove|drop)\b\s+(?:the\s+)?labels?\s+([\w ,-]+?)(?=\s+(?:to|from|on)\b|\s*$)", q, re.I) or \
+            re.search(r"\b(label)\s+(?:it|this|issue\s*#?\d+)\s+(?:as\s+)?([\w ,-]+?)\s*$", q, re.I)
+        if lab:
+            names = [x.strip() for x in re.split(r",|\band\b", lab.group(2)) if x.strip()]
+            args["remove_labels" if lab.group(1).lower() in ("remove", "drop") else "add_labels"] = names
+        who = re.search(r"\bassign\b\s+(?:it\s+|issue\s*#?\d+\s+)?to\s+@?([\w-]+(?:\s*(?:,|and)\s*@?[\w-]+)*)", q, re.I)
+        if who:
+            args["assignees"] = [x.strip() for x in re.split(r",|\band\b", who.group(1)) if x.strip()]
+        c = _gh_text(q, r"saying|with\s+(?:the\s+|a\s+)?(?:comment|message|note)|comment(?:ing)?|because")
+        if c:
+            args["comment"] = c
+        return [Step("github.update_issue", args, f"you asked to update #{number}")]
+    if _GH_COMMENT.search(q):
+        body = _gh_text(q, r"saying|that\s+says|with\s+(?:the\s+)?(?:text|message|note|comment)|:") or \
+            (_QUOTE.search(q).group(1) if _QUOTE.search(q) else "")
+        return [Step("github.comment", {"number": number, "body": body, **r}, f"you asked to comment on #{number}")]
+    if kind == "pr" and _GH_REVIEWS_R.search(q):
+        return [Step("github.pr_reviews", {"number": number, **r}, f"you asked about reviews on PR #{number}")]
+    if kind == "issue" and _GH_ISSUE_R.search(q) and not re.search(r"\b(?:diagnose|debug|investigate|why)\b", q, re.I):
+        return [Step("github.issue", {"number": number, **r}, f"you asked about issue #{number}")]
+    return []
+
+
+def _focus(state: dict[str, Any] | None) -> list[dict[str, Any]]:
+    from backend.aios import session_state
+
+    return session_state.focus(state or {})
+
+
 _TEAMS_ASK = re.compile(r"\b(?:teams|chats?|channels?|messag\w*|dms?|mention\w*|@me|tagged|posted|posts?|meetings?|calendar|"
                         r"outlook|events?|invites?|free|busy|availability|book|schedule|members?|who\s+(?:is|are)\s+in|people|"
                         r"colleagues?|emails?|mail|inbox)\b", re.I)
@@ -584,6 +724,19 @@ def topic_terms(q: str) -> list[str]:
         if lw not in _STOPWORDS and lw not in out:
             out.append(lw)
     return out[:6]
+
+
+def doc_fallback(step: Step, out: dict[str, Any], usable: set[str] | frozenset[str]) -> Step | None:
+    """The local document index had nothing that answers: read SharePoint / OneDrive live for the same question
+    (most documents were never synced into the index, so the index alone would refuse)."""
+    r = out.get("result") or {}
+    if step.tool != "index.answer" or step.retry_of or "sharepoint.ask" not in usable:
+        return None
+    if out.get("status") == "ok" and r.get("ok") and r.get("citations"):
+        return None
+    q = str(step.args.get("question") or "").strip()
+    return Step("sharepoint.ask", {"question": q}, "nothing in the synced documents: reading SharePoint / OneDrive live",
+                retry_of="index.answer") if q else None
 
 
 def adapt(step: Step, out: dict[str, Any], explicit_window: bool) -> Step | None:
@@ -1214,6 +1367,36 @@ class Composer:
             lines.append("No change requests yet.")
         self.sections.append("\n".join(lines))
 
+    def gh_issue(self, r: dict[str, Any]) -> None:
+        i = r["issue"]
+        state = i["state"] + (f" ({str(i['state_reason']).replace('_', ' ')})" if i.get("state") == "closed" and i.get("state_reason") else "")
+        lines = [f"**[{i['repo']}#{i['number']}]({i['html_url']}) {i['title']}** · {state} · opened by {i.get('author') or 'someone'}"
+                 + (f" · {self.when(i['updated_at'])}" if i.get("updated_at") else "")]
+        if i.get("labels"):
+            lines.append("Labels: " + ", ".join(i["labels"]))
+        if i.get("assignees"):
+            lines.append("Assigned to: " + ", ".join(i["assignees"]))
+        if r.get("body"):
+            lines.append(_snip(r["body"], 600))
+        if r.get("comments"):
+            lines.append(f"\nLatest comments ({i.get('comments', len(r['comments']))} in all):")
+            lines += [f"- **{c['author']}** · {self.when(c['when'])}: {_snip(c['text'], 240)}" for c in r["comments"][-3:]]
+        self.sections.append("\n".join(lines))
+
+    def gh_reviews(self, r: dict[str, Any]) -> None:
+        p = r["pr"]
+        word = {"APPROVED": "approved", "CHANGES_REQUESTED": "requested changes", "COMMENTED": "commented", "DISMISSED": "dismissed"}
+        lines = [f"**[{p['repo']}#{p['number']}]({p['html_url']}) {p['title']}** · {p['state']}" + (" · draft" if p.get("draft") else "")]
+        if r.get("verdicts"):
+            lines.append("Reviews: " + "; ".join(f"**{who}** {word.get(v, v.lower())}" for who, v in r["verdicts"].items()))
+        else:
+            lines.append("No reviews yet.")
+        if r.get("requested"):
+            lines.append("Still waiting on: " + ", ".join(r["requested"]))
+        for rv in [x for x in r.get("reviews") or [] if x.get("text")][-3:]:
+            lines.append(f"- **{rv['reviewer']}** ({word.get(rv['state'], rv['state'].lower())}): {_snip(rv['text'], 240)}")
+        self.sections.append("\n".join(lines))
+
     def sp_ask(self, r: dict[str, Any]) -> None:
         from backend.aios import chat
 
@@ -1303,21 +1486,25 @@ _RENDER = {"calendar.meetings": "meetings", "teams.mentions": "mentions", "teams
            "calendar.free_busy": "free_busy",
            "github.diagnose": "diagnosis", "gitlab.list_mrs": "mrs", "gitlab.list_issues": "issues",
            "gitlab.mr_inspect": "change_detail", "gitlab.pipelines": "pipelines", "git.changes": "changes",
-           "sharepoint.brief": "brief", "sharepoint.ask": "sp_ask", "waypoint.requirement": "requirement", "waypoint.projects": "wp_projects",
+           "sharepoint.brief": "brief", "sharepoint.ask": "sp_ask", "github.issue": "gh_issue", "github.pr_reviews": "gh_reviews", "waypoint.requirement": "requirement", "waypoint.projects": "wp_projects",
            "waypoint.search": "wp_search", "index.answer": "documents", "documents.open_file": "file",
            "notifications.check": "notifs", "waypoint.change_requests": "wp_crs", "waypoint.recent": "wp_recent"}
 
 # Plain-language names for the activity trail under an answer.
 FRIENDLY = {"calendar.meetings": "Outlook Calendar", "calendar.bookings": "Outlook Calendar", "teams.mentions": "Teams",
             "teams.messages": "Teams", "teams.directory": "Teams", "teams.activity": "Teams", "access.scopes": "Microsoft 365",
-            "sharepoint.brief": "SharePoint", "sharepoint.ask": "SharePoint", "index.answer": "Documents", "documents.open_file": "Documents", "notifications.check": "Notifications", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
+            "sharepoint.brief": "SharePoint", "sharepoint.ask": "SharePoint", "github.issue": "GitHub", "github.pr_reviews": "GitHub",
+            "github.create_issue": "GitHub", "github.update_issue": "GitHub", "github.comment": "GitHub", "github.review_pr": "GitHub", "index.answer": "Documents", "documents.open_file": "Documents", "notifications.check": "Notifications", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
             "people.find": "Microsoft 365", "calendar.free_busy": "Outlook Calendar", "calendar.book_meeting": "Outlook Calendar",
             "github.pr_inspect": "GitHub", "github.diagnose": "GitHub", "github.draft_fix_pr": "GitHub", "github.merge_pr": "GitHub",
             "waypoint.requirement": "WayPoint", "waypoint.projects": "WayPoint", "waypoint.search": "WayPoint", "waypoint.change_requests": "WayPoint", "waypoint.recent": "WayPoint", "waypoint.draft_cr": "WayPoint", "waypoint.approve_cr": "WayPoint",
             "ontology.impact": "Digital thread", "calendar.meeting_detail": "Outlook Calendar", "gitlab.list_mrs": "GitLab",
             "gitlab.list_issues": "GitLab", "gitlab.mr_inspect": "GitLab", "gitlab.pipelines": "GitLab", "gitlab.draft_fix_mr": "GitLab",
             "gitlab.merge_mr": "GitLab", "git.changes": "GitHub + GitLab"}
-_ACTIVITY = {"sharepoint.ask": "Searched and read your SharePoint / OneDrive documents", "calendar.meetings": "Checked your calendar", "teams.mentions": "Searched your Teams chats for @mentions",
+_ACTIVITY = {"sharepoint.ask": "Searched and read your SharePoint / OneDrive documents", "github.issue": "Read the GitHub issue",
+             "github.pr_reviews": "Read the reviews on the pull request", "github.create_issue": "Prepared a new GitHub issue for your approval",
+             "github.update_issue": "Prepared the issue change for your approval", "github.comment": "Prepared the comment for your approval",
+             "github.review_pr": "Prepared the pull-request review for your approval", "calendar.meetings": "Checked your calendar", "teams.mentions": "Searched your Teams chats for @mentions",
              "teams.messages": "Read your recent Teams messages", "teams.directory": "Listed your teams",
              "access.scopes": "Checked what Cosmo can read", "calendar.meeting_detail": "Opened the meeting details",
              "gitlab.list_mrs": "Listed merge requests", "github.list_repos": "Listed your GitHub repositories",
@@ -1332,7 +1519,8 @@ _ACTIVITY = {"sharepoint.ask": "Searched and read your SharePoint / OneDrive doc
 
 # ---------------------------------------------------------------- model planner (Bedrock tool use)
 
-_ACTION_TOOL_INTENT = {"calendar.book_meeting": "book_meeting", "github.merge_pr": "merge_pr", "waypoint.approve_cr": "approve_cr", "github.draft_fix_pr": "draft_fix_pr",
+_ACTION_TOOL_INTENT = {"github.create_issue": "gh", "github.update_issue": "gh", "github.comment": "gh", "github.review_pr": "gh",
+                       "calendar.book_meeting": "book_meeting", "github.merge_pr": "merge_pr", "waypoint.approve_cr": "approve_cr", "github.draft_fix_pr": "draft_fix_pr",
                        "waypoint.draft_cr": "draft_cr", "gitlab.merge_mr": "merge_mr", "gitlab.draft_fix_mr": "draft_fix_mr"}
 
 
@@ -1348,6 +1536,8 @@ def user_asked_for(tool_name: str, q: str) -> bool:
 
     if tool_name in EXPLICIT_TOOLS.get():
         return True
+    if tool_name in _GH_ASK:
+        return bool(_GH_ASK[tool_name].search(q or ""))
     intent = _ACTION_TOOL_INTENT.get(tool_name)
     return bool(intent and any(n == intent and rx.search(q) for n, rx in chat.INTENTS))
 
@@ -1487,6 +1677,12 @@ class Run:
             self.comp.sections.append(f"I can't do that yet: {(out.get('approval') or {}).get('blocked') or 'it is blocked'}")
         elif out.get("status") == "skipped":
             self.comp.sections.append(str(out["skipped"]))
+        elif out.get("status") == "already_committed":
+            a = out.get("approval") or {}
+            self.comp.sections.append(f"That exact change was already approved and done: **{a.get('title') or step.tool}**. "
+                                      "Nothing was sent again.")
+        elif out.get("status") in ("denied", "error") and str(out.get("error") or "").startswith("Couldn't "):
+            self.comp.sections.append(str(out["error"]))                      # GitHub's own reason, in plain words
         elif out.get("status") in ("denied", "error"):
             self.comp.sections.append(f"I couldn't check {app} just now: {out.get('error')}")
 
@@ -1656,12 +1852,15 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
     from backend.aios import procedural_memory as pm
 
     steps, actions = plan(q, scope)
-    ctx_steps = [] if actions or notify_steps(q, scope) else context_steps(q, state, scope, focus_ok=False)
-    if not ctx_steps and not actions and not notify_steps(q, scope) and not file_steps(q, state):
+    gh = github_steps(q, scope, state)
+    if gh:
+        steps, actions = gh, []          # issues and reviews: the live GitHub tools, never a canned handler or documents
+    ctx_steps = [] if gh or actions or notify_steps(q, scope) else context_steps(q, state, scope, focus_ok=False)
+    if not gh and not ctx_steps and not actions and not notify_steps(q, scope) and not file_steps(q, state):
         ctx_steps = sharepoint_steps(q, scope)   # plain focus follow-ups: _decide asks the model first
     if ctx_steps:
         steps = ctx_steps
-    elif scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
+    elif not gh and scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
         steps = file_steps(q, state) or steps
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
@@ -1719,6 +1918,15 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
         while queue and len(r.steps) < MAX_STEPS + 3:
             step = queue.pop(0)
             out = r.call(step, q)
+            if step.tool == "index.answer":
+                from backend.aios import capabilities
+
+                fb = doc_fallback(step, out, capabilities.usable_tools(principal))
+                if fb:
+                    fb_out = r.call(fb, q)
+                    if fb_out.get("status") == "ok":
+                        r.render_step(fb, fb_out)            # the live SharePoint read answers (or says what it searched)
+                        continue
             follow = adapt(step, out, explicit)
             if follow:
                 queue.insert(0, follow)
