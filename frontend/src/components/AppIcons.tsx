@@ -8,6 +8,8 @@ import {
   Check,
   Columns2,
   Copy,
+  ThumbsUp,
+  ThumbsDown,
   Eye,
   EyeOff,
   GripVertical,
@@ -109,6 +111,14 @@ export function MoonIcon({ size = 14 }: { size?: number }) {
 
 export function CopyIcon({ size = 14 }: { size?: number }) {
   return <Copy size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function ThumbUpIcon({ size = 14 }: { size?: number }) {
+  return <ThumbsUp size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
+}
+
+export function ThumbDownIcon({ size = 14 }: { size?: number }) {
+  return <ThumbsDown size={size} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />;
 }
 
 export function CheckIcon({ size = 14 }: { size?: number }) {

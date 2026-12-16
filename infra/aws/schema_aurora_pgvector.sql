@@ -303,20 +303,28 @@ create table if not exists aios_links (
 create index if not exists ix_aios_links_dst on aios_links(dst);
 
 create table if not exists aios_chunks (
-  chunk_id text primary key, source text not null, source_ref text not null, doc_id text not null, title text not null,
-  revision text not null, release_status text not null, data_class text not null, allowed_groups text[] not null,
-  section text not null default '', text text not null, url text not null default '',
+  chunk_id text primary key,                 -- sha256(source_ref|revision|section_path|kind|seq): stable per revision
+  source text not null,                      -- source system: sharepoint | waypoint
+  source_ref text not null, doc_id text not null, title text not null,
+  revision text not null, release_status text not null, data_class text not null,
+  acl text[] not null,                       -- principal ids mirrored from the source (user:/group:/upn:/tenant:); {} = nobody
+  acl_source text not null,
+  section text not null default '', section_path jsonb not null default '[]', kind text not null default 'text',
+  chunk_seq int not null default 0, words int not null default 0,
+  text text not null, url text not null default '',
   embedding vector(1024), tsv tsvector generated always as (to_tsvector('english', title || ' ' || section || ' ' || text)) stored,
   content_hash text not null, indexed_at timestamptz not null default now()
 );
 create index if not exists ix_aios_chunks_tsv on aios_chunks using gin(tsv);
 create index if not exists ix_aios_chunks_vec on aios_chunks using hnsw (embedding vector_cosine_ops);
-create index if not exists ix_aios_chunks_acl on aios_chunks using gin(allowed_groups);
--- Pre-retrieval filter (always in the WHERE clause, before ranking):
---   where release_status = 'released' and allowed_groups && $role_groups
+create index if not exists ix_aios_chunks_acl on aios_chunks using gin(acl);
+-- Pre-retrieval filter (always in the WHERE clause of BOTH lists, before ranking):
+--   where release_status = 'released' and acl && $caller_principal_ids
+-- Keyword list: ts_rank_cd(tsv, websearch_to_tsquery(:q)) top 50; dense list: order by embedding <=> :qvec limit 50;
+-- fused in the Lambda with RRF (k=60), then the two rerank stages (backend/aios/rag/retrieve.py).
 
 create table if not exists aios_approvals (
-  approval_id text primary key, tool text not null, actor_id text not null, role_key text not null,
+  approval_id text primary key, tool text not null, actor_id text not null, principal_oid text not null,
   params jsonb not null, preview jsonb not null, diff_hash text not null, idem_key text not null unique,
   status text not null, inspected_at timestamptz, inspected_hash text, approved_at timestamptz, result jsonb,
   created_at timestamptz not null default now(), expires_at timestamptz not null
@@ -329,7 +337,47 @@ create table if not exists aios_drafts (
 
 create table if not exists aios_skills (
   skill_id text primary key, name text not null, trigger text not null, steps jsonb not null,
-  owner text not null, owner_role text not null, expires_at timestamptz not null,
+  owner text not null, owner_oid text not null, expires_at timestamptz not null,
   verified_runs int not null default 0, failed_runs int not null default 0,
   status text not null default 'candidate', created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
+
+-- ---------------------------------------------------------------- digital thread change events
+create table if not exists aios_change_events (
+  event_id text primary key, at timestamptz not null default now(), obj_id text not null, obj_type text not null,
+  source text not null, title text not null default '', change text not null,
+  impacted jsonb not null default '[]', acl text[] not null default '{}'
+);
+create index if not exists ix_aios_change_at on aios_change_events(at desc);
+
+-- ---------------------------------------------------------------- procedural memory (backend/aios/procedural_memory)
+create table if not exists pm_traces (
+  trace_id text primary key, actor_audit_id text not null, intent text not null, intent_key text not null,
+  calls jsonb not null, touched jsonb not null default '[]', checks jsonb not null default '[]',
+  exit_code int not null, memory_used boolean not null default false, procedure_id text,
+  tool_calls int not null default 0, tokens int not null default 0, ms real not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists ix_pm_traces_intent on pm_traces(intent_key);
+create table if not exists pm_procedures (
+  procedure_id text primary key, intent text not null, intent_key text not null unique, name text not null,
+  steps jsonb not null, preconditions jsonb not null, postconditions jsonb not null, verification jsonb not null,
+  owner_oid text not null, version int not null default 1, expires_at timestamptz not null,
+  status text not null default 'verified', verified_runs int not null default 1, failed_runs int not null default 0,
+  embedding vector(1024), tsv tsvector generated always as (to_tsvector('english', intent || ' ' || name)) stored,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create index if not exists ix_pm_procedures_tsv on pm_procedures using gin(tsv);
+create index if not exists ix_pm_procedures_vec on pm_procedures using hnsw (embedding vector_cosine_ops);
+create table if not exists pm_edges (src text not null, dst text not null, rel text not null, detail text not null default '',
+  primary key (src, dst, rel));
+create table if not exists pm_subskills (subskill_id text primary key, targets jsonb not null, used_by int not null default 0,
+  updated_at timestamptz not null default now());
+create table if not exists pm_recalls (
+  recall_id text primary key, at timestamptz not null default now(), actor_audit_id text not null, intent_key text not null,
+  procedure_id text, stage text not null, mode text not null, replayed boolean not null default false,
+  helped boolean not null default false, reason text not null default '',
+  tool_calls int not null default 0, baseline_tool_calls real, tokens int not null default 0, baseline_tokens real,
+  ms real not null default 0, baseline_ms real, recall_ms real not null default 0
+);
+create table if not exists pm_settings (key text primary key, value text not null, updated_at timestamptz not null default now());

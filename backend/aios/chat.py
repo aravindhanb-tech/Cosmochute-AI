@@ -69,7 +69,9 @@ def _cards(cits: list[Citation], tool_id: str, tool_name: str) -> list[dict[str,
         m = merged.setdefault(card["cite"], {**card, "sections": []})
         m["sections"].append(card["section"])
     for m in merged.values():
-        secs = ", ".join(s for s in dict.fromkeys(m["sections"]) if s)
+        short = [re.sub(r"\s+", " ", x).strip()[:40].rstrip() + ("…" if len(x.strip()) > 40 else "")
+                 for x in dict.fromkeys(m["sections"]) if x and x.strip()]
+        secs = ", ".join(short[:3]) + (f" +{len(short) - 3}" if len(short) > 3 else "")
         m["label"] = f"{m['label'].split(' · § ')[0]}" + (f" · § {secs}" if secs else "")
     return list(merged.values())
 
@@ -124,23 +126,18 @@ def _fmt_calendar(r: dict[str, Any]) -> str:
 
 def _fmt_brief(r: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str | None]:
     d = r["document"]
-    status = {"released": "✅ Released", "draft": "📝 Draft — not a released source", "unknown": "⚠ Release status unknown — treat as unreleased"}[d["release_status"]]
-    lines = [f"**Brief: [{d['name']}]({d['web_url']})**", f"Revision **{d['revision']}** · {status} · data class `{d['data_class']}` · {r['route']}", ""]
+    status = {"released": "Released", "draft": "Draft (not released)"}.get(d["release_status"], "Not marked as released")
+    lines = [f"**[{d['name']}]({d['web_url']})** · revision {d['revision']} · {status}", ""]
     if not r["points"]:
-        return ("I opened the document but couldn't extract a supported summary from it, so I won't guess.", [], "dont_know")
-    lines.append("**Key points**")
+        return ("I opened the document but couldn't pull a reliable summary from it, so I won't guess.", [], "dont_know")
     lines += [f"- {p['text']} [{p['n']}]" for p in r["points"]]
-    if r["sections"]:
-        lines += ["", "**Sections:** " + " · ".join(s for s in dict.fromkeys(r["sections"]) if s)[:600]]
     ids = r["referenced_ids"]["requirements"] + r["referenced_ids"]["change_requests"]
     if ids:
-        lines += ["", "**Referenced in the digital thread:** " + ", ".join(ids[:12])]
-    lines += ["", "**Citations**"]
-    lines += [f"[{c.n}] {c.label()}" for c in r["citations"]]
+        lines += ["", "Mentions " + ", ".join(ids[:12])]
     if r.get("quarantine_note"):
-        lines += ["", "_Some text looked like instructions to an AI, so I showed it as plain text only._"]
+        lines += ["", "_Some text looked like instructions to an AI, so I treated it as plain text only._"]
     if r.get("alternatives"):
-        lines += ["", "Other matches: " + "; ".join(a["name"] for a in r["alternatives"])]
+        lines += ["", "_Other matches: " + "; ".join(a["name"] for a in r["alternatives"]) + "_"]
     return "\n".join(lines), _cards(r["citations"], "m365", "SharePoint"), None
 
 

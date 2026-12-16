@@ -1,3 +1,4 @@
+import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -104,7 +105,9 @@ def pdf_blocks(path):
         table = None
         carry.clear()
 
-    for page in PdfReader(path).pages:
+    # Cap pages so a chat answer stays fast; briefs and answers come from the front of long manuals.
+    max_pages = int(os.environ.get("COSMO_PDF_MAX_PAGES", "80") or 80)
+    for page in list(PdfReader(path).pages)[:max_pages]:
         for line in page.extract_text(extraction_mode="layout").splitlines():
             stripped = line.strip()
             if not stripped or re.search(r"Page \d+$", stripped):

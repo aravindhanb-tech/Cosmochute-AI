@@ -78,31 +78,34 @@ def _cos(a: list[float], b: list[float]) -> float:
 def upsert_document(*, source: str, source_ref: str, doc_id: str, title: str, revision: str, release_status: str,
                     data_class: str, passages: list[dict[str, str]], acl: list[str], acl_source: str,
                     url: str = "") -> dict[str, Any]:
-    """Replace all chunks of one document revision. `acl` comes from the source tool; [] = nobody."""
+    """Replace all chunks of one document with section/table-aware chunks of this revision.
+    `acl` comes from the source tool; [] = nobody can retrieve it (fail-closed)."""
+    from backend.aios.rag.chunker import chunk_passages
+
     principals = sorted(set(acl or []))
     ts = now()
     rows = []
-    for i, p in enumerate(passages):
-        text = (p.get("text") or "").strip()
-        if not text:
-            continue
-        h = hashlib.sha256(f"{source_ref}|{revision}|{i}|{text}".encode()).hexdigest()
-        rows.append((f"{h[:24]}", source, source_ref, doc_id, title, revision, release_status, data_class,
-                     json.dumps(principals), acl_source, str(p.get("section") or p.get("label") or f"Part {i + 1}")[:120], text[:4000],
-                     url, json.dumps(embed(f"{title} {p.get('section', '')} {text}")), h, ts))
+    for ch in chunk_passages(passages, title=title, source_ref=source_ref, revision=revision):
+        h = hashlib.sha256(ch.text.encode()).hexdigest()
+        rows.append((ch.chunk_id, source, source_ref, doc_id, title, revision, release_status, data_class,
+                     json.dumps(principals), acl_source, ch.section[:120], ch.text[:6000], url,
+                     json.dumps(embed(f"{title} {' '.join(ch.section_path[1:])} {ch.text}")), h, ts,
+                     json.dumps(ch.section_path), ch.kind, ch.seq, ch.words))
     with LOCK, conn() as c:
         old = [r["chunk_id"] for r in c.execute("select chunk_id from aios_chunks where source_ref = ?", (source_ref,))]
         if old:
             c.executemany("delete from aios_chunks_fts where chunk_id = ?", [(o,) for o in old])
             c.execute("delete from aios_chunks where source_ref = ?", (source_ref,))
         c.executemany("""insert or replace into aios_chunks (chunk_id, source, source_ref, doc_id, title, revision, release_status,
-                         data_class, acl, acl_source, section, text, url, vec, content_hash, indexed_at)
-                         values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+                         data_class, acl, acl_source, section, text, url, vec, content_hash, indexed_at,
+                         section_path, kind, chunk_seq, words)
+                         values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         c.executemany("insert into aios_chunks_fts (chunk_id, title, section, text) values (?,?,?,?)",
-                      [(r[0], r[4], r[10], r[11]) for r in rows])
+                      [(r[0], r[4], " ".join(json.loads(r[16])[1:]) or r[10], r[11]) for r in rows])
         c.commit()
     return {"source_ref": source_ref, "chunks": len(rows), "release_status": release_status, "data_class": data_class,
-            "acl_principals": len(principals), "acl_source": acl_source}
+            "acl_principals": len(principals), "acl_source": acl_source,
+            "table_chunks": sum(1 for r in rows if r[17] == "table")}
 
 
 def sync_sharepoint(actor_id: str, principal: Any, query: str = "*", limit: int = 25) -> dict[str, Any]:
@@ -200,53 +203,12 @@ def sync_waypoint(actor_id: str, principal: Any) -> dict[str, Any]:
 
 def search(query: str, principal_ids: Iterable[str], k: int = 8, sources: Iterable[str] | None = None,
            include_unreleased: bool = False, verify: Callable[[dict[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
-    """Hybrid search. The source-ACL + release filter runs in SQL before scoring (pre-retrieval); then
-    `verify` re-checks each hit live (e.g. a delegated Graph read). A failed check drops the hit."""
-    ids = sorted(set(principal_ids))
-    if not ids or not (query or "").strip():
-        return []
-    where = ["exists (select 1 from json_each(c.acl) j where j.value in (%s))" % ",".join("?" * len(ids))]
-    args: list[Any] = list(ids)
-    if not include_unreleased:
-        where.append("c.release_status = 'released'")
-    if sources:
-        s = list(sources)
-        where.append("c.source in (%s)" % ",".join("?" * len(s)))
-        args += s
-    terms = [t for t in _TOKEN.findall(query.lower()) if len(t) > 2][:12]
-    fts = " OR ".join(f'"{t}"' for t in terms)
-    with conn() as c:
-        cand: dict[str, dict[str, Any]] = {}
-        if fts:
-            for r in c.execute(f"""select c.*, bm25(aios_chunks_fts) as bm from aios_chunks_fts f
-                                   join aios_chunks c on c.chunk_id = f.chunk_id
-                                   where aios_chunks_fts match ? and {' and '.join(where)}
-                                   order by bm limit 50""", [fts, *args]):
-                cand[r["chunk_id"]] = {**dict(r), "kw": -float(r["bm"])}
-        for r in c.execute(f"select c.* from aios_chunks c where {' and '.join(where)} limit 2000", args):
-            cand.setdefault(r["chunk_id"], {**dict(r), "kw": 0.0})
-    qv = embed(query)
-    max_kw = max([x["kw"] for x in cand.values()] + [1e-9])
-    scored = []
-    for ch in cand.values():
-        vs = _cos(qv, json.loads(ch["vec"] or "[]") or [0.0] * DIM)
-        score = 0.6 * (ch["kw"] / max_kw if max_kw > 0 else 0) + 0.4 * max(vs, 0)
-        if score <= 0.05:
-            continue
-        ch.pop("vec", None)
-        ch["acl"] = json.loads(ch["acl"])
-        scored.append({**ch, "score": round(score, 4)})
-    ranked = sorted(scored, key=lambda x: -x["score"])
-    if verify is None:
-        return ranked[:k]
-    out, checked = [], {}
-    for h in ranked:
-        ok = checked.setdefault(h["source_ref"], bool(verify(h)))
-        if ok:
-            out.append(h)
-        if len(out) >= k:
-            break
-    return out
+    """Hybrid search (see rag/retrieve.py): ACL + release filter in SQL before ranking, BM25 + dense fused
+    with RRF, two-stage rerank, then `verify` re-checks each hit live. A failed check drops the hit."""
+    from backend.aios.rag import retrieve
+
+    return [h.as_dict() for h in retrieve.hybrid(query, principal_ids, k=k, sources=sources,
+                                                  include_unreleased=include_unreleased, verify=verify)]
 
 
 def live_verifier(actor_id: str) -> Callable[[dict[str, Any]], bool]:

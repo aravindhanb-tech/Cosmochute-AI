@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 import os
 import re
 from collections import deque
@@ -85,7 +86,7 @@ def record(obj: Obj, content: Any = None) -> dict[str, Any]:
         raise ValueError(f"Unknown object type {obj.obj_type}")
     h = _hash(content if content is not None else [obj.title, obj.status, obj.revision])
     with LOCK, conn() as c:
-        prev = c.execute("select content_hash from aios_objects where obj_id = ?", (obj.obj_id,)).fetchone()
+        prev = c.execute("select content_hash, status, revision from aios_objects where obj_id = ?", (obj.obj_id,)).fetchone()
         c.execute(
             """insert into aios_objects (obj_id, obj_type, source, external_ref, title, status, revision, content_hash,
                                          data_class, url, acl, attrs_json, updated_at)
@@ -106,6 +107,15 @@ def record(obj: Obj, content: Any = None) -> dict[str, Any]:
                  obj_id=obj.obj_id, impacted=[n["obj_id"] for n in impact][:25])
             append_audit("system:ontology", "ontology", "impact_detected", obj.obj_id, "ALLOW",
                          f"{len(impact)} impacted: " + ", ".join(n["obj_id"] for n in impact[:10]))
+            what = ("status:" + f"{prev['status']}->{obj.status}" if prev["status"] and prev["status"] != obj.status else
+                    "revision:" + f"{prev['revision']}->{obj.revision}" if prev["revision"] and prev["revision"] != obj.revision
+                    else "updated")
+            with LOCK, conn() as c:
+                c.execute("""insert into aios_change_events (event_id, at, obj_id, obj_type, source, title, change, impacted_json, acl)
+                             values (?,?,?,?,?,?,?,?,?)""",
+                          (uuid.uuid4().hex[:20], now(), obj.obj_id, obj.obj_type, obj.source, obj.title[:200], what[:120],
+                           json.dumps([n["obj_id"] for n in impact][:50]), json.dumps(sorted(set(obj.acl or [])))))
+                c.commit()
     return {"changed": changed, "new": not prev, "impact": impact}
 
 
@@ -292,6 +302,53 @@ def impact_summary(obj_id: str, principal_ids: Iterable[str]) -> dict[str, list[
         if n["obj_id"] != obj_id:
             out[n["obj_type"]].append(n)
     return {k: v for k, v in out.items() if v}
+
+
+def change_feed(principal_ids: Iterable[str], since: str = "", limit: int = 20) -> list[dict[str, Any]]:
+    """Recent changes the caller may see, each with the linked items (also filtered by their source ACLs)
+    that may be affected in other tools."""
+    ids = frozenset(principal_ids)
+    with conn() as c:
+        rows = c.execute("select * from aios_change_events where at >= ? order by at desc limit ?", (since or "", limit * 3)).fetchall()
+    out = []
+    for r in rows:
+        if not visible(json.loads(r["acl"] or "[]"), ids):
+            continue
+        impacted = [o for o in (get(i, ids) for i in json.loads(r["impacted_json"])) if o]
+        if not impacted:
+            continue
+        out.append({"at": r["at"], "obj_id": r["obj_id"], "obj_type": r["obj_type"], "source": r["source"], "title": r["title"],
+                    "change": r["change"], "impacted": [{"obj_id": o["obj_id"], "obj_type": o["obj_type"], "source": o["source"],
+                                                         "title": o["title"] or o["external_ref"], "url": o["url"]} for o in impacted]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def background_check(actor_id: str | None = None) -> dict[str, Any]:
+    """Scheduled digital-thread check (EventBridge -> Lambda; locally /api/aios/impact/check): re-reconcile what the
+    service can read (GitHub PRs and issues), so changes surface as impact events even when nobody asked."""
+    reconciled, errors = 0, []
+    try:
+        from backend.connectors import github_client
+
+        for pr in github_client.list_pulls("open", 50).get("items", []):
+            reconcile_pull_request(pr)
+            reconciled += 1
+        for it in github_client.list_issues("open", 50).get("items", []):
+            reconcile_issue(it)
+            reconciled += 1
+    except Exception as e:  # a source outage never stops the check
+        errors.append(f"github: {type(e).__name__}")
+    try:
+        from backend.aios.procedural_memory import synth
+
+        retired = synth.retire_expired()
+    except Exception:
+        retired = 0
+    append_audit("system:ontology", "ontology", "background_check", "digital_thread", "ALLOW",
+                 f"reconciled {reconciled}; retired procedures {retired}; errors {len(errors)}")
+    return {"reconciled": reconciled, "retired_procedures": retired, "errors": errors}
 
 
 def stats() -> dict[str, Any]:

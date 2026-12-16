@@ -87,6 +87,19 @@ create table if not exists aios_drafts (
   created_at text not null
 );
 
+create table if not exists aios_change_events (   -- digital thread: a change in one tool, items affected in others
+  event_id text primary key,
+  at text not null,
+  obj_id text not null,
+  obj_type text not null,
+  source text not null,
+  title text not null default '',
+  change text not null,             -- updated | status:<old>-><new> | revision:<old>-><new>
+  impacted_json text not null,      -- [obj_id, ...] linked objects (filtered per caller at read time)
+  acl text not null default '[]'    -- the changed object's source ACL
+);
+create index if not exists ix_aios_change_at on aios_change_events(at);
+
 create table if not exists aios_skills (
   skill_id text primary key,
   name text not null,
@@ -104,6 +117,14 @@ create table if not exists aios_skills (
 """
 
 
+_CHUNK_COLUMNS = {
+    "section_path": "text not null default '[]'",   # JSON list: [document title, parent heading, ..., heading]
+    "kind": "text not null default 'text'",          # text | table
+    "chunk_seq": "integer not null default 0",
+    "words": "integer not null default 0",
+}
+
+
 def conn() -> sqlite3.Connection:
     c = get_db()
     # v1 used role tags; v2 mirrors source ACLs. Drop pre-v2 AIOS tables (derived data, rebuilt by sync).
@@ -112,4 +133,8 @@ def conn() -> sqlite3.Connection:
         c.executescript("drop table if exists aios_chunks; drop table if exists aios_chunks_fts; "
                         "drop table if exists aios_objects; drop table if exists aios_approvals; drop table if exists aios_skills;")
     c.executescript(AIOS_SCHEMA)
+    have = {r["name"] for r in c.execute("pragma table_info(aios_chunks)").fetchall()}
+    for col, ddl in _CHUNK_COLUMNS.items():   # additive migration: chunker metadata
+        if col not in have:
+            c.execute(f"alter table aios_chunks add column {col} {ddl}")
     return c

@@ -28,7 +28,6 @@ import {
   CameraIcon,
   BellIcon,
   ChatIcon,
-  CheckIcon,
   CloseIcon,
   MoonIcon,
   MoreDotsIcon,
@@ -43,6 +42,8 @@ import {
 } from "./AppIcons";
 import { AskAndPlanConsole } from "./AskAndPlanConsole";
 import { ConnectedAppsView } from "./ConnectedAppsView";
+import { MemoryConsent } from "./LiveToolsPanel";
+import { VoicePrefs } from "./VoiceControls";
 import { SignInPage } from "./SignInPage";
 
 function roleInitials(nameOrRole: string): string {
@@ -118,28 +119,18 @@ export function MissionControlApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"profile" | "appearance" | "history">("profile");
+  const [settingsTab, setSettingsTab] = useState<"profile" | "assistant">("profile");
 
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [dataMode, setDataMode] = useState<string>("Local model – internal data");
+  const [, setDataMode] = useState<string>("Local model – internal data");
   const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
-  const [nameInput, setNameInput] = useState("");
-  const [emailInput, setEmailInput] = useState("");
-  const [currentPw, setCurrentPw] = useState("");
-  const [newPw, setNewPw] = useState("");
-  const [showCurrentPw, setShowCurrentPw] = useState(false);
-  const [showNewPw, setShowNewPw] = useState(false);
-  const [profileBusy, setProfileBusy] = useState(false);
-  const [profileMsg, setProfileMsg] = useState("");
-  const [profileErr, setProfileErr] = useState("");
 
-  const [clearRange, setClearRange] = useState<"1h" | "7d" | "30d" | "all">("all");
-  const [confirmClearChats, setConfirmClearChats] = useState(false);
-  const [clearHistoryMsg, setClearHistoryMsg] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifFilter, setNotifFilter] = useState<"all" | "assigned" | "auto">("all");
   const [notifRefreshing, setNotifRefreshing] = useState(false);
   const [eventsFeed, setEventsFeed] = useState<{ time: string; channel: string; text: string }[]>([]);
+  const [seenNotifIds, setSeenNotifIds] = useState<string[]>([]);
+  const [drawerNewIds, setDrawerNewIds] = useState<string[]>([]);
 
   const accountRef = useRef<HTMLDivElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,12 +172,6 @@ export function MissionControlApp() {
   };
 
   function hydrateProfileForm(u: RoleUser) {
-    setNameInput(u.name || u.role);
-    setEmailInput(u.email || "");
-    setCurrentPw("");
-    setNewPw("");
-    setProfileMsg("");
-    setProfileErr("");
     try {
       const savedImg = localStorage.getItem(`cosmo-avatar-${u.user_id}`);
       setProfileAvatar(savedImg || null);
@@ -288,6 +273,7 @@ export function MissionControlApp() {
       teamsMsgRes,
       historyRes,
       githubRes,
+      seenRes,
     ] = await Promise.all([
       apiGet<ChatSession[]>("/api/chats", uid),
       apiGet<ToolConnection[]>("/api/tools", uid),
@@ -309,6 +295,7 @@ export function MissionControlApp() {
       apiGet<TeamsMessage[]>("/api/teams/messages", uid).catch(() => []),
       apiGet<ToolHistoryItem[]>("/api/tool/history", uid).catch(() => []),
       loadGitHub(uid),
+      apiGet<{ seen_ids: string[] }>("/api/notifications/seen", uid).catch(() => ({ seen_ids: [] })),
     ]);
     setSessions(chatList);
     if (activeSessionIdRef.current && !chatList.some((c) => c.session_id === activeSessionIdRef.current)) {
@@ -331,13 +318,33 @@ export function MissionControlApp() {
     setRegisterRows(regRes);
     setGithub(githubRes);
     setToolHistory(historyRes || []);
-    setEventsFeed((eventsRes || []).slice(0, 8));
+    setEventsFeed((eventsRes || []).slice(0, 12));
+    setSeenNotifIds(seenRes?.seen_ids || []);
   }, []);
 
   useEffect(() => {
-    if (sessionUser) {
-      refresh(sessionUser.user_id);
-    }
+    if (!sessionUser) return;
+    refresh(sessionUser.user_id);
+    const timer = window.setInterval(async () => {
+      const uid = sessionUser.user_id;
+      try {
+        const [briefRes, teamsRes, teamsMsgRes, eventsRes, seenRes] = await Promise.all([
+          apiGet<MorningBrief>("/api/briefing", uid),
+          apiGet<TeamsCard[]>("/api/teams", uid),
+          apiGet<TeamsMessage[]>("/api/teams/messages", uid).catch(() => []),
+          apiGet<{ time: string; channel: string; text: string }[]>("/api/events", uid).catch(() => []),
+          apiGet<{ seen_ids: string[] }>("/api/notifications/seen", uid).catch(() => ({ seen_ids: [] })),
+        ]);
+        setBriefing(briefRes);
+        setTeamsCards(teamsRes);
+        setTeamsMessages(teamsMsgRes || []);
+        setEventsFeed((eventsRes || []).slice(0, 12));
+        setSeenNotifIds(seenRes?.seen_ids || []);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 20000);
+    return () => window.clearInterval(timer);
   }, [sessionUser, refresh]);
 
   function handleSignedIn(user: RoleUser, token: string) {
@@ -378,10 +385,6 @@ export function MissionControlApp() {
       localStorage.removeItem(`cosmo-avatar-${sessionUser.user_id}`);
     } catch {
     }
-  }
-
-  function handleSaveAccountSettings(e: React.FormEvent) {
-    e.preventDefault();
   }
 
   async function handleToggleConnectTool(toolId: string, nextConnected: boolean) {
@@ -488,27 +491,10 @@ export function MissionControlApp() {
       selectSession(null);
       setDraftMessages([]);
     }
-    setMenuSessionId(null);
-  }
-
-  async function clearChatsByRange() {
-    if (!sessionUser) return;
-    const res = await apiPost<{ ok: boolean; deleted?: number }>("/api/chats/clear", {
-      user: sessionUser.user_id,
-      range: clearRange,
-    });
-    const nextList = await apiGet<ChatSession[]>("/api/chats", sessionUser.user_id);
-    setSessions(nextList);
-    if (!nextList.some((x) => x.session_id === activeSessionId)) {
-      selectSession(null);
-      setDraftMessages([]);
+    if (splitSessionId === s.session_id) {
+      setSplitSessionId(null);
     }
-    setConfirmClearChats(false);
-    setClearHistoryMsg(
-      typeof res.deleted === "number"
-        ? `Deleted ${res.deleted} conversation${res.deleted === 1 ? "" : "s"}.`
-        : "Selected chat history cleared."
-    );
+    setMenuSessionId(null);
   }
 
   if (!authChecked) {
@@ -543,6 +529,10 @@ export function MissionControlApp() {
     prompt: string;
   };
 
+  const myHandle = (actor.handle || "").toLowerCase();
+  const seenSet = new Set(seenNotifIds);
+  const drawerNewSet = new Set(drawerNewIds);
+
   const notificationsList: NotificationEntry[] = [
     ...(briefing?.action_items || []).map((it) => ({
       id: `act-${it.id}`,
@@ -555,28 +545,32 @@ export function MissionControlApp() {
       time: "Needs attention",
       prompt: it.chat_prompt || `Summarize details and review options for ${it.title}`,
     })),
-    ...(waypointAllocations?.owned_nodes || []).map((n) => ({
-      id: `alloc-${n.node_id}`,
-      category: "assigned" as const,
-      toolId: "waypoint",
-      badge: `Assigned ${n.node_level}`,
-      tone: "ok" as const,
-      title: `${n.node_id} · ${n.name}`,
-      detail: `Owned Product Tree component in WayPoint`,
-      time: "Allocation",
-      prompt: `Summarize requirements, linked documents, and current status for ${n.node_id} (${n.name})`,
-    })),
-    ...teamsCards.slice(0, 3).map((c) => ({
-      id: `tm-${c.card_id}`,
-      category: "assigned" as const,
-      toolId: "teams",
-      badge: "Teams Mention",
-      tone: "neutral" as const,
-      title: c.title,
-      detail: c.summary,
-      time: c.created_at,
-      prompt: `Explain this Microsoft Teams update and required action: ${c.title} — ${c.summary}`,
-    })),
+    ...teamsMessages
+      .filter((m) => myHandle && (m.mentions || []).some((mn) => mn.toLowerCase() === myHandle))
+      .map((m) => ({
+        id: `tmsg-${m.msg_id}`,
+        category: "assigned" as const,
+        toolId: "teams",
+        badge: `${m.channel}`,
+        tone: "warn" as const,
+        title: `${m.sender_handle} mentioned you`,
+        detail: m.text,
+        time: m.timestamp,
+        prompt: `Review this Microsoft Teams message from ${m.sender_name} (${m.channel}): ${m.text}`,
+      })),
+    ...teamsCards
+      .filter((c) => c.target_role === actor.user_id && c.status !== "Released")
+      .map((c) => ({
+        id: `tm-${c.card_id}`,
+        category: "assigned" as const,
+        toolId: "teams",
+        badge: "Teams Alert",
+        tone: "warn" as const,
+        title: c.title,
+        detail: c.summary,
+        time: c.created_at,
+        prompt: `Explain this Microsoft Teams update and required action: ${c.title} — ${c.summary}`,
+      })),
     ...(briefing?.completed_tasks || []).map((tk) => ({
       id: `done-${tk.id}`,
       category: "auto" as const,
@@ -585,29 +579,57 @@ export function MissionControlApp() {
       tone: "ok" as const,
       title: tk.title,
       detail: tk.detail,
-      time: "Hourly auto-check",
+      time: "Auto check",
       prompt: tk.chat_prompt || `Explain what was completed for "${tk.title}": ${tk.detail}`,
     })),
-    ...eventsFeed.slice(0, 3).map((ev, i) => ({
-      id: `ev-${i}-${ev.time}`,
+    ...eventsFeed.map((ev) => ({
+      id: `ev-${ev.time}-${ev.channel}-${ev.text.slice(0, 32)}`,
       category: "auto" as const,
       toolId: ev.channel === "teams" ? "teams" : ev.channel === "waypoint" ? "waypoint" : ev.channel === "github" ? "github" : "ai",
       badge: ev.channel.toUpperCase(),
       tone: "neutral" as const,
       title: ev.text,
-      detail: "Live system event across connected workspace",
+      detail: "Live workspace event",
       time: ev.time,
       prompt: `Summarize recent activity and impact for: ${ev.text}`,
     })),
   ];
 
+  const unseenCount = notificationsList.filter((n) => !seenSet.has(n.id)).length;
   const assignedNotifsCount = notificationsList.filter((n) => n.category === "assigned").length;
   const visibleNotifications =
     notifFilter === "all"
       ? notificationsList
       : notificationsList.filter((n) => n.category === notifFilter);
 
+  async function markNotifsAsSeen(ids: string[]) {
+    if (!sessionUser || ids.length === 0) return;
+    setSeenNotifIds((prev) => Array.from(new Set([...prev, ...ids])));
+    try {
+      const res = await apiPost<{ ok: boolean; seen_ids: string[] }>("/api/notifications/seen", {
+        user: sessionUser.user_id,
+        notif_ids: ids,
+      });
+      if (res?.seen_ids) {
+        setSeenNotifIds(res.seen_ids);
+      }
+    } catch {
+      // Keep optimistic seen state
+    }
+  }
+
+  function openNotificationsDrawer() {
+    const newNow = notificationsList.filter((n) => !seenSet.has(n.id)).map((n) => n.id);
+    setDrawerNewIds(newNow);
+    setNotificationsOpen(true);
+    const allIds = notificationsList.map((n) => n.id);
+    if (allIds.length > 0) {
+      markNotifsAsSeen(allIds);
+    }
+  }
+
   function openNotificationInChat(n: NotificationEntry) {
+    markNotifsAsSeen([n.id]);
     setNotificationsOpen(false);
     selectSession(null);
     setDraftMessages([]);
@@ -873,8 +895,6 @@ export function MissionControlApp() {
                   setAccountOpen(false);
                   hydrateProfileForm(actor);
                   setSettingsTab("profile");
-                  setConfirmClearChats(false);
-                  setClearHistoryMsg("");
                   setSettingsOpen(true);
                 }}
               >
@@ -936,14 +956,14 @@ export function MissionControlApp() {
           <button
             type="button"
             className="notif-trigger-btn"
-            aria-label="Open notifications and hourly activity"
-            title="Notifications, assigned items & hourly AI performance"
-            onClick={() => setNotificationsOpen(true)}
+            aria-label="Open notifications and live activity"
+            title="Live notifications & assigned items"
+            onClick={openNotificationsDrawer}
           >
             <BellIcon size={16} />
             <span className="hide-sm">Notifications</span>
-            {notificationsList.length > 0 && (
-              <span className="notif-count-badge">{assignedNotifsCount || notificationsList.length}</span>
+            {unseenCount > 0 && (
+              <span className="notif-count-badge">{unseenCount}</span>
             )}
           </button>
         </header>
@@ -1049,8 +1069,8 @@ export function MissionControlApp() {
                 </button>
               </div>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                <span className="badge ok">{assignedNotifsCount} assigned</span>
-                <span className="badge ok">{briefing?.active_automations ?? 0} auto workflows</span>
+                <span className="badge ok">{unseenCount} unread</span>
+                <span className="badge">{assignedNotifsCount} assigned</span>
                 <span className="badge">{coreToolsConnected} synced apps</span>
               </div>
             </div>
@@ -1106,8 +1126,13 @@ export function MissionControlApp() {
                           {n.title}
                         </span>
                       </span>
-                      <span className={`badge ${n.tone === "neutral" ? "" : n.tone}`} style={{ fontSize: 10, flexShrink: 0 }}>
-                        {n.badge}
+                      <span className="row" style={{ gap: 4, flexShrink: 0 }}>
+                        {drawerNewSet.has(n.id) && (
+                          <span className="badge ok" style={{ fontSize: 10 }}>New</span>
+                        )}
+                        <span className={`badge ${n.tone === "neutral" ? "" : n.tone}`} style={{ fontSize: 10 }}>
+                          {n.badge}
+                        </span>
                       </span>
                     </div>
                     <div className="muted" style={{ fontSize: 11.5, textAlign: "left", lineHeight: 1.4 }}>
@@ -1149,7 +1174,7 @@ export function MissionControlApp() {
               </button>
             </div>
 
-            {/* Top Filter Tab Buttons (Profile · Appearance · History) */}
+            {/* Top Filter Tab Buttons (Profile & Account includes Appearance · Assistant) */}
             <div
               className="row"
               style={{
@@ -1162,8 +1187,7 @@ export function MissionControlApp() {
               {(
                 [
                   { id: "profile", label: "Profile & Account" },
-                  { id: "appearance", label: "Appearance" },
-                  { id: "history", label: "Chat History" },
+                  { id: "assistant", label: "Assistant" },
                 ] as const
               ).map((t) => (
                 <button
@@ -1171,10 +1195,7 @@ export function MissionControlApp() {
                   type="button"
                   className={`btn ${settingsTab === t.id ? "btn-primary" : ""}`}
                   style={{ fontSize: 12.5, padding: "6px 14px", borderRadius: 999 }}
-                  onClick={() => {
-                    setSettingsTab(t.id);
-                    setConfirmClearChats(false);
-                  }}
+                  onClick={() => setSettingsTab(t.id)}
                 >
                   {t.label}
                 </button>
@@ -1192,9 +1213,9 @@ export function MissionControlApp() {
               }}
             />
 
-            {/* TAB 1: Profile & Account (Photo + Name + Email + Password) */}
+            {/* TAB 1: Profile, Account & Light/Dark Appearance */}
             {settingsTab === "profile" && (
-              <form onSubmit={handleSaveAccountSettings} style={{ display: "grid", gap: 14 }}>
+              <div style={{ display: "grid", gap: 14 }}>
                 <div
                   className="row"
                   style={{
@@ -1243,33 +1264,10 @@ export function MissionControlApp() {
                   </div>
                 </div>
 
-                <div className="card" style={{ fontSize: 12.5 }}>
-                  <div><b>Role:</b> {sessionUser?.role}</div>
-                  <div className="muted" style={{ marginTop: 4 }}>
-                    Identity, email and password are managed by Microsoft Entra ID. There are no local accounts or passwords.
-                  </div>
-                </div>
-
-                {(profileMsg || profileErr) && (
-                  <div className={`badge ${profileErr ? "bad" : "ok"}`} style={{ padding: "6px 10px" }}>
-                    {profileErr || profileMsg}
-                  </div>
-                )}
-
-                <div className="between" style={{ paddingTop: 4 }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    Auth: <b>Signed in with Microsoft</b>
-                  </span>
-                </div>
-              </form>
-            )}
-
-            {/* TAB 2: Appearance (Clean Icon + ON/OFF Pill Switch) */}
-            {settingsTab === "appearance" && (
-              <div style={{ display: "grid", gap: 12 }}>
+                {/* Theme Switch right inside Profile & Account tab */}
                 <div
                   style={{
-                    padding: "14px 16px",
+                    padding: "13px 16px",
                     borderRadius: 10,
                     border: "1px solid var(--line)",
                     background: "var(--bg-subtle)",
@@ -1279,9 +1277,9 @@ export function MissionControlApp() {
                     <div className="row" style={{ gap: 10 }}>
                       {theme === "dark" ? <MoonIcon size={17} /> : <SunIcon size={17} />}
                       <div>
-                        <div style={{ fontSize: 14, fontWeight: 600 }}>Dark theme</div>
+                        <div style={{ fontSize: 13.5, fontWeight: 600 }}>Appearance</div>
                         <div className="muted" style={{ fontSize: 12 }}>
-                          Switch Cosmo Assistant between Light and Dark appearance
+                          Switch between Light and Dark theme ({theme === "dark" ? "Dark" : "Light"} active)
                         </div>
                       </div>
                     </div>
@@ -1301,154 +1299,22 @@ export function MissionControlApp() {
                     </div>
                   </div>
                 </div>
+
+                <div className="card" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                  <div><b>Role:</b> {sessionUser?.role}</div>
+                  {sessionUser?.email && <div style={{ marginTop: 3 }}><b>Account:</b> <span className="mono">{sessionUser.email}</span></div>}
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    Identity, email and password are managed by Microsoft Entra ID. Signed in with Microsoft.
+                  </div>
+                </div>
               </div>
             )}
 
-            {/* TAB 3: Chat History (Visible Conversation List + Time Range Filter + Delete) */}
-            {settingsTab === "history" && (
-              <div style={{ display: "grid", gap: 12 }}>
-                <div
-                  style={{
-                    padding: "14px 16px",
-                    borderRadius: 10,
-                    border: "1px solid var(--line)",
-                    background: "var(--bg-subtle)",
-                  }}
-                >
-                  <div className="between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                    <div>
-                      <div style={{ fontSize: 14, fontWeight: 600 }}>Saved Chat History ({sessions.length})</div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        Select a time range or delete individual conversations below.
-                      </div>
-                    </div>
-                    {clearHistoryMsg && (
-                      <span className="badge ok" style={{ fontSize: 11 }}>{clearHistoryMsg}</span>
-                    )}
-                  </div>
-
-                  {/* Manual Pill Filter Buttons on Top (No dropdown) */}
-                  <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-                    {(
-                      [
-                        { id: "all", label: "All time" },
-                        { id: "1h", label: "Last 1 hour" },
-                        { id: "7d", label: "Last 7 days" },
-                        { id: "30d", label: "Last 30 days" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className={`filter-pill ${clearRange === opt.id ? "active" : ""}`}
-                        style={{ padding: "5px 11px", fontSize: 12 }}
-                        onClick={() => {
-                          setClearRange(opt.id);
-                          setConfirmClearChats(false);
-                          setClearHistoryMsg("");
-                        }}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Visible Saved Chats List inside Settings with direct per-chat Delete */}
-                  <div
-                    style={{
-                      maxHeight: 200,
-                      overflowY: "auto",
-                      overflowX: "hidden",
-                      border: "1px solid var(--line)",
-                      borderRadius: 8,
-                      background: "var(--surface)",
-                      marginBottom: 12,
-                    }}
-                  >
-                    {sessions.length === 0 ? (
-                      <div className="muted" style={{ padding: "14px", fontSize: 12, textAlign: "center" }}>
-                        No saved conversations in your account.
-                      </div>
-                    ) : (
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Conversation</th>
-                            <th>Messages</th>
-                            <th>Updated</th>
-                            <th style={{ textAlign: "right" }}>Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sessions.map((s) => (
-                            <tr key={s.session_id}>
-                              <td style={{ fontWeight: 600 }}>
-                                <span className="row" style={{ gap: 5 }}>
-                                  {s.pinned && <PinIcon size={11} />}
-                                  <span>{s.title}</span>
-                                </span>
-                              </td>
-                              <td className="mono">{s.messages.length}</td>
-                              <td className="muted" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{s.updated_at}</td>
-                              <td style={{ textAlign: "right" }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-bad"
-                                  style={{ height: 26, fontSize: 11, padding: "2px 8px" }}
-                                  onClick={async () => {
-                                    await removeChat(s);
-                                    setClearHistoryMsg(`Deleted "${s.title}".`);
-                                  }}
-                                >
-                                  <TrashIcon size={11} />
-                                  <span>Delete</span>
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-
-                  <div className="between" style={{ paddingTop: 10, borderTop: "1px solid var(--line)", flexWrap: "wrap", gap: 8 }}>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      Deletes matching chat sessions permanently from your account.
-                    </span>
-                    {!confirmClearChats ? (
-                      <button
-                        type="button"
-                        className="btn btn-bad"
-                        style={{ fontSize: 12.5 }}
-                        disabled={sessions.length === 0}
-                        onClick={() => setConfirmClearChats(true)}
-                      >
-                        <TrashIcon size={13} />
-                        <span>Clear selected history</span>
-                      </button>
-                    ) : (
-                      <div className="row" style={{ gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn btn-bad"
-                          style={{ fontSize: 12.5 }}
-                          onClick={clearChatsByRange}
-                        >
-                          <CheckIcon size={13} />
-                          <span>Confirm clear</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ fontSize: 12.5 }}
-                          onClick={() => setConfirmClearChats(false)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
+            {settingsTab === "assistant" && (
+              <div style={{ display: "grid", gap: 12, padding: "14px 16px", border: "1px solid var(--line)", borderRadius: 12 }}>
+                <VoicePrefs />
+                <div style={{ height: 18 }} />
+                <MemoryConsent user={actor.user_id} />
               </div>
             )}
           </div>

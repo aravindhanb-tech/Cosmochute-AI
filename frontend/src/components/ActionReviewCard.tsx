@@ -25,7 +25,8 @@ export function ActionReviewCard({ action }: { action: OsAction }) {
     setBusy(true);
     setError(null);
     try {
-      setApproval(await apiPost<GateApproval>(path, body));
+      // A click on this card is the only way a change is reviewed or approved (never chat or voice).
+      setApproval(await apiPost<GateApproval>(path, { ...body, confirmed_on_screen: true, via: "review_card" }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

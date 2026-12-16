@@ -225,6 +225,8 @@ def calendar_bookings(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- READ: SharePoint brief
 
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(])")
+_SIGNAL_WORDS = re.compile(r"\b(shall|must|required?|requirement|limit|max(?:imum)?|min(?:imum)?|tolerance|margin|deadline|"
+                           r"decision|risk|interface|verify|verification|purpose|objective|scope|overview|approach|process)\b", re.I)
 _SIGNAL = re.compile(r"\b(shall|must|required?|requirement|limit|max(imum)?|min(imum)?|tolerance|margin|deadline|"
                      r"decision|risk|interface|verify|verification|revision|release|approved?)\b|\d", re.I)
 
@@ -250,6 +252,28 @@ def _resolve_doc(ctx: Ctx, args: dict[str, Any]) -> tuple[str, str, dict[str, An
     return hits[0]["drive_id"], hits[0]["id"], {"alternatives": [{"name": h["name"], "cite": h["cite"]} for h in hits[1:5]]}
 
 
+_BACKMATTER = re.compile(r"\b(references?|bibliography|works cited|index|acronyms?|abbreviations|glossary|appendix|"
+                         r"table of contents|contents|acknowledg\w+|revision history|change log)\b", re.I)
+_CITATIONY = re.compile(r"https?://|www\.|\bISBN\b|\bpp?\.\s*\d|\bet al\b|\bVol\.|\bNo\.\s*\d|\b(?:NPR|ISO|IEEE|ANSI|STD|SP)[- ]?\d|"
+                        r"\.{4,}|\b\d{4}\)", re.I)
+
+
+def _sentence_score(s: str, pi: int, n_passages: int, section: str) -> float:
+    """Prefer substantive statements early in the document; skip reference lists, tables of contents and indexes."""
+    if _BACKMATTER.search(section) or len(_CITATIONY.findall(s)) >= 2:
+        return 0.0
+    words = s.split()
+    digits = sum(ch.isdigit() for ch in s) / max(1, len(s))
+    caps = sum(w[:1].isupper() for w in words) / max(1, len(words))
+    if digits > 0.12 or caps > 0.6 or len(words) < 8:
+        return 0.0
+    signal = len(_SIGNAL_WORDS.findall(s)) + (0.5 if re.search(r"\d", s) else 0)
+    statement = 1.0 if re.search(r"\b(is|are|was|were|provides?|describes?|defines?|ensures?|requires?|includes?|must|shall|will)\b",
+                                 s, re.I) else 0.0
+    position = 2.0 * (1 - pi / max(1, n_passages))          # earlier is usually the overview
+    return signal + statement + position
+
+
 def sharepoint_brief(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     """A short, extractive brief of one document with document / revision / section citations."""
     _require_ms(ctx.actor_id)
@@ -269,8 +293,9 @@ def sharepoint_brief(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
         for s in _SENT.split(re.sub(r"\s+", " ", p["text"]).strip()):
             if not 40 <= len(s) <= 400:
                 continue
-            score = len(_SIGNAL.findall(s)) + 3 * sum(t in s.lower() for t in focus) + (2 if pi == 0 else 0)
-            sentences.append((score, pi, p, s))
+            score = _sentence_score(s, pi, len(passages), str(p.get("section", ""))) + 3 * sum(t in s.lower() for t in focus)
+            if score > 0:
+                sentences.append((score, pi, p, s))
     top = sorted(sentences, key=lambda x: (-x[0], x[1]))[: int(args.get("points", 5))]
     top.sort(key=lambda x: x[1])
     cits = [Citation(n=i + 1, cite=cite, title=meta["name"], revision=meta["revision"], section=p.get("section", ""),
@@ -294,26 +319,13 @@ def sharepoint_brief(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- READ: answer from released sources only
 
 def released_answer(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
-    """Answer only from released, permitted, indexed chunks. No valid citation -> refusal."""
-    q = str(args.get("question") or "")
-    hits = index.search(q, ctx.principal.ids, k=6, sources=args.get("sources"), verify=index.live_verifier(ctx.actor_id))
-    retrieved: dict[str, list[dict[str, str]]] = {}
-    cits: list[Citation] = []
-    for h in hits:
-        retrieved.setdefault(h["source_ref"], []).append({"section": h["section"], "text": h["text"]})
-        sent = next((s for s in _SENT.split(h["text"]) if any(t in s.lower() for t in q.lower().split() if len(t) > 3)), h["text"][:300])
-        cits.append(Citation(n=len(cits) + 1, cite=h["source_ref"], title=h["title"], revision=h["revision"],
-                             section=h["section"], quote=sent[:300], url=h["url"], release_status=h["release_status"],
-                             data_class=h["data_class"]))
-    v = citations.validate("", cits, retrieved, require_released=True)
-    if not v.ok:
-        from backend.core.store import record_unanswered_question
+    """Answer only from released, permitted, indexed chunks (hybrid RAG). No valid citation -> refusal."""
+    from backend.aios.rag import answer as rag_answer
 
-        record_unanswered_question(ctx.actor_id, q, "no_released_source", "the document owner in SharePoint")
-    append_audit(ctx.principal.audit_id, "aios", "read:released_answer", f"query:{q[:60]}", "ALLOW" if v.ok else "REFUSE",
-                 f"{len(v.valid)} valid citation(s)")
-    return {"ok": v.ok, "citations": v.valid[:4], "dropped": v.dropped,
-            "route": model_router.route(model_router.strictest([c.data_class for c in v.valid])).badge}
+    r = rag_answer.answer(ctx.actor_id, ctx.principal, str(args.get("question") or ""), sources=args.get("sources"))
+    return {"ok": r["ok"], "answer": r["answer"], "citations": r["citations"][:6], "dropped": r["dropped"],
+            "route": model_router.route(model_router.strictest([c.data_class for c in r["citations"]] or ["general"])).badge,
+            "context_tokens": r["context_tokens"], "candidates": r["hits"]}
 
 
 # ---------------------------------------------------------------- GitHub reads

@@ -334,6 +334,12 @@ def teams_mentions(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             "quarantine_note": untrusted.quarantine_note(scanned), **perms.report()}
 
 
+def _topic_hit(term: str, text: str) -> bool:
+    """Whole-word match with a light plural/stem allowance ('budget' matches 'budgets')."""
+    stem = re.escape(term.rstrip("s")) if len(term) > 4 else re.escape(term)
+    return re.search(rf"\b{stem}\w{{0,3}}\b", text, re.I) is not None
+
+
 def teams_messages(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     """Recent messages, optionally only from a person (by name) or only in a chat/channel (by name)."""
     perms = Perms.load(ctx.actor_id)
@@ -362,8 +368,13 @@ def teams_messages(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
                 if person and not _name_match(person, who):
                     continue
                 msgs.append(_item(m, f"{t.get('displayName')} › {c.get('displayName')}", "channel", c.get("webUrl") or "", scanned))
+    topic = [t.lower() for t in (args.get("topic") or []) if isinstance(t, str) and t.strip()][:8]
+    if topic:   # a question about something: keep only messages that are about it
+        need = 1 if len(topic) == 1 else 2
+        msgs = [m for m in msgs if sum(_topic_hit(t, m["snippet"]) for t in topic) >= need]
     msgs.sort(key=lambda m: m["when"] or "", reverse=True)
-    return {"window": label, "person": person, "place": place, "messages": msgs[: int(args.get("limit", 40))], "total": len(msgs),
+    return {"window": label, "person": person, "place": place, "topic": topic, "messages": msgs[: int(args.get("limit", 40))],
+            "total": len(msgs),
             "quarantine_note": untrusted.quarantine_note(scanned), **perms.report()}
 
 

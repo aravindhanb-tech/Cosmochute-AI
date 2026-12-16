@@ -241,6 +241,13 @@ create table if not exists unanswered_questions (
     suggested_owner text not null,
     created_at text not null
 );
+
+create table if not exists seen_notifications (
+    user_id text not null,
+    notif_id text not null,
+    seen_at text not null,
+    primary key (user_id, notif_id)
+);
 """
 
 
@@ -472,6 +479,29 @@ def record_unanswered_question(user_id: str, question: str, reason: str, suggest
             conn.commit()
 
 
+def get_seen_notification_ids(user_id: str) -> list[str]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "select notif_id from seen_notifications where user_id = ? order by seen_at desc limit 500",
+            (user_id,),
+        ).fetchall()
+    return [r["notif_id"] for r in rows]
+
+
+def mark_notifications_seen(user_id: str, notif_ids: list[str]) -> list[str]:
+    clean = [str(x).strip()[:160] for x in notif_ids if str(x).strip()]
+    ts = now()
+    if clean:
+        with _LOCK:
+            with get_db() as conn:
+                conn.executemany(
+                    "insert or ignore into seen_notifications (user_id, notif_id, seen_at) values (?, ?, ?)",
+                    [(user_id, nid, ts) for nid in clean],
+                )
+                conn.commit()
+    return get_seen_notification_ids(user_id)
+
+
 def feedback_summary() -> dict[str, Any]:
     with get_db() as conn:
         fbs = [dict(r) for r in conn.execute("select * from feedback_logs order by created_at desc limit 50").fetchall()]
@@ -543,6 +573,7 @@ def reset() -> None:
                 "calendar_events",
                 "feedback_logs",
                 "unanswered_questions",
+                "seen_notifications",
             ):
                 conn.execute(f"delete from {tbl}")
             conn.commit()

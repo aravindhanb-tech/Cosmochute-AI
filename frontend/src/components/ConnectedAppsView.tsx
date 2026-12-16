@@ -24,7 +24,7 @@ import type {
 } from "@/lib/types";
 import { ToolAppIcon } from "./AppIcons";
 import { MicrosoftLivePanel } from "./MicrosoftLivePanel";
-import { LiveToolsPanel, stateBadge } from "./LiveToolsPanel";
+import { stateBadge } from "./LiveToolsPanel";
 import type { LiveToolsStatus } from "@/lib/types";
 import { useGitHubWorkbench } from "./GitHubWorkbench";
 
@@ -176,7 +176,7 @@ export function ConnectedAppsView({
 
   const coreTools = tools.filter((t) => t.builtin !== false);
   const [live, setLive] = useState<LiveToolsStatus | null>(null);
-  const [liveErr, setLiveErr] = useState("");
+  const [, setLiveErr] = useState("");
   const loadLive = () =>
     apiGet<LiveToolsStatus>("/api/aios/tools/live", actor.user_id)
       .then((d) => { setLive(d); setLiveErr(""); })
@@ -192,7 +192,6 @@ export function ConnectedAppsView({
     return key ? live?.connectors[key]?.state : undefined;
   };
   const activeTool = coreTools.find((t) => t.tool_id === selectedTool) || coreTools[0];
-  const connectedCount = coreTools.filter((t) => t.connected).length;
 
   const historyFor = (toolId: string) =>
     toolHistory.filter((h) => h.tool_id === toolId || h.tool_id === "all");
@@ -426,8 +425,6 @@ export function ConnectedAppsView({
             </span>
           )}
         </div>
-
-        <LiveToolsPanel data={live} error={liveErr} onRefresh={loadLive} />
 
         <div className="apps-grid">
           {coreTools.map((t) => {

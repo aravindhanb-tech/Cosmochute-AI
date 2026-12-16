@@ -341,16 +341,23 @@ gate.identity.resolve_principal = lambda actor: pr
 res = agent.run(ACTOR, "check meeting previously done")
 check("agent: 'check meeting previously done' runs calendar.meetings (not the Teams list)",
       res and res["agent_trace"]["steps"][0]["tool"] == "calendar.meetings" and res["agent_trace"]["steps"][0]["args"].get("days_back") == 30)
-check("agent: answer lists attendees and organizer", "Attendee Two (accepted)" in res["answer"] and "organizer.one@example.test" in res["answer"])
-check("agent: real citations with source links", any(c["url"] == "https://outlook.example.test/ev1" for c in res["source_cards"]))
+check("agent: concise meeting answer with organizer and attendees", "organised by Organizer One" in res["answer"]
+      and "Attendee Two" in res["answer"] and "Attendee Three" in res["answer"])
+check("agent: live calendar data links inline, not as document Sources",
+      "https://outlook.example.test/ev1" in res["answer"] and res["sources"] == [] and res["source_cards"] == [])
+att = agent.run(ACTOR, "who attended the thermal design review meeting last week")
+check("agent: 'who attended' lists attendees with non-default responses", "Attendee Three (declined)" in att["answer"])
 res2 = agent.run(ACTOR, "who directly mentioned me in Teams?")
 check("agent: mentions answer names the sender and the missing permission",
       "Sender Alpha" in res2["answer"] and "ChannelMessage.Read.All" in res2["answer"])
-check("agent: tool steps show which tool ran and what it returned",
-      res2["tool_steps"][0]["tool"] == "teams.mentions" and "mentions=1" in res2["tool_steps"][0]["detail"])
+check("agent: activity trail in plain words (which app, what it returned)",
+      res2["tool_steps"][0]["tool"] == "Teams" and res2["tool_steps"][0]["detail"] == "1 mention")
 res3 = agent.run(ACTOR, "who attended the \"Budget offsite\" meeting last month")
-check("agent: empty filtered result retried without the filter (observe → adapt)",
-      len(res3["agent_trace"]["steps"]) == 2 and res3["agent_trace"]["steps"][1]["retry"])
+check("agent: no match -> says so, never falls back to unrelated meetings",
+      "Budget offsite" in res3["answer"] and "Thermal design review" not in res3["answer"])
+res4 = agent.run(ACTOR, "did Someone Else message me")
+check("agent: empty person filter widens dates but keeps the person",
+      all(st["args"].get("person") == "Someone Else" for st in res4["agent_trace"]["steps"]) and "Sender Alpha" not in res4["answer"])
 check("agent: general questions still fall through", agent.run(ACTOR, "what is our design freeze date?") is None)
 with store.get_db() as _c:
     rows = _c.execute("select action, decision, entry_hash, prev_hash from audit_ledger where action like 'tool:%' order by seq").fetchall()
@@ -391,6 +398,44 @@ check("tools space: availability from the live token, not a static Active flag",
       by["calendar.meetings"]["state"] == "ready" and by["teams.mentions"]["state"] == "partial"
       and by["teams.mentions"]["missing"][0]["permission"] == "ChannelMessage.Read.All")
 check("tools space: execution log comes from the audit chain", live["activity"] and all(len(a["hash"]) == 16 for a in live["activity"]))
+# ---------------------------------------------------------------- intent first, clean output, document-only Sources
+from backend.aios import conversation  # noqa: E402
+from backend import server  # noqa: E402
+
+for msg, kind in [("Hi", "greeting"), ("hello there!", "greeting"), ("thanks!", "thanks"), ("ok", "ack"), ("what can you do?", "about"),
+                  ("bye", "bye"), ("how are you", "how_are_you")]:
+    check(f"conversation: {msg!r} -> {kind}", conversation.classify(msg) == kind)
+check("conversation: greeting + request is not small talk",
+      conversation.classify(conversation.strip_greeting("Hi, who mentioned me in Teams?")) is None
+      and conversation.strip_greeting("Hi, who mentioned me in Teams?") == "who mentioned me in Teams?")
+CALLS.clear()
+hi = server._handle_chat({"user": ACTOR, "message": "Hi", "tool_scope": "teams"})
+check("chat: 'Hi' with Teams selected -> short reply, zero tool calls, no Sources",
+      hi["mode"] == "conversation" and hi["tool_calls"] == 0 and not hi["sources"] and not CALLS and len(hi["answer"]) < 120)
+ty = server._handle_chat({"user": ACTOR, "message": "thanks!", "tool_scope": "m365"})
+check("chat: 'thanks' gets a thank-you reply, not the greeting blurb", ty["mode"] == "conversation" and ty["tool_calls"] == 0
+      and not ty["answer"].lower().startswith(("hi", "hello")) and len(ty["answer"]) < 80)
+vague = server._handle_chat({"user": ACTOR, "message": "anything?", "tool_scope": "teams"})
+check("chat: vague message with Teams selected -> asks what you want, no data dump", vague["intent"] == "clarify" and not CALLS)
+mixed = server._handle_chat({"user": ACTOR, "message": "Hello! who mentioned me in teams?", "tool_scope": "all"})
+check("chat: greeting + real question still answers the question", "Sender Alpha" in mixed["answer"])
+check("sources: Teams/calendar answers carry no Sources", not mixed["sources"] and not mixed["source_cards"])
+pres = server._present({"sources": ["teams:msg:1", "outlook:event:2", "m365:d:1", "PR-7"], "source_cards": [
+    {"cite": "teams:msg:1", "tool_id": "teams", "kind": "Microsoft Teams"}, {"cite": "outlook:event:2", "tool_id": "teams"},
+    {"cite": "m365:d:1", "tool_id": "m365", "kind": "SharePoint"}, {"cite": "PR-7", "tool_id": "github", "kind": "GitHub"}],
+    "tool_steps": [{"tool": "Permissions", "label": "Verified role access"}, {"tool": "SharePoint", "label": "Read the spec"}]})
+check("sources: only real documents survive", pres["sources"] == ["m365:d:1"] and [c["cite"] for c in pres["source_cards"]] == ["m365:d:1"])
+check("ui: internal policy steps stripped", [t["tool"] for t in pres["tool_steps"]] == ["SharePoint"])
+JARGON = ("gate", "provenance", "tier", "entra id", "fail-closed", "sandbox", "quarantin")
+texts = [res["answer"], res2["answer"], mixed["answer"], hi["answer"]] + [f"{t['tool']} {t['label']} {t['detail']}" for t in res2["tool_steps"]]
+check("ui: no gate/policy jargon in chat answers or steps", not any(j in t.lower() for t in texts for j in JARGON))
+try:
+    agent.Run(ACTOR, pr).call(agent.Step("test.write", {"n": 9}, "model"), "summarise my week")
+    denied_msg = agent.Run(ACTOR, pr).call(agent.Step("test.write", {"n": 9}, "model"), "x")["error"]
+except Exception as e:  # pragma: no cover
+    denied_msg = str(e)
+check("ui: refusals are plain language", not any(j in denied_msg.lower() for j in ("provenance", "write actions", "gate")))
+
 ms_oauth.graph = _orig_graph
 identity.resolve_principal = ORIG_RESOLVE
 gate.identity.resolve_principal = ORIG_RESOLVE

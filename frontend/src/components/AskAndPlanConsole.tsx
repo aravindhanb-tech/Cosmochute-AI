@@ -38,10 +38,14 @@ import {
   SplitColumnsIcon,
   SwapIcon,
   ToolAppIcon,
+  ThumbUpIcon,
+  ThumbDownIcon,
 } from "./AppIcons";
 import { ArtifactInspectorPane } from "./ArtifactInspectorPane";
 import { DocumentInspectorPane } from "./DocumentInspectorPane";
 import { ActionReviewCard } from "./ActionReviewCard";
+import { CorrectionPreview, MicButton, VoiceReplyToggle, speakResponse, usePref, useVoiceInput } from "./VoiceControls";
+import type { Correction } from "./VoiceControls";
 
 function userInitials(name: string): string {
   const words = name.replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/);
@@ -49,22 +53,26 @@ function userInitials(name: string): string {
   return name.slice(0, 2).toUpperCase() || "U";
 }
 
-function renderFormattedText(text: string) {
-  // Bold (**x**) and https links ([label](https://...)) only; everything else stays plain text.
-  const parts = text.split(/(\*\*[^*]+\*\*|\[[^\]\n]{1,300}\]\(https:\/\/[^)\s]+\))/g);
-  return parts.map((part, i) => {
+const INLINE = /(\*\*(?:[^*]|\*(?!\*))+\*\*|\[[^\]\n]{1,300}\]\(https:\/\/[^)\s]+\)|`[^`\n]+`|(?<![\w*])_[^_\n]+_(?![\w*]))/g;
+
+function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
+  // Inline markdown only: **bold** (may contain links), [label](https://...), _italic_ and `code`.
+  return text.split(INLINE).map((part, i) => {
+    const key = `${keyPrefix}${i}`;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
+      return <strong key={key}>{renderFormattedText(part.slice(2, -2), `${key}-`)}</strong>;
     }
     const link = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(part);
     if (link) {
       return (
-        <a key={i} href={link[2]} target="_blank" rel="noopener noreferrer" className="cite-link">
+        <a key={key} href={link[2]} target="_blank" rel="noopener noreferrer" className="cite-link">
           {link[1]}
         </a>
       );
     }
-    return <span key={i}>{part}</span>;
+    if (/^`[^`]+`$/.test(part)) return <code key={key} className="mono">{part.slice(1, -1)}</code>;
+    if (/^_[^_]+_$/.test(part)) return <em key={key} className="muted">{renderFormattedText(part.slice(1, -1), `${key}-`)}</em>;
+    return <span key={key}>{part}</span>;
   });
 }
 
@@ -201,6 +209,41 @@ export function AskAndPlanConsole({
   const splitLayoutRef = useRef<HTMLDivElement | null>(null);
   const splitDotsRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [voiceReply, setVoiceReply] = usePref("voice-reply", false);
+  const [autocorrect] = usePref("autocorrect", true);
+  const [preview, setPreview] = useState<Correction | null>(null);
+  const voice = useVoiceInput(
+    actor.user_id,
+    (t) => setInput(t),
+    (c) => {
+      setInput("");
+      setPreview(c);
+    }
+  );
+
+  // Typed text: clean it up first; only a real change shows the preview, otherwise it goes straight out.
+  async function submit() {
+    const raw = input.trim();
+    if (!raw || attachments.length > 0 || !autocorrect || raw.length > 600) return ask();
+    try {
+      const c = await apiPost<Correction>("/api/aios/correct", { user: actor.user_id, text: raw, input_mode: "typed" });
+      if (!c.changed || c.trivial) return ask();
+      setPreview(c);
+    } catch {
+      return ask();
+    }
+  }
+
+  function sendPreview(final: string, action: "accept" | "edit" | "undo") {
+    const c = preview;
+    setPreview(null);
+    if (!c) return;
+    apiPost("/api/aios/correct/feedback", {
+      user: actor.user_id, original: c.original, corrected: c.corrected, final, action, source: c.source, input_mode: c.input,
+    }).catch(() => undefined);
+    setInput("");
+    void ask(final, c.input === "voice" ? "voice" : "text");
+  }
   const splitInputRef = useRef<HTMLTextAreaElement | null>(null);
   const attachRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
@@ -421,7 +464,6 @@ export function AskAndPlanConsole({
           tool_scope: "all",
           use_llm: true,
           tz_offset_min: new Date().getTimezoneOffset(),
-        tz_offset_min: new Date().getTimezoneOffset(),
           attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
         });
         const finalMsgs: ChatMessage[] = [...nextWithUser, { who: "bot", res }];
@@ -1040,7 +1082,7 @@ export function AskAndPlanConsole({
     );
   }
 
-  async function ask(qText?: string) {
+  async function ask(qText?: string, inputMode: "voice" | "text" = "text") {
     const rawMsg = (qText ?? input).trim();
     const activeAtts = qText ? [] : attachments;
     if ((!rawMsg && activeAtts.length === 0) || loading) return;
@@ -1081,12 +1123,15 @@ export function AskAndPlanConsole({
         tool_scope: activeScope,
         use_llm: true,
         tz_offset_min: new Date().getTimezoneOffset(),
+        input_mode: inputMode,
+        voice_reply: voiceReply,
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
       });
       if (res.data_mode) {
         onDataModeChange(res.data_mode);
       }
       const nextMsgs: ChatMessage[] = [...withUser, { who: "bot", res }];
+      if (voiceReply) void speakResponse(actor.user_id, res);
       await onMessagesChange(nextMsgs);
       onStateChanged();
     } catch (e) {
@@ -1117,6 +1162,28 @@ export function AskAndPlanConsole({
       onStateChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to send for approval");
+    }
+  }
+
+  async function sendFeedback(idx: number, rating: "up" | "down") {
+    const entry = messages[idx];
+    if (!entry?.res || entry.feedback === rating) return;
+    const question = [...messages.slice(0, idx)].reverse().find((m) => m.who === "me")?.text || "";
+    const next = messages.map((m, i) => (i === idx ? { ...m, feedback: rating } : m));
+    await onMessagesChange(next);
+    try {
+      await apiPost("/api/feedback", {
+        user: actor.user_id,
+        question,
+        answer: entry.res.answer || "",
+        rating,
+        sources: docSources(entry.res),
+        data_mode: entry.res.data_mode || "",
+        route: entry.res.route || "",
+        recall_id: entry.res.agent_trace?.memory?.recall_id || "",
+      });
+    } catch {
+      /* feedback is best-effort; the answer stays as it is */
     }
   }
 
@@ -1349,8 +1416,25 @@ export function AskAndPlanConsole({
                     <>
                     {renderBotAnswerBody(entry.res)}
 
-                    {/* Answer Actions: Copy Only */}
                     <div className="feedback-row">
+                      <button
+                        type="button"
+                        className={`feedback-btn ${entry.feedback === "up" ? "active-up" : ""}`}
+                        aria-label="Helpful"
+                        title="Helpful"
+                        onClick={() => sendFeedback(idx, "up")}
+                      >
+                        <ThumbUpIcon size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`feedback-btn ${entry.feedback === "down" ? "active-down" : ""}`}
+                        aria-label="Not helpful"
+                        title="Not helpful"
+                        onClick={() => sendFeedback(idx, "down")}
+                      >
+                        <ThumbDownIcon size={13} />
+                      </button>
                       <button
                         type="button"
                         className={`feedback-btn ${copiedIdx === idx ? "active-up" : ""}`}
@@ -1516,6 +1600,10 @@ export function AskAndPlanConsole({
             </div>
           )}
 
+          {preview && (
+            <CorrectionPreview key={preview.corrected} c={preview} onSend={sendPreview} onCancel={() => setPreview(null)} />
+          )}
+          {voice.error && <div className="muted" style={{ fontSize: 11.5, padding: "2px 12px" }}>{voice.error}</div>}
           <div className="claude-input-row">
             <textarea
               ref={inputRef}
@@ -1533,7 +1621,7 @@ export function AskAndPlanConsole({
                   setAtMenuOpen(false);
                 } else if (e.key === "Enter" && !e.shiftKey && !atMenuOpen) {
                   e.preventDefault();
-                  ask();
+                  void submit();
                 }
               }}
             />
@@ -1685,11 +1773,15 @@ export function AskAndPlanConsole({
             </div>
 
             <div className="row" style={{ gap: 8 }}>
+              <VoiceReplyToggle on={voiceReply} onChange={setVoiceReply} />
+              {voice.supported && (
+                <MicButton listening={voice.listening} disabled={loading} onStart={() => void voice.start()} onStop={voice.stop} />
+              )}
               <button
                 type="button"
                 className="send-circle-btn"
                 disabled={loading || (!input.trim() && attachments.length === 0)}
-                onClick={() => ask()}
+                onClick={() => void submit()}
                 aria-label="Send"
                 title="Send"
               >
