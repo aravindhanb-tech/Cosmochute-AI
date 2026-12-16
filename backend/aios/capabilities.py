@@ -78,7 +78,8 @@ def _waypoint() -> set[str]:
         from backend.connectors import waypoint_client
 
         ok = getattr(waypoint_client, "configured", None)
-        return {"waypoint.requirement", "waypoint.projects", "waypoint.search", "waypoint.draft_cr", "waypoint.approve_cr"} if (ok() if callable(ok) else True) else set()
+        return {"waypoint.requirement", "waypoint.projects", "waypoint.search", "waypoint.change_requests", "waypoint.recent",
+                "waypoint.draft_cr", "waypoint.approve_cr"} if (ok() if callable(ok) else True) else set()
     except Exception:
         return set()
 

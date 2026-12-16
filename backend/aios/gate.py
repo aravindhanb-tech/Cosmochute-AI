@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, waypoint_tools as WP, workflows
 from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
+from backend.aios import sharepoint_ask as SPA
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -100,6 +101,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.teams_activity, schema=_obj({"days": "integer"})),
     Tool("calendar.bookings", Tier.READ, "calendar", "Meetings other people booked on your calendar.",
          W.calendar_bookings, schema=_obj({"days": "integer"})),
+    Tool("sharepoint.ask", Tier.READ, "sharepoint",
+         "Answer a question about documents in SharePoint / OneDrive (PDF, Word, Excel): searches your sites and OneDrive live, "
+         "reads the best matching file now and quotes the passages that answer it, with citations. list=true lists matching files.",
+         SPA.sharepoint_ask, schema=_obj({"question": "string", "cite": "string", "list": "boolean", "focus": "string"})),
     Tool("sharepoint.brief", Tier.READ, "sharepoint", "Short brief of a SharePoint document with revision and section citations.",
          W.sharepoint_brief, schema=_obj({"cite": "string", "url": "string", "query": "string", "focus": "string"})),
     Tool("documents.open_file", Tier.READ, "index",
@@ -143,7 +148,7 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Search requirements in your WayPoint projects by words or ID (title, shall statement, rationale); "
          "optional project name, verification status filter, or unverified=true for requirements not yet verified.",
          WP.waypoint_search, schema=_obj({"query": "string", "project": "string", "verification_status": "string",
-                                          "unverified": "boolean"})),
+                                          "unverified": "boolean", "recent": "boolean"})),
     Tool("ontology.impact", Tier.READ, "ontology", "Objects linked to an ontology object (impact analysis).",
          W.ontology_impact, schema=_obj({"obj_id": "string", "depth": "integer"}, ["obj_id"])),
     # ---------------- DRAFT (sandboxed)
@@ -170,6 +175,12 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "nothing is sent until you approve.", preview=MP.book_preview, commit=MP.book_commit,
          schema=_obj({"subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
                       "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer"}, ["attendees"])),
+    Tool("waypoint.change_requests", Tier.READ, "waypoint",
+         "Change requests (deviations / waivers) in your WayPoint projects, newest first; optional project.",
+         WP.waypoint_change_requests, schema=_obj({"project": "string", "limit": "integer"})),
+    Tool("waypoint.recent", Tier.READ, "waypoint",
+         "What changed lately in WayPoint: recently updated requirements and the newest change requests.",
+         WP.waypoint_recent, schema=_obj({"project": "string", "limit": "integer"})),
     Tool("waypoint.add_document", Tier.WRITE, "waypoint",
          "Add PDF / Word / Excel files the user attached in chat to a WayPoint project (stored in WayPoint only).",
          preview=WD.preview, commit=WD.commit,

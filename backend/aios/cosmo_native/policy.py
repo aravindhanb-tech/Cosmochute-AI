@@ -196,7 +196,8 @@ _SCOPE = {"teams": ("teams.", "calendar."), "calendar": ("calendar.",), "github"
 def decide(q: str, state: dict[str, Any] | None, usable: list[str], scope: str = "all") -> dict[str, Any]:
     from backend.aios import agent
 
-    ns = agent.notify_steps(q, scope)
+    ns = agent.notify_steps(q, scope) or agent.context_steps(q, state, scope) or (
+        [] if agent.file_steps(q, state) else agent.sharepoint_steps(q, scope))
     if ns:
         return {"calls": [(st.tool, st.args) for st in ns if st.tool in usable], "chosen": [st.tool for st in ns],
                 "unavailable": [st.tool for st in ns if st.tool not in usable], "probs": {}, "planner_assist": True}

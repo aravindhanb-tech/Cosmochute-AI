@@ -47,7 +47,7 @@ DRAFT_ACTION_RE = re.compile(
     re.I,
 )
 TOOL_MENTION_PREFIX_RE = re.compile(
-    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(git\s*hub)|(all(?:\s+tools)?)|(git\s*lab))\b[\s,:-]*",
+    r"^\s*@(?:(microsoft(?:\s*365)?|ms\s*365|office\s*365|m365|sharepoint|one\s*drive|word)|(microsoft\s*teams|teams)|(waypoint)|(git\s*hub)|(all(?:\s+tools)?)|(git\s*lab))\b[\s,:-]*",
     re.I,
 )
 TOOL_SCOPE_LABELS = {

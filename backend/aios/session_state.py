@@ -129,6 +129,20 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
     elif tool == "gitlab.pipelines":
         for p in (result.get("items") or [])[:5]:
             out.append(_ent("pipeline", p.get("id"), p.get("ref") or "pipeline", provider="gitlab", state=p.get("status")))
+    elif tool in ("waypoint.search", "waypoint.recent"):
+        for r in (result.get("requirements") or [])[:10]:
+            if r.get("req_id"):
+                out.append(_ent("waypoint", r["req_id"], r.get("title", ""), project=r.get("project")))
+        for c in (result.get("change_requests") or [])[:5]:
+            out.append(_ent("cr", c.get("crn_id"), f"{c.get('crn_id')} {c.get('change_type', '')}".strip(),
+                            requirement=c.get("requirement_id"), project=c.get("project")))
+    elif tool == "waypoint.change_requests":
+        for c in (result.get("change_requests") or [])[:10]:
+            out.append(_ent("cr", c.get("crn_id"), f"{c.get('crn_id')} {c.get('change_type', '')}".strip(),
+                            requirement=c.get("requirement_id"), project=c.get("project")))
+    elif tool == "waypoint.projects":
+        for pr in (result.get("projects") or [])[:10]:
+            out.append(_ent("project", pr.get("name"), pr.get("name"), provider="waypoint"))
     elif tool == "waypoint.requirement":
         r = result.get("requirement") or result
         if r.get("req_id"):
@@ -137,6 +151,14 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
         d = (result.get("brief") or {}).get("document") or {}
         if result.get("found") and d.get("cite"):
             out.append(_ent("document", d["cite"], result.get("filename") or d.get("name") or "", revision=d.get("revision")))
+    elif tool == "sharepoint.ask":
+        d = result.get("document") or {}
+        if result.get("status") == "answered" and d.get("cite"):
+            out.append(_ent("document", d["cite"], d.get("name", ""), provider="sharepoint"))
+        elif result.get("status") == "listed":
+            for f in (result.get("files") or [])[:10]:
+                if f.get("cite"):
+                    out.append(_ent("document", f["cite"], f.get("name", ""), provider="sharepoint"))
     elif tool == "sharepoint.brief":
         d = result.get("document") or {}
         if d.get("cite"):
@@ -149,11 +171,29 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
     return out
 
 
+_FAMILY = (("waypoint.", "waypoint"), ("teams.", "teams"), ("people.", "teams"), ("calendar.", "calendar"), ("github.", "github"),
+           ("git.changes", "github"), ("gitlab.", "gitlab"), ("index.", "documents"), ("sharepoint.", "documents"),
+           ("documents", "documents"), ("notifications.", "notifications"))
+
+
+def family(tool: str) -> str:
+    """Which app a tool reads: the unit a conversation's subject is scoped to."""
+    return next((f for pre, f in _FAMILY if tool.startswith(pre)), "")
+
+
 def absorb(state: dict[str, Any], calls: list[tuple[str, dict[str, Any], Any]], q_template: str, route: str) -> dict[str, Any]:
     """Fold one turn's tool calls into the state. `calls` = [(tool, args, result)]."""
     new: list[dict[str, Any]] = []
+    fams = [family(t) for t, _a, _r in calls if family(t)]
+    active = fams[-1] if fams else ""
+    switched = bool(active and active != state.get("active_source"))
     for tool, _args, result in calls:
-        new += entities_from(tool, result)
+        new += [{**e, "src": family(tool)} for e in entities_from(tool, result)]
+    if switched:
+        # a new app is now the subject: nothing from the previous app may answer "that one" / "the latest ones"
+        state["active_source"] = active
+        state["focus"] = []
+        state["last"] = []
     if new:
         keyset = {(e["kind"], e["ref"]) for e in new}
         old = {(e["kind"], e["ref"]): e for e in state["entities"]}
@@ -165,23 +205,30 @@ def absorb(state: dict[str, Any], calls: list[tuple[str, dict[str, Any], Any]], 
             state["focus"] = [{"kind": e["kind"], "ref": e["ref"]} for e in new[:6]]
         state["focus_at"] = time.time()
     for tool, _a, result in calls:          # a file the user opened stays the subject until they move on to something else
-        if tool == "documents.open_file" and isinstance(result, dict) and result.get("found") and result.get("brief"):
+        if (tool == "sharepoint.ask" and isinstance(result, dict) and result.get("status") == "answered"
+                and (result.get("document") or {}).get("cite")):
+            d = result["document"]
+            state["doc_lock"] = {"ref": d["cite"], "name": d.get("name", ""), "at": time.time()}
+        elif tool == "documents.open_file" and isinstance(result, dict) and result.get("found") and result.get("brief"):
             d = result["brief"]["document"]
             state["doc_lock"] = {"ref": d["cite"], "name": result.get("filename") or d.get("name", ""), "at": time.time()}
-        elif tool not in ("documents.open_file", "index.answer", "sharepoint.brief", "documents"):
+        elif tool not in ("documents.open_file", "index.answer", "sharepoint.brief", "sharepoint.ask", "documents"):
             state.pop("doc_lock", None)
     lookups = [{"tool": t, "args": {k: v for k, v in (a or {}).items() if k in _REPLAYABLE}} for t, a, _ in calls
                if t in _LIST_TOOLS]
     if lookups:
         state["last"] = lookups[:3]
+    state["active_source"] = active or state.get("active_source", "")
     state["turns"] = (state["turns"] + [{"intent": q_template[:160], "route": route, "tools": [t for t, _, _ in calls][:6],
                                          "at": round(time.time())}])[-MAX_TURNS:]
     return state
 
 
-_LIST_TOOLS = {"teams.chats", "calendar.free_busy", "calendar.meetings", "calendar.bookings", "teams.mentions", "teams.messages", "teams.activity", "github.list_prs",
+_LIST_TOOLS = {"teams.chats", "calendar.free_busy", "waypoint.search", "waypoint.recent", "waypoint.change_requests",
+               "waypoint.projects", "notifications.check", "calendar.meetings", "calendar.bookings", "teams.mentions", "teams.messages", "teams.activity", "github.list_prs",
                "github.list_issues", "gitlab.list_mrs", "gitlab.list_issues", "gitlab.pipelines"}
-_REPLAYABLE = {"name", "kind", "people", "duration", "when", "person", "query", "channel", "chat", "state", "booked_by_others", "topic"}
+_REPLAYABLE = {"name", "kind", "people", "duration", "project", "unverified", "verification_status", "recent", "days", "mine",
+               "source", "when", "person", "query", "channel", "chat", "state", "booked_by_others", "topic"}
 
 
 def doc_lock(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -215,6 +262,9 @@ _ORD = {"first": 0, "1st": 0, "one": 0, "second": 1, "2nd": 1, "two": 1, "third"
 _NEW_TARGET = re.compile(r"\b(?:REQ-\d{3,}|[A-Z]{2,6}-[A-Z]{2,6}-\d{3,}|CRN?-\d{2,}|PR\s*#?\d+|MR\s*!?\d+|![0-9]+|#\d+)\b|"
                          r"\b(spec|specification|according to|released|sharepoint|waypoint|github|gitlab|pull requests|merge requests|"
                          r"mentions|messages|calendar|meetings)\b", re.I)
+
+
+_LATEST = re.compile(r"\b(?:latest|newest|most\s+recent|recent\s+ones?|new\s+ones?)\b", re.I)
 
 
 def is_followup(q: str, state: dict[str, Any]) -> bool:
@@ -279,6 +329,15 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
     if time_args and state.get("last"):
         # "and tomorrow?" / "what about last week?": the same lookup with new dates
         return [step_cls(s["tool"], {**s["args"], **time_args}, "follow-up: same lookup, new dates") for s in state["last"]]
+    if _LATEST.search(q or "") and state.get("last"):
+        # "and the latest ones?": the same lookup on the current app, newest first
+        out = []
+        for st in state["last"]:
+            args = dict(st["args"])
+            if st["tool"] in ("waypoint.search", "github.list_issues"):
+                args["recent"] = True
+            out.append(step_cls(st["tool"], args, "follow-up: the same lookup, newest first"))
+        return out
     items = pick(q, focus(state))
     steps = []
     for e in items[:3]:
@@ -307,6 +366,10 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
             steps.append(step_cls("teams.chats", {"name": e.get("title", ""), "posts": True}, f"follow-up about {e.get('title', '')}"))
         elif k == "person":
             steps.append(step_cls("calendar.free_busy", {"people": [e["ref"]]}, f"follow-up about {e.get('title', '')}"))
+        elif k == "cr" and e.get("requirement"):
+            steps.append(step_cls("waypoint.requirement", {"req_id": e["requirement"]}, f"follow-up about {e.get('title', '')}"))
+        elif k == "project" and e.get("provider") == "waypoint":
+            steps.append(step_cls("waypoint.search", {"project": e["ref"]}, f"follow-up about the project {e['ref']}"))
         elif k == "thread":
             steps.append(step_cls("teams.messages", {"days": 14, "channel": e.get("title", "")}, f"follow-up about {e.get('title', '')}"))
     return steps

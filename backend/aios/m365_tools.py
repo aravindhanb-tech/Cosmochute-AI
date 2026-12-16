@@ -480,6 +480,7 @@ TOOL_CAPS: dict[str, list[tuple[str, str]]] = {
     "calendar.book_meeting": [("book_meeting", "Book meetings")],
     "teams.post_channel_update": [("post_channel_message", "Post to a channel")],
     "sharepoint.brief": [("files", "SharePoint / OneDrive files")],
+    "sharepoint.ask": [("files", "SharePoint / OneDrive files")],
     "sharepoint.publish_revision": [("write_files", "Publish a file revision")],
 }
 

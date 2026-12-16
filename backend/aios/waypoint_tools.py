@@ -118,8 +118,50 @@ def waypoint_search(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
             score = sum(1 for t in terms if t in hay) if terms else 1
             if score:
                 hits.append((score, _req_view(r, p["name"])))
-    hits.sort(key=lambda x: (-x[0], x[1]["req_id"]))
+    if args.get("recent"):                                    # "the latest ones": newest change first
+        hits.sort(key=lambda x: x[1].get("updated_at") or "", reverse=True)
+    else:
+        hits.sort(key=lambda x: (-x[0], x[1]["req_id"]))
     out = [h for _, h in hits[: int(args.get("limit") or 12)]]
     append_audit(ctx.principal.audit_id, "aios", "read:waypoint_search", f"query:{q[:60]}", "ALLOW", f"{len(out)} match(es)")
     shown_project = next((p["name"] for p in _projects(ctx) if want_project and want_project in (p["name"] + " " + p["alias"]).lower()), "")
-    return {"query": q, "requirements": out, "total": len(hits), "project": shown_project, "unverified": unverified}
+    return {"query": q, "requirements": out, "total": len(hits), "project": shown_project, "unverified": unverified,
+            "recent": bool(args.get("recent"))}
+
+
+def _project_filter(ctx: Any, want: str) -> list[dict[str, Any]]:
+    want = (want or "").lower().strip()
+    return [p for p in _projects(ctx) if not want or want in (p["name"] + " " + p.get("alias", "")).lower()]
+
+
+def waypoint_change_requests(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """Change requests (deviations / waivers) in your WayPoint projects, newest first, read live as you."""
+    out, errors = [], []
+    projs = _project_filter(ctx, str(args.get("project") or ""))
+    for p in projs:
+        if _as_user(ctx):
+            status, res = _user_api(ctx, f"/projects/{p['id']}/change-requests")
+        else:
+            status, res = waypoint_client._api("GET", f"/projects/{p['id']}/change-requests")
+        if status != 200 or not isinstance(res, list):
+            errors.append(f"{p['name']}: WayPoint returned {status}")
+            continue
+        for cr in res:
+            out.append({"crn_id": cr.get("crn_id") or f"CRN-{cr.get('crn_number')}", "requirement_id": cr.get("requirement_id") or "",
+                        "change_type": cr.get("change_type") or "", "reason": (cr.get("reason") or "")[:240],
+                        "project": p["name"], "created_at": cr.get("created_at") or "", "product": cr.get("product_name") or ""})
+    out.sort(key=lambda c: c["created_at"], reverse=True)
+    append_audit(ctx.principal.audit_id, "aios", "read:waypoint_change_requests", "waypoint", "ALLOW", f"{len(out)} CR(s)")
+    return {"change_requests": out[: int(args.get("limit") or 15)], "total": len(out), "projects_checked": len(projs),
+            "project": projs[0]["name"] if args.get("project") and len(projs) == 1 else "", "errors": errors}
+
+
+def waypoint_recent(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    """What changed lately in WayPoint: recently updated requirements and newest change requests."""
+    reqs = []
+    for p in _project_filter(ctx, str(args.get("project") or "")):
+        reqs += [_req_view(r, p["name"]) for r in _requirements(p["id"], ctx)]
+    reqs.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    crs = waypoint_change_requests(ctx, {"project": args.get("project"), "limit": 5})
+    return {"requirements": reqs[: int(args.get("limit") or 8)], "change_requests": crs["change_requests"],
+            "total_requirements": len(reqs), "project": crs.get("project") or "", "recent": True, "query": "", "unverified": False}

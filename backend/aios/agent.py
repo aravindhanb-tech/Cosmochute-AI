@@ -273,7 +273,7 @@ def with_focus_people(steps: list[Step], state: dict[str, Any] | None) -> list[S
     return steps
 
 
-_OTHER_APP = re.compile(r"\b(?:meetings?|calendar|teams?\s+(?:chat|channel|message)|chats?|channels?|github|gitlab|repos?|"
+_OTHER_APP = re.compile(r"\b(?:way\s*point|git\s*hub|git\s*lab|teams|outlook|meetings?|calendar|teams?\s+(?:chat|channel|message)|chats?|channels?|github|gitlab|repos?|"
                         r"pull\s*requests?|prs?|merge\s*requests?|mrs?|issues?|pipelines?|ci|waypoint\s+(?:project|requirement)s?|"
                         r"requirements?|notifications?|alerts?|free|busy|book|schedule|who\s+is)\b", re.I)
 
@@ -286,9 +286,97 @@ _ISSUE_RECENT = re.compile(r"\b(?:i|me|my)\b.{0,30}\b(?:raised|created|opened|fi
                            r"\bissues?\b.{0,30}\b(?:raised|created|opened|filed|updated)\b.{0,20}\b(?:today|recently|just|lately|now)\b", re.I)
 
 
+_SRC = {"waypoint": r"\bway\s*point\b", "teams": r"\b(?:ms\s+)?teams\b", "calendar": r"\b(?:calendar|outlook|meetings?)\b",
+        "github": r"\bgit\s*hub\b", "gitlab": r"\bgit\s*lab\b"}
+_SWITCH_FILLER = re.compile(r"\b(?:and|what|about|how|now|then|same|also|ok|okay|so|in|on|at|for|from|with|the|there|over|check|"
+                            r"show|me|it|too|instead|switch|go|to|please|any|anything|whats|what's|is|are|there|new|latest|recent|"
+                            r"updates?|activity|posts?|happening|going|on|today|this|week|yesterday|ones?)\b|[?.!,']", re.I)
+_SWITCH_DEFAULT = {"waypoint": ("waypoint.recent", {}), "teams": ("teams.messages", {"days": 7}),
+                   "calendar": ("calendar.meetings", {"when": "upcoming"}), "github": ("github.list_issues", {"recent": True, "days": 7}),
+                   "gitlab": ("gitlab.list_mrs", {})}
+
+
+def switch_steps(q: str, state: dict[str, Any] | None, scope: str = "all") -> list[Step]:
+    """"what about in WayPoint?" / "and GitHub?": the same kind of look, now in the app just named, read fresh.
+    Re-evaluated every turn: the previous app's filters and answer never carry over."""
+    from backend.aios import session_state
+
+    named = [k for k, rx in _SRC.items() if re.search(rx, q or "", re.I)]
+    if len(named) != 1 or scope not in ("all", named[0]):
+        return []
+    target = named[0]
+    rest = _SWITCH_FILLER.sub(" ", re.sub(_SRC[target], " ", q, flags=re.I)).strip()
+    if rest or len(re.findall(r"[\w'-]+", q)) > 9:
+        return []                                       # it says more than "the same, but there": the normal routing decides
+    st = state or {}
+    if target == "teams" and st.get("active_source") == "teams":
+        return []
+    tool, args = _SWITCH_DEFAULT[target]
+    ta = time_args(q) if target in ("teams", "calendar") else {}
+    prev = st.get("active_source") or "your last question"
+    return [Step(tool, {**args, **ta}, f"you switched from {prev} to {target}: fresh {target} data")]
+
+
+def context_steps(q: str, state: dict[str, Any] | None, scope: str = "all", focus_ok: bool = True) -> list[Step]:
+    """Per-turn routing that needs the conversation: a switch to another app, "the latest ones" on the current app,
+    or "the second one" / "that one" about an item the current app just returned."""
+    from backend.aios import session_state
+
+    sw = switch_steps(q, state, scope)
+    if sw:
+        return sw
+    st = state or {}
+    names_app = any(re.search(rx, q or "", re.I) for rx in _SRC.values())
+    if (st.get("last") and session_state._LATEST.search(q or "") and not names_app and len(re.findall(r"[\w'-]+", q)) <= 8):
+        return session_state.followup_steps(q, st, Step)
+    if (focus_ok and not names_app and session_state.refers_back(q, st) and session_state.is_followup(q, st)
+            and not session_state.doc_lock(st)):
+        return session_state.followup_steps(q, st, Step, time_args(q))
+    return []
+
+
+_TEAMS_ASK = re.compile(r"\b(?:teams|chats?|channels?|messag\w*|dms?|mention\w*|@me|tagged|posted|posts?|meetings?|calendar|"
+                        r"outlook|events?|invites?|free|busy|availability|book|schedule|members?|who\s+(?:is|are)\s+in|people|"
+                        r"colleagues?|emails?|mail|inbox)\b", re.I)
+_DOC_ASK = re.compile(r"\b(?:share\s*point|one\s*drive|documents?|docs?|files?|pdfs?|word\s+docs?|spreadsheets?|excel|"
+                      r"reports?|specs?|specifications?|handbook|manual|plans?|conops|policy|policies|librar(?:y|ies))\b", re.I)
+
+
+def sharepoint_steps(q: str, scope: str = "all") -> list[Step]:
+    """Document questions go to SharePoint / OneDrive, never to Teams mentions. Under @Microsoft 365 that is every
+    question that isn't about Teams, meetings or people; elsewhere, questions that name SharePoint or OneDrive."""
+    from backend.aios import doc_files
+
+    if doc_files.filename_in(q):
+        return []                                         # a named file: documents.open_file searches every place
+    names_sp = bool(re.search(r"\b(?:share\s*point|one\s*drive)\b", q, re.I))
+    if scope == "m365":
+        if _TEAMS_ASK.search(q) and not _DOC_ASK.search(q):
+            return []
+        if not re.search(r"[A-Za-z]{2,}", q) or re.fullmatch(r"\s*(?:hi|hello|hey|thanks?|thank\s+you|ok(?:ay)?)\W*", q, re.I):
+            return []
+    elif not (scope in ("all", "sharepoint", "documents") and names_sp):
+        return []
+    from backend.aios import sharepoint_ask
+
+    lst = bool(sharepoint_ask._LIST.search(q))
+    return [Step("sharepoint.ask", {"question": q.strip()[:400], **({"list": True} if lst else {})},
+                 "you asked about documents in SharePoint / OneDrive")]
+
+
 def notify_steps(q: str, scope: str = "all") -> list[Step]:
     """Notifications / recent updates, and "the issue I just raised", always read live."""
     gl = bool(re.search(r"\bgit\s*lab\b", q, re.I))
+    if (scope in ("all", "waypoint") and re.search(r"\b(?:change\s*requests?|crs|crns?|deviations?|waivers?)\b", q, re.I)
+            and not re.search(r"\b(?:draft|prepare|propose|raise|create|approve|sign\s*off)\b", q, re.I)
+            and not re.search(r"\b(?:CRN?-[\w-]+)\b", q)):
+        proj = re.search(r"\b(?:in|for|on)\s+(?:the\s+)?([A-Z][\w-]+(?:\s+[A-Z0-9][\w-]+){0,4})", q)
+        return [Step("waypoint.change_requests", {"project": proj.group(1)} if proj and not re.match(r"(?i)waypoint$", proj.group(1)) else {},
+                     "you asked about WayPoint change requests")]
+    if scope in ("all", "waypoint") and re.search(r"\bway\s*point\b", q, re.I) and re.search(
+            r"\b(?:what'?s\s+new|latest|recent(?:ly)?|changed|changes|updated|activity|updates?)\b", q, re.I) \
+            and not re.search(r"\b(?:requirements?|reqs?)\b.{0,20}\b(?:about|on|for)\b", q, re.I):
+        return [Step("waypoint.recent", {}, "you asked what changed in WayPoint")]
     if re.search(r"\bissues?\b", q, re.I) and not gl and _ISSUE_RECENT.search(q) and scope in ("all", "github"):
         mine = bool(re.search(r"\b(?:i|me|my)\b.{0,30}\b(?:raised|created|opened|filed|reported|submitted|logged)\b|by\s+me\b", q, re.I))
         days = 1 if re.search(r"\b(?:today|just|now)\b", q, re.I) else 7
@@ -314,6 +402,14 @@ def file_steps(q: str, state: dict[str, Any] | None = None) -> list[Step]:
     if lock and not _OTHER_APP.search(q) and (session_state.is_followup(q, state or {}) or "?" in q
                                              or re.match(r"\s*(?:what|which|who|when|where|why|how|does|is|are|can|list|show|"
                                                          r"read|explain|summari[sz]e|tell|give|go\s+to|open)\b", q, re.I)):
+        if str(lock["ref"]).startswith("m365:"):
+            from backend.aios import sharepoint_ask
+
+            new = [w for w in sharepoint_ask.terms(q)[0] if w not in (lock.get("name") or "").lower()]
+            if _DOC_ASK.search(q) and new and not re.search(r"\b(?:it|this|that|the\s+same)\b", q, re.I):
+                return []                                 # names another document: a fresh search, not the open one
+            return [Step("sharepoint.ask", {"cite": lock["ref"], "question": q.strip()[:300]},
+                         f"follow-up about {lock.get('name') or 'the open document'}")]
         return [Step("documents.open_file", {"cite": lock["ref"], "filename": lock.get("name", ""), "focus": q.strip()[:300]},
                      f"follow-up about {lock.get('name') or 'the open file'}")]
     return []
@@ -1073,13 +1169,100 @@ class Composer:
             self.sections.append(f"No {what}WayPoint requirement{where}{about}.")
             return
         n = r.get("total", len(reqs))
-        lines = [f"**{n} {what}WayPoint requirement{'s' if n != 1 else ''}**{where}{about}"]
+        newest = ", newest first" if r.get("recent") else ""
+        lines = [f"**{n} {what}WayPoint requirement{'s' if n != 1 else ''}**{where}{about}{newest}"]
         for q in reqs[:10]:
             st = q.get("verification") or q.get("compliance")
-            lines.append(f"- **{q['req_id']}** {q['title']} · {q['project']}" + (f" · {st}" if st else ""))
+            upd = f" · updated {self.when(q['updated_at'])}" if r.get("recent") and q.get("updated_at") else ""
+            lines.append(f"- **{q['req_id']}** {q['title']} · {q['project']}" + (f" · {st}" if st else "") + upd)
             if q.get("shall") and len(reqs) <= 3:
                 lines.append(f"  {_snip(q['shall'], 240)}")
         self.sections.append("\n".join(lines))
+
+    def wp_crs(self, r: dict[str, Any]) -> None:
+        crs = r.get("change_requests") or []
+        where = f" in {r['project']}" if r.get("project") else " in your projects"
+        if not crs:
+            self.sections.append(f"No WayPoint change requests{where} ({r.get('projects_checked', 0)} project(s) checked).")
+        else:
+            lines = [f"**{r['total']} WayPoint change request{'s' if r['total'] != 1 else ''}**{where}, newest first"]
+            for c in crs[:10]:
+                lines.append(f"- **{c['crn_id']}** {c['change_type']} on {c['requirement_id']} · {c['project']}"
+                             + (f" · {self.when(c['created_at'])}" if c.get("created_at") else "") + (f" — {_snip(c['reason'], 140)}" if c.get("reason") else ""))
+            self.sections.append("\n".join(lines))
+        for e in r.get("errors") or []:
+            self.errors.append(e)
+
+    def wp_recent(self, r: dict[str, Any]) -> None:
+        reqs, crs = r.get("requirements") or [], r.get("change_requests") or []
+        where = f" in {r['project']}" if r.get("project") else ""
+        if not reqs and not crs:
+            self.sections.append(f"Nothing has changed in WayPoint{where} lately.")
+            return
+        lines = [f"**Latest in WayPoint{where}** (read just now)"]
+        if reqs:
+            lines.append("Recently updated requirements:")
+            for q in reqs[:8]:
+                st = q.get("verification") or q.get("compliance")
+                lines.append(f"- **{q['req_id']}** {q['title']} · {q['project']}" + (f" · {st}" if st else "")
+                             + (f" · updated {self.when(q['updated_at'])}" if q.get("updated_at") else ""))
+        if crs:
+            lines.append("Newest change requests:")
+            for c in crs[:5]:
+                lines.append(f"- **{c['crn_id']}** {c['change_type']} on {c['requirement_id']} · {c['project']}")
+        else:
+            lines.append("No change requests yet.")
+        self.sections.append("\n".join(lines))
+
+    def sp_ask(self, r: dict[str, Any]) -> None:
+        from backend.aios import chat
+
+        about = f" for “{r['query']}”" if r.get("query") else ""
+        st = r.get("status")
+        if st == "not_found":
+            lines = [f"I searched SharePoint and OneDrive{about} and found no document you can open that covers it. Searched:"]
+            lines += [f"- {s}" for s in r.get("searched") or []]
+            if r.get("nearest"):
+                lines.append("Closest file names (they don't cover it): " + "; ".join(f["name"] for f in r["nearest"]))
+            lines.append("\nIf the document has another name, tell me a word from its title, or check that it's shared with you.")
+            self.sections.append("\n".join(lines))
+            return
+        files = r.get("files") or []
+        link = lambda f: f"[{f['name']}]({f['web_url']})" if f.get("web_url") else f["name"]  # noqa: E731
+        if st == "listed":
+            n = r.get("total", len(files))
+            lines = ([f"No file is titled{about[4:] if about else ' that'}, but {n} file{'s' if n != 1 else ''} in SharePoint / OneDrive "
+                      f"mention it. Which one do you mean?"] if r.get("ambiguous") else
+                     [f"**{n} file{'s' if n != 1 else ''} in SharePoint / OneDrive**{about}"])
+            lines += [f"- **{link(f)}** · {f.get('location') or 'SharePoint'}" + (f" · {self.when(f['modified'])}" if f.get("modified") else "")
+                      for f in files[:10]]
+            lines.append("\nAsk me about any of them and I'll read it.")
+            self.sections.append("\n".join(lines))
+            return
+        if st == "unreadable":
+            lines = [f"I found {'these files' if len(files) > 1 else 'this file'} in SharePoint / OneDrive{about}, but couldn't read the text:"]
+            lines += [f"- **{u['name']}**: {u['why']}" for u in r.get("unreadable") or []]
+            if files:
+                lines.append(f"\nOpen it in SharePoint: {link(files[0])}")
+            self.sections.append("\n".join(lines))
+            return
+        d = r["document"]
+        where = f"{d.get('type') + ' · ' if d.get('type') else ''}{d.get('location') or 'SharePoint'}"
+        head = f"From **{link(d)}** ({where}), read just now:"
+        pts = r.get("points") or []
+        if not pts:
+            self.sections.append(f"{head}\n\nI read it, but nothing in it matches “{' '.join(r.get('focus') or [])}”.")
+            return
+        if r.get("focus") and not r.get("matched"):
+            head += f"\n_Nothing in it mentions “{' '.join(r['focus'])}”; here is what it covers._"
+        lines = [head] + [f"- {_snip(p['text'], 400)} [{p['n']}]" for p in pts]
+        others = [f for f in files if f.get("cite") != d.get("cite")][:3]
+        if others:
+            lines.append("\nOther matches: " + "; ".join(link(f) for f in others))
+        if r.get("quarantine_note"):
+            lines.append(f"\n_{r['quarantine_note']}_")
+        self.sections.append("\n".join(lines))
+        self.cards += chat._cards(r.get("citations") or [], "m365", "SharePoint")
 
     def documents(self, r: dict[str, Any]) -> None:
         self.sections.append(str(r.get("answer") or ""))
@@ -1091,7 +1274,7 @@ class Composer:
         friendly = {"calendar.meetings": "meetings and attendees", "calendar.bookings": "who booked time with you",
                     "teams.mentions": "@mentions", "teams.messages": "Teams messages", "teams.activity": "Teams activity",
                     "teams.directory": "your teams and channels", "teams.post_channel_update": "posting to a channel (after your approval)",
-                    "sharepoint.brief": "SharePoint and OneDrive documents", "sharepoint.publish_revision": "publishing a file (after your approval)"}
+                    "sharepoint.brief": "SharePoint and OneDrive documents", "sharepoint.ask": "SharePoint and OneDrive documents", "sharepoint.publish_revision": "publishing a file (after your approval)"}
         lines.append("- Available: " + ", ".join(friendly.get(n, n) for n in ready))
         for n, a in partial.items():
             lines.append(f"- {friendly.get(n, n).capitalize()}: {'partly' if a['state'] == 'partial' else 'not'} available for your account")
@@ -1120,21 +1303,21 @@ _RENDER = {"calendar.meetings": "meetings", "teams.mentions": "mentions", "teams
            "calendar.free_busy": "free_busy",
            "github.diagnose": "diagnosis", "gitlab.list_mrs": "mrs", "gitlab.list_issues": "issues",
            "gitlab.mr_inspect": "change_detail", "gitlab.pipelines": "pipelines", "git.changes": "changes",
-           "sharepoint.brief": "brief", "waypoint.requirement": "requirement", "waypoint.projects": "wp_projects",
+           "sharepoint.brief": "brief", "sharepoint.ask": "sp_ask", "waypoint.requirement": "requirement", "waypoint.projects": "wp_projects",
            "waypoint.search": "wp_search", "index.answer": "documents", "documents.open_file": "file",
-           "notifications.check": "notifs"}
+           "notifications.check": "notifs", "waypoint.change_requests": "wp_crs", "waypoint.recent": "wp_recent"}
 
 # Plain-language names for the activity trail under an answer.
 FRIENDLY = {"calendar.meetings": "Outlook Calendar", "calendar.bookings": "Outlook Calendar", "teams.mentions": "Teams",
             "teams.messages": "Teams", "teams.directory": "Teams", "teams.activity": "Teams", "access.scopes": "Microsoft 365",
-            "sharepoint.brief": "SharePoint", "index.answer": "Documents", "documents.open_file": "Documents", "notifications.check": "Notifications", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
+            "sharepoint.brief": "SharePoint", "sharepoint.ask": "SharePoint", "index.answer": "Documents", "documents.open_file": "Documents", "notifications.check": "Notifications", "github.list_prs": "GitHub", "github.list_issues": "GitHub", "github.list_repos": "GitHub", "teams.chats": "Teams", "teams.members": "Teams",
             "people.find": "Microsoft 365", "calendar.free_busy": "Outlook Calendar", "calendar.book_meeting": "Outlook Calendar",
             "github.pr_inspect": "GitHub", "github.diagnose": "GitHub", "github.draft_fix_pr": "GitHub", "github.merge_pr": "GitHub",
-            "waypoint.requirement": "WayPoint", "waypoint.projects": "WayPoint", "waypoint.search": "WayPoint", "waypoint.draft_cr": "WayPoint", "waypoint.approve_cr": "WayPoint",
+            "waypoint.requirement": "WayPoint", "waypoint.projects": "WayPoint", "waypoint.search": "WayPoint", "waypoint.change_requests": "WayPoint", "waypoint.recent": "WayPoint", "waypoint.draft_cr": "WayPoint", "waypoint.approve_cr": "WayPoint",
             "ontology.impact": "Digital thread", "calendar.meeting_detail": "Outlook Calendar", "gitlab.list_mrs": "GitLab",
             "gitlab.list_issues": "GitLab", "gitlab.mr_inspect": "GitLab", "gitlab.pipelines": "GitLab", "gitlab.draft_fix_mr": "GitLab",
             "gitlab.merge_mr": "GitLab", "git.changes": "GitHub + GitLab"}
-_ACTIVITY = {"calendar.meetings": "Checked your calendar", "teams.mentions": "Searched your Teams chats for @mentions",
+_ACTIVITY = {"sharepoint.ask": "Searched and read your SharePoint / OneDrive documents", "calendar.meetings": "Checked your calendar", "teams.mentions": "Searched your Teams chats for @mentions",
              "teams.messages": "Read your recent Teams messages", "teams.directory": "Listed your teams",
              "access.scopes": "Checked what Cosmo can read", "calendar.meeting_detail": "Opened the meeting details",
              "gitlab.list_mrs": "Listed merge requests", "github.list_repos": "Listed your GitHub repositories",
@@ -1143,6 +1326,7 @@ _ACTIVITY = {"calendar.meetings": "Checked your calendar", "teams.mentions": "Se
              "calendar.book_meeting": "Prepared the meeting for your approval", "gitlab.mr_inspect": "Opened the merge request",
              "gitlab.pipelines": "Checked pipelines", "git.changes": "Listed open PRs and MRs",
              "waypoint.projects": "Listed your WayPoint projects", "waypoint.search": "Searched your WayPoint requirements",
+             "waypoint.change_requests": "Listed WayPoint change requests", "waypoint.recent": "Checked what changed in WayPoint",
              "index.answer": "Searched your released documents", "documents.open_file": "Looked for the file", "notifications.check": "Checked your notifications", "waypoint.requirement": "Opened the WayPoint requirement"}
 
 
@@ -1407,11 +1591,11 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
     # Sources only for real documents retrieved and cited in this answer.
     cards = _document_cards(r)
     if not cards:
-        text = re.sub(r"\s?\[\d+\]", "", text) if not any(c[0] in ("index.answer", "sharepoint.brief", "documents.open_file")
+        text = re.sub(r"\s?\[\d+\]", "", text) if not any(c[0] in ("index.answer", "sharepoint.brief", "documents.open_file", "sharepoint.ask")
                                                            for c in r.calls) else text
     if mem:
         pm.finish(mem, bool(text.strip()), tokens=0)
-    doc_tools = {"index.answer", "sharepoint.brief", "documents.open_file"}
+    doc_tools = {"index.answer", "sharepoint.brief", "documents.open_file", "sharepoint.ask"}
     route = ("conversation" if not r.steps else "actions" if r.os_action
              else "documents" if all(st["tool"] in doc_tools for st in r.steps) else "live")
     refused = route == "documents" and not cards and any(t == "index.answer" and isinstance(res_, dict) and not res_.get("ok")
@@ -1437,6 +1621,8 @@ def _document_cards(r: "Run") -> list[dict[str, Any]]:
         if tool == "sharepoint.brief":
             _, cs, _ = chat._fmt_brief(result)
             cards += cs
+        elif tool == "sharepoint.ask" and result.get("citations"):
+            cards += chat._cards(result["citations"], "m365", "SharePoint")
         elif tool == "index.answer" and result.get("ok") and result.get("citations"):
             cards += chat._cards(result["citations"], "m365", "Documents")
         elif tool == "documents.open_file" and result.get("found") and (result.get("brief") or {}).get("citations"):
@@ -1470,7 +1656,12 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
     from backend.aios import procedural_memory as pm
 
     steps, actions = plan(q, scope)
-    if scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
+    ctx_steps = [] if actions or notify_steps(q, scope) else context_steps(q, state, scope, focus_ok=False)
+    if not ctx_steps and not actions and not notify_steps(q, scope) and not file_steps(q, state):
+        ctx_steps = sharepoint_steps(q, scope)   # plain focus follow-ups: _decide asks the model first
+    if ctx_steps:
+        steps = ctx_steps
+    elif scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
         steps = file_steps(q, state) or steps
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
