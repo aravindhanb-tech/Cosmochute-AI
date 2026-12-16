@@ -102,6 +102,60 @@ def _screen(b: dict, key: str) -> str:
     return str(b.get(key, ""))
 
 
+def _session_alias(b: dict) -> dict:
+    from backend.aios import session_state
+
+    p = aios_identity.resolve_principal(b["user"])
+    session_state.alias(p.audit_id, str(b.get("conversation_id") or ""), str(b.get("session_id") or ""))
+    return {"ok": True}
+
+
+def _diagnostics_live(q: dict) -> dict:
+    from backend.aios.agent_skills import diagnostics
+
+    p = aios_identity.resolve_principal(q["user"])
+    return diagnostics.verify(q["user"], p, roundtrip=q.get("roundtrip", "1") != "0")
+
+
+def _waypoint_signin(b: dict) -> dict:
+    from backend.connectors import waypoint_session
+
+    aios_identity.resolve_principal(b["user"])          # a signed-in Microsoft account is required first
+    try:
+        return {"ok": True, **waypoint_session.sign_in(b["user"], str(b.get("email") or ""), str(b.get("password") or ""))}
+    except (ValueError, PermissionError, ConnectionError) as e:
+        return {"ok": False, "connected": False, "error": str(e)}
+
+
+def _documents_upload(b: dict) -> dict:
+    """Stage a PDF / Word / Excel file for WayPoint. Nothing is uploaded until the user approves the returned card."""
+    from backend.aios import gate as aios_gate, untrusted, waypoint_docs
+
+    p = aios_identity.resolve_principal(b["user"])
+    staged = waypoint_docs.stage(str(b.get("name") or ""), str(b.get("data") or ""))
+    return aios_gate.invoke(b["user"], "waypoint.add_document", {"files": [staged], "project": str(b.get("project") or "")},
+                            provenance=untrusted.USER_INTENT, principal=p)
+
+
+def _documents_list(q: dict) -> dict:
+    """The WayPoint documents this user can open (WayPoint is where documents are kept)."""
+    from backend.aios import waypoint_docs
+
+    aios_identity.resolve_principal(q["user"])
+    try:
+        docs = waypoint_docs.documents(q["user"])
+    except waypoint_docs.NotConnected as e:
+        return {"documents": [], "error": str(e)}
+    keep = ("id", "project", "doc_number", "title", "revision", "status", "access", "filename", "size_bytes", "uploaded_at")
+    return {"documents": [{k: d.get(k) for k in keep} for d in docs]}
+
+
+def _live_notifications(q: dict) -> dict:
+    from backend.aios import notifications as aios_notifications
+
+    return aios_notifications.live_feed(q["user"], refresh=q.get("refresh") == "1")
+
+
 def _voice_config(user: str) -> dict:
     from backend.aios.slm import runtime
     from backend.aios.voice import adapters
@@ -110,23 +164,7 @@ def _voice_config(user: str) -> dict:
     return {**adapters.config(), "internal_model": runtime.available()}
 
 
-def _correct(b: dict) -> dict:
-    from backend.aios.slm import tasks
-
-    aios_identity.resolve_principal(b["user"])
-    return tasks.correct(str(b.get("text", ""))[:2000], source="voice" if b.get("input_mode") == "voice" else "typed")
-
-
-def _correct_feedback(b: dict) -> dict:
-    from backend.aios.voice import corrections
-
-    principal = aios_identity.resolve_principal(b["user"])
-    return corrections.record(principal, str(b.get("original", "")), str(b.get("corrected", "")), str(b.get("final", "")),
-                              str(b.get("action", "")), str(b.get("source", "rules")), str(b.get("input_mode", "typed")))
-
-
 def _transcribe(b: dict) -> dict:
-    from backend.aios.slm import tasks
     from backend.aios.voice import adapters
 
     aios_identity.resolve_principal(b["user"])
@@ -134,15 +172,7 @@ def _transcribe(b: dict) -> dict:
         t = adapters.transcribe(str(b.get("audio", "")), str(b.get("mime", "audio/webm")))
     except adapters.VoiceUnavailable as e:
         return {"available": False, "reason": str(e)}
-    return {"available": True, **t, "correction": tasks.correct(t["text"], source="voice")}
-
-
-def _speak(b: dict) -> dict:
-    from backend.aios.voice import adapters, speech_safety
-
-    aios_identity.resolve_principal(b["user"])
-    safe = speech_safety.speakable(b.get("response") or {"answer": str(b.get("text", ""))})
-    return {**safe, "audio": adapters.synthesize(safe["say"])}
+    return {"available": True, **t}
 
 
 def _bus_dispatch(b: dict) -> dict:
@@ -207,7 +237,7 @@ ROUTES_GET = {
     "/api/connectors/status": lambda q: {
         "dev_mock_auth": get_config().dev_mock_auth,
         "connectors": get_config().connector_readiness(),
-        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/github"],
+        "webhooks": ["/webhooks/waypoint", "/webhooks/graph", "/webhooks/teams/actions", "/webhooks/github", "/webhooks/gitlab"],
         "audit_chain_verified": store.verify_audit_chain()[0],
         "audit_entries": store.verify_audit_chain()[1],
     },
@@ -249,6 +279,10 @@ ROUTES_GET = {
     ),
     "/api/tool/history": lambda q: tools.get_tool_history(q["user"], q.get("tool_id")),
     "/api/notifications/seen": lambda q: {"seen_ids": store.get_seen_notification_ids(q["user"])},
+    "/api/aios/notifications": lambda q: _live_notifications(q),
+    "/api/aios/diagnostics/live": lambda q: _diagnostics_live(q),
+    "/api/aios/documents": lambda q: _documents_list(q),
+    "/api/waypoint/session": lambda q: __import__("backend.connectors.waypoint_session", fromlist=["x"]).status_for(q["user"]),
     "/api/memory/dual": lambda q: dual_memory.dual_memory_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/graph": lambda q: memorable_engine.graph_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/layers": lambda q: memorable_engine.four_layer_snapshot(store.user(q["user"])["groups"]),
@@ -278,6 +312,10 @@ ROUTES_POST = {
     "/api/auth/microsoft/exchange": lambda b: ms_oauth.exchange_one_time_code(b.get("ms_code", "")),
     "/api/auth/microsoft/signout": lambda b: ms_oauth.sign_out_current(),
     "/api/chats/create": lambda b: chats.create_session(b["user"], b.get("title", "New chat"), b.get("messages")),
+    "/api/aios/session/alias": lambda b: _session_alias(b),
+    "/api/aios/documents/upload": lambda b: _documents_upload(b),
+    "/api/waypoint/signin": lambda b: _waypoint_signin(b),
+    "/api/waypoint/signout": lambda b: __import__("backend.connectors.waypoint_session", fromlist=["x"]).sign_out(b["user"]),
     "/api/chats/update": lambda b: chats.update_session(
         b["user"], b["session_id"], b.get("title"), b.get("pinned"), b.get("messages")
     ),
@@ -301,7 +339,6 @@ ROUTES_POST = {
     "/api/workflows/save": lambda b: automations.save_workflow(b["user"], b),
     "/api/workflows/run": lambda b: automations.run_workflow(b["user"], b["workflow_id"]),
     "/api/workflows/delete": lambda b: automations.delete_workflow(b["user"], b["workflow_id"]),
-    "/api/teams/post": lambda b: ms_graph.post_teams_message(b["user"], b["message"], b.get("title")),
     "/api/feedback": lambda b: _feedback(b),
     "/api/draft/send_for_approval": lambda b: planner_harness.send_draft_for_approval(
         b["user"],
@@ -392,10 +429,7 @@ ROUTES_POST = {
         b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", ""))),
     "/api/aios/approvals/reject": lambda b: aios_gate.reject(b["user"], str(b.get("approval_id", ""))),
     "/api/aios/memory/consent": lambda b: _memory_consent(b["user"], str(b.get("mode", ""))),
-    "/api/aios/correct": lambda b: _correct(b),
-    "/api/aios/correct/feedback": lambda b: _correct_feedback(b),
     "/api/aios/voice/transcribe": lambda b: _transcribe(b),
-    "/api/aios/voice/speak": lambda b: _speak(b),
     "/api/aios/bus/dispatch": lambda b: _bus_dispatch(b),
     "/api/aios/impact/check": lambda b: (aios_identity.resolve_principal(b["user"]), aios_ontology.background_check(b["user"]))[1],
     "/api/aios/index/sync": lambda b: _aios_sync(b),
@@ -512,6 +546,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda r: waypoint_client.handle_webhook(self.headers, r), raw)
         if path == "/webhooks/github":
             return self._run(lambda r: github_client.handle_webhook(self.headers, r), raw)
+        if path == "/webhooks/gitlab":
+            from backend.aios import notifications as aios_notifications
+
+            return self._run(lambda r: aios_notifications.from_gitlab_webhook(self.headers, r), raw)
         if path == "/webhooks/teams/actions":
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)
@@ -543,6 +581,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(503, {"error": str(e)})
         except github_client.GitHubError as e:
             self.send(502, {"error": str(e)})
+        except Exception as e:   # never a silent failure: full traceback in the server log, a clear message to the UI
+            import logging
+
+            logging.getLogger("cosmo.api").exception("unhandled error on %s", getattr(self, "path", "?").split("?")[0])
+            self.send(500, {"error": f"Something went wrong on the server ({type(e).__name__}). The details are in the backend log."})
 
     def _serve_file(self, url) -> None:
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -583,6 +626,19 @@ def main(host: str | None = None, port: int | None = None) -> None:
 
     threading.Thread(target=_auto_agent_loop, daemon=True, name="cosmochute-auto-agent").start()
     print(f"Company AI Agentic OS API running at http://{host}:{port}  ({get_config().runtime_mode})")
+    from backend.aios import notifications as aios_notifications
+
+    aios_notifications.poller()
+    import logging as _logging
+
+    if not _logging.getLogger().handlers:
+        _logging.basicConfig(level=_logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    try:
+        from backend.aios.cosmo_native import policy as _cosmo_native
+
+        _cosmo_native.ensure_trained_async()      # the built-in Cosmo model trains in seconds on first start
+    except Exception:
+        _logging.getLogger("cosmo.native").exception("could not start Cosmo model training")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 

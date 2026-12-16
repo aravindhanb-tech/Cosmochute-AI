@@ -24,7 +24,15 @@ def answer(actor_id: str, principal: Any, q: str, *, sources: list[str] | None =
 
     t0 = time.perf_counter()
     v_fn = index.live_verifier(actor_id) if verify == "live" else verify
-    hits = retrieve.hybrid(q, principal.ids, k=k, sources=sources, verify=v_fn)
+    ids = set(principal.ids)
+    try:                          # documents stored in WayPoint that this user can open there right now
+        from backend.aios import waypoint_docs
+
+        waypoint_docs.sync(actor_id)
+        ids |= waypoint_docs.visible_ids(actor_id)
+    except Exception:
+        pass
+    hits = retrieve.hybrid(q, ids, k=k, sources=sources, verify=v_fn)
     ok_conf = retrieve.confident(hits, q)
     cits: list[Citation] = []
     retrieved: dict[str, list[dict[str, str]]] = {}

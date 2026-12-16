@@ -33,12 +33,73 @@ def _denied(actor_id: str, team_space: str, resource: str, access_group: str) ->
     }
 
 
+def _inspect_local(actor_id: str, cite: str) -> dict[str, Any]:
+    """A document added in Cosmo: shown only when the document's own access list includes the signed-in user."""
+    from backend.aios import identity
+    from backend.aios.db import conn
+
+    ids = set(identity.resolve_principal(actor_id).ids)
+    with conn() as c:
+        rows = c.execute("select * from aios_chunks where source = 'local' and source_ref = ? order by section, chunk_seq",
+                         (cite,)).fetchall()
+    allowed = [r for r in rows if ids & set(json.loads(r["acl"] or "[]"))]
+    if not allowed:
+        append_audit(actor_id, "aios", "inspect_document", cite, "DENY", "not on the document's access list")
+        return {"allowed": False, "resource": cite, "reason": "This document is restricted and you are not on its access list.",
+                "fallback_owner": "the document owner"}
+    head = allowed[0]
+    append_audit(actor_id, "aios", "inspect_document", cite, "ALLOW", f"{len(allowed)} passage(s)")
+    return {
+        "allowed": True,
+        "kind": "document",
+        "doc_id": head["doc_id"],
+        "title": head["title"],
+        "revision": head["revision"],
+        "status": head["release_status"].title(),
+        "access_group": head["data_class"],
+        "highlighted_excerpt": "",
+        "highlight_terms": [],
+        "passages": [{"section": r["section"], "label": "", "text": r["text"]} for r in allowed],
+        "conflicts": [],
+        "related_cr": None,
+        "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": head["doc_id"]},
+    }
+
+
+def _inspect_waypoint_doc(actor_id: str, cite: str) -> dict[str, Any]:
+    """A document stored in WayPoint: shown only while the user can still open it in WayPoint."""
+    from backend.aios import waypoint_docs
+    from backend.aios.db import conn
+
+    visible = waypoint_docs.visible_ids(actor_id)
+    with conn() as c:
+        rows = c.execute("select * from aios_chunks where source = 'waypoint' and source_ref = ? order by section, chunk_seq",
+                         (cite,)).fetchall()
+    allowed = [r for r in rows if visible & set(json.loads(r["acl"] or "[]"))]
+    if not allowed:
+        append_audit(actor_id, "aios", "inspect_document", cite, "DENY", "not openable in WayPoint for this user")
+        return {"allowed": False, "resource": cite, "reason": "You can't open this document in WayPoint.",
+                "fallback_owner": "the WayPoint project owner"}
+    head = allowed[0]
+    append_audit(actor_id, "aios", "inspect_document", cite, "ALLOW", f"{len(allowed)} passage(s) from WayPoint")
+    return {
+        "allowed": True, "kind": "document", "doc_id": head["doc_id"], "title": head["title"], "revision": head["revision"],
+        "status": head["release_status"].title(), "access_group": head["data_class"], "highlighted_excerpt": "",
+        "highlight_terms": [], "passages": [{"section": r["section"], "label": "", "text": r["text"]} for r in allowed],
+        "conflicts": [], "related_cr": None, "preview": {"allowed": True, "mode": "parsed_excerpt", "doc_id": head["doc_id"]},
+    }
+
+
 def inspect_source(actor_id: str, cite: str) -> dict[str, Any]:
     """Resolve a cited source badge into Level 1 excerpts, Level 2 diffs, and Level 3 embed preview."""
     if cite.startswith(("m365:", "teams:")):
         from backend.connectors import m365_client
 
         return m365_client.inspect(actor_id, cite)
+    if cite.startswith("wpdoc:"):
+        return _inspect_waypoint_doc(actor_id, cite)
+    if cite.startswith("local:"):
+        return _inspect_local(actor_id, cite)
     ident = policy_gate.authorize(actor_id, "inspect_document", cite)
     groups = ident.groups
     params = list_tracked_parameters(groups)

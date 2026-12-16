@@ -75,6 +75,18 @@ export function ToolAppIcon({ id, size = 18 }: { id: string; size?: number }) {
       </svg>
     );
   }
+  if (id === "gitlab") {
+    // Neutral merge-request glyph for the GitLab connector.
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+        <rect x="2" y="2" width="20" height="20" rx="5" fill="#C2410C" />
+        <circle cx="8" cy="7" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <circle cx="8" cy="17" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <circle cx="16" cy="17" r="1.9" fill="none" stroke="#FFFFFF" strokeWidth="1.6" />
+        <path d="M8 8.9v6.2M16 15.1V10a3 3 0 0 0-3-3h-2.2" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
   if (id === "ai" || id === "shield") {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>

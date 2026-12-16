@@ -2515,13 +2515,24 @@ table.data-table th {
 }
 
 /* Voice input + corrected-prompt preview */
-.composer-tool-btn.active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .composer-tool-btn.listening { color: #fff; background: #dc2626; border-color: #dc2626; animation: mic-pulse 1.2s ease-in-out infinite; }
 .composer-tool-btn:disabled { opacity: 0.5; cursor: default; }
 @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35); } 50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
-.correction-preview { margin: 8px 10px 0; padding: 10px 12px; border: 1px solid var(--accent-border); background: var(--accent-soft);
-  border-radius: 12px; display: grid; gap: 8px; }
-.correction-preview .correction-text { font-size: 14px; line-height: 1.45; color: var(--ink); white-space: pre-wrap; }
-.correction-preview .claude-input { background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-.correction-preview .link-btn { background: none; border: 0; color: var(--muted); font-size: 11.5px; cursor: pointer; padding: 0; }
-.correction-preview .link-btn:hover { color: var(--ink); }
+
+/* Chat answers: real lists and paragraphs so wrapped lines stay aligned on any width */
+.answer-body { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; min-width: 0; }
+.answer-body .answer-p { margin: 0 0 8px; }
+.answer-body .answer-p:last-child, .answer-body .answer-list:last-child { margin-bottom: 0; }
+.answer-body .answer-list { margin: 2px 0 10px; padding-left: 20px; display: grid; gap: 3px; }
+.answer-body .answer-list li { padding-left: 2px; }
+.answer-body .answer-pre { margin: 6px 0 10px; padding: 10px 12px; border-radius: 8px; background: var(--surface-2, #f4f4f5);
+  font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre; }
+
+/* Narrow screens: the open drawer hides the chat behind it, so answer text never shows through cut mid-line */
+@media (max-width: 768px) {
+  .mobile-scrim { background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+}
+@media (max-width: 480px) {
+  .sidebar:not(.collapsed) { width: min(320px, 88vw); }
+}
+

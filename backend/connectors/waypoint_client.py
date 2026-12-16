@@ -56,6 +56,34 @@ def _api(method: str, path: str, body: dict[str, Any] | None = None, extra: dict
     return status, res
 
 
+def _api_as(actor_id: str, method: str, path: str, body: dict[str, Any] | None = None,
+            extra: dict[str, str] | None = None) -> tuple[int, Any]:
+    """As the signed-in user's own WayPoint account when they connected it, else the service account."""
+    from backend.connectors import waypoint_session
+
+    if actor_id and waypoint_session.connected(actor_id):
+        return waypoint_session.api(actor_id, method, path, body, extra)
+    return _api(method, path, body, extra)
+
+
+def find_requirement_as_user(actor_id: str, req_id: str) -> dict[str, Any] | None:
+    """Search every project WayPoint shows this user (their own WayPoint access) for a requirement id."""
+    from backend.connectors import waypoint_session
+
+    status, projects = waypoint_session.api(actor_id, "GET", "/projects")
+    if status != 200 or not isinstance(projects, list):
+        return None
+    for p in projects:
+        pid = str(p.get("id"))
+        s2, reqs = waypoint_session.api(actor_id, "GET", f"/projects/{pid}/requirements")
+        if s2 != 200 or not isinstance(reqs, list):
+            continue
+        hit = next((r for r in _flatten(reqs) if str(r.get("req_id", "")).upper() == req_id.upper()), None)
+        if hit:
+            return {**hit, "access_group": _project_group(pid), "waypoint_project_id": pid, "project_name": p.get("name", "")}
+    return None
+
+
 def _project_map() -> dict[str, str]:
     """WAYPOINT_PROJECT_MAP='ALIAS=<uuid>,ALIAS2=<uuid>' -> {alias: uuid}."""
     out: dict[str, str] = {}
@@ -145,7 +173,8 @@ def create_crn(
     if cfg.waypoint_api_live:
         key = idempotency_key("waypoint_crn", project_id, requirement_id, change_type, reason[:64])
         pid = _resolve_project(project_id)
-        status, res = _api(
+        status, res = _api_as(
+            actor_id,
             "POST",
             f"/projects/{pid}/change-requests",
             body={"requirement_id": requirement_id, "change_type": change_type, "reason": reason},

@@ -344,14 +344,19 @@ def _cross_check(ctx: Ctx, text: str) -> dict[str, Any]:
     reqs, specs, denied = [], [], []
     for rid in ids["requirements"][:6]:
         rec = None
+        from backend.connectors import waypoint_session
+
+        as_user = waypoint_session.connected(ctx.actor_id)
         try:
-            rec = waypoint_client.get_requirement(rid, ctx.actor_id)
+            rec = (waypoint_client.find_requirement_as_user(ctx.actor_id, rid) if as_user
+                   else waypoint_client.get_requirement(rid, ctx.actor_id))
         except PermissionError:
             denied.append(rid)
             continue
         except Exception:
             rec = None
-        rec_acl = acl_mod.waypoint_project_acl(str((rec or {}).get("waypoint_project_id") or "")) if rec else []
+        rec_acl = (list(ctx.principal.ids) if as_user else
+                   acl_mod.waypoint_project_acl(str((rec or {}).get("waypoint_project_id") or ""))) if rec else []
         if rec and not visible(rec_acl, ctx.principal.ids):
             denied.append(rid)  # not a member of that WayPoint project (or membership not verifiable)
             continue
@@ -370,6 +375,37 @@ def _cross_check(ctx: Ctx, text: str) -> dict[str, Any]:
         for t, objs in ontology.impact_summary(f"req:{rid}", ctx.principal.ids).items():
             links += [{"via": rid, "type": t, "ref": o["external_ref"], "title": o["title"], "status": o["status"]} for o in objs[:5]]
     return {"ids": ids, "requirements": reqs, "specs": specs, "thread": links, "denied": denied}
+
+
+def github_list_repos(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """Repositories the connected GitHub token can access, optionally filtered by name / owner / visibility."""
+    from backend.connectors import github_client as gh
+
+    try:
+        res = gh.list_repos()
+    except gh.GitHubNotConfigured as e:
+        raise Skipped(f"GitHub isn't connected: {e}. Add a GitHub token under Connect tools.")
+    except gh.GitHubError as e:
+        why = {401: "GitHub rejected the token (HTTP 401): it is expired, revoked or wrong",
+               403: "GitHub refused the request (HTTP 403): the token lacks repository access or hit a rate limit",
+               0: "GitHub could not be reached"}.get(e.status, f"GitHub returned an error ({e})")
+        raise Skipped(why + ".")
+    repos = res["repos"]
+    name = str(args.get("name") or args.get("query") or "").lower().strip()
+    owner = str(args.get("owner") or "").lower().strip()
+    vis = str(args.get("visibility") or "").lower()
+    if name:
+        repos = [r for r in repos if name in r["full_name"].lower() or name in r["description"].lower()]
+    if owner:
+        repos = [r for r in repos if r["owner"].lower() == owner]
+    if vis in ("private", "public"):
+        repos = [r for r in repos if r["private"] == (vis == "private")]
+    if not args.get("include_archived", True):
+        repos = [r for r in repos if not r["archived"]]
+    append_audit(ctx.principal.audit_id, "aios", "read:github_repos", "github:repos", "ALLOW", f"{len(repos)} repo(s)")
+    return {"repos": repos[: int(args.get("limit") or 50)], "total": len(repos), "all_total": res["total"],
+            "filter": {k: v for k, v in {"name": name, "owner": owner, "visibility": vis}.items() if v},
+            "errors": res["errors"]}
 
 
 def github_list_prs(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
@@ -492,9 +528,23 @@ def _propose_fix(ctx: Ctx, title: str, evidence: untrusted.Untrusted, files: lis
 def waypoint_requirement(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     from backend.connectors import waypoint_client
 
+    from backend.connectors import waypoint_session
+
     rid = str(args["req_id"]).upper()
-    rec = waypoint_client.get_requirement(rid, ctx.actor_id)
-    rec_acl = acl_mod.waypoint_project_acl(str((rec or {}).get("waypoint_project_id") or "")) if rec else []
+    as_user = waypoint_session.connected(ctx.actor_id)
+    if as_user:          # the user's own WayPoint account: WayPoint decides what they can read
+        try:
+            rec = waypoint_client.find_requirement_as_user(ctx.actor_id, rid)
+        except waypoint_session.NotSignedIn as e:
+            raise Skipped(str(e)) from e
+        rec_acl = list(ctx.principal.ids) if rec else []
+    else:
+        rec = waypoint_client.get_requirement(rid, ctx.actor_id)
+        rec_acl = acl_mod.waypoint_project_acl(str((rec or {}).get("waypoint_project_id") or "")) if rec else []
+        if rec and not (acl_mod.waypoint_membership() or {}).get("ok"):
+            from backend.aios.waypoint_tools import SIGN_IN
+
+            raise Skipped(SIGN_IN)
     if rec and not visible(rec_acl, ctx.principal.ids):
         raise PermissionError(f"WayPoint doesn't list your account as a member of the project that holds {rid} "
                               "(or membership couldn't be verified).")

@@ -43,7 +43,6 @@ import {
 import { AskAndPlanConsole } from "./AskAndPlanConsole";
 import { ConnectedAppsView } from "./ConnectedAppsView";
 import { MemoryConsent } from "./LiveToolsPanel";
-import { VoicePrefs } from "./VoiceControls";
 import { SignInPage } from "./SignInPage";
 
 function roleInitials(nameOrRole: string): string {
@@ -62,6 +61,10 @@ const HISTORY_BUCKETS = [
 ] as const;
 
 type HistoryBucket = (typeof HISTORY_BUCKETS)[number];
+export type LiveNotification = {
+  id: string; kind: "meeting" | "document" | "mention" | "git"; source: string; title: string; detail: string;
+  url?: string; join_url?: string; prompt?: string; at?: string; urgent?: boolean;
+};
 
 function chatTimeBucket(ts?: string): HistoryBucket {
   if (!ts) return "Last 1 hour";
@@ -130,6 +133,7 @@ export function MissionControlApp() {
   const [notifRefreshing, setNotifRefreshing] = useState(false);
   const [eventsFeed, setEventsFeed] = useState<{ time: string; channel: string; text: string }[]>([]);
   const [seenNotifIds, setSeenNotifIds] = useState<string[]>([]);
+  const [liveNotifs, setLiveNotifs] = useState<LiveNotification[]>([]);
   const [drawerNewIds, setDrawerNewIds] = useState<string[]>([]);
 
   const accountRef = useRef<HTMLDivElement | null>(null);
@@ -497,6 +501,24 @@ export function MissionControlApp() {
     setMenuSessionId(null);
   }
 
+  // Live notifications: declared before any early return so hook order never changes.
+  async function loadLiveNotifs(force = false) {
+    if (!sessionUser) return;
+    try {
+      const r = await apiGet<{ items: LiveNotification[] }>(`/api/aios/notifications${force ? "?refresh=1" : ""}`, sessionUser.user_id);
+      setLiveNotifs(r.items || []);
+    } catch {
+      /* a source that can't be read is skipped; keep the last feed */
+    }
+  }
+
+  useEffect(() => {
+    if (!sessionUser) return;
+    void loadLiveNotifs();
+    const t = window.setInterval(() => void loadLiveNotifs(), 60_000);
+    return () => window.clearInterval(t);
+  }, [sessionUser?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!authChecked) {
     return (
       <div className="signin-wrap" style={{ alignItems: "center", justifyContent: "center" }}>
@@ -533,67 +555,23 @@ export function MissionControlApp() {
   const seenSet = new Set(seenNotifIds);
   const drawerNewSet = new Set(drawerNewIds);
 
-  const notificationsList: NotificationEntry[] = [
-    ...(briefing?.action_items || []).map((it) => ({
-      id: `act-${it.id}`,
-      category: "assigned" as const,
-      toolId: it.tool_id,
-      badge: "Assigned Review",
-      tone: (it.severity === "ok" ? "ok" : "warn") as "ok" | "warn",
-      title: it.title,
-      detail: it.detail,
-      time: "Needs attention",
-      prompt: it.chat_prompt || `Summarize details and review options for ${it.title}`,
-    })),
-    ...teamsMessages
-      .filter((m) => myHandle && (m.mentions || []).some((mn) => mn.toLowerCase() === myHandle))
-      .map((m) => ({
-        id: `tmsg-${m.msg_id}`,
-        category: "assigned" as const,
-        toolId: "teams",
-        badge: `${m.channel}`,
-        tone: "warn" as const,
-        title: `${m.sender_handle} mentioned you`,
-        detail: m.text,
-        time: m.timestamp,
-        prompt: `Review this Microsoft Teams message from ${m.sender_name} (${m.channel}): ${m.text}`,
-      })),
-    ...teamsCards
-      .filter((c) => c.target_role === actor.user_id && c.status !== "Released")
-      .map((c) => ({
-        id: `tm-${c.card_id}`,
-        category: "assigned" as const,
-        toolId: "teams",
-        badge: "Teams Alert",
-        tone: "warn" as const,
-        title: c.title,
-        detail: c.summary,
-        time: c.created_at,
-        prompt: `Explain this Microsoft Teams update and required action: ${c.title} — ${c.summary}`,
-      })),
-    ...(briefing?.completed_tasks || []).map((tk) => ({
-      id: `done-${tk.id}`,
-      category: "auto" as const,
-      toolId: tk.tool_id,
-      badge: tk.badge,
-      tone: "ok" as const,
-      title: tk.title,
-      detail: tk.detail,
-      time: "Auto check",
-      prompt: tk.chat_prompt || `Explain what was completed for "${tk.title}": ${tk.detail}`,
-    })),
-    ...eventsFeed.map((ev) => ({
-      id: `ev-${ev.time}-${ev.channel}-${ev.text.slice(0, 32)}`,
-      category: "auto" as const,
-      toolId: ev.channel === "teams" ? "teams" : ev.channel === "waypoint" ? "waypoint" : ev.channel === "github" ? "github" : "ai",
-      badge: ev.channel.toUpperCase(),
-      tone: "neutral" as const,
-      title: ev.text,
-      detail: "Live workspace event",
-      time: ev.time,
-      prompt: `Summarize recent activity and impact for: ${ev.text}`,
-    })),
-  ];
+  // Live feed from the person's own sources: imminent meetings, released documents, Teams mentions, PR/MR/CI updates.
+  const notificationsList: NotificationEntry[] = liveNotifs.map((n) => {
+    const assigned = n.kind === "meeting" || n.kind === "mention" || /review requested|assigned/i.test(n.detail || "");
+    return {
+      id: n.id,
+      category: assigned ? ("assigned" as const) : ("auto" as const),
+      toolId: n.source === "SharePoint" ? "m365" : n.source === "GitLab" ? "gitlab" : n.source === "GitHub" ? "github"
+        : n.source === "WayPoint" ? "waypoint" : "teams",
+      badge: n.kind === "meeting" ? (n.detail.startsWith("In progress") ? "Now" : "Soon") : n.kind === "document" ? "Released"
+        : n.kind === "mention" ? "Mention" : n.source,
+      tone: (n.kind === "meeting" || /fail/i.test(n.title) ? "warn" : n.kind === "document" ? "ok" : "neutral") as "ok" | "warn" | "neutral",
+      title: n.title,
+      detail: n.detail,
+      time: n.at || "",
+      prompt: n.prompt || `Tell me about ${n.title}`,
+    };
+  });
 
   const unseenCount = notificationsList.filter((n) => !seenSet.has(n.id)).length;
   const assignedNotifsCount = notificationsList.filter((n) => n.category === "assigned").length;
@@ -640,11 +618,7 @@ export function MissionControlApp() {
   async function triggerHourlyRefresh() {
     setNotifRefreshing(true);
     try {
-      await apiPost("/api/critic/trigger", {
-        user: actor.user_id,
-        trigger_type: "eventbridge_cron",
-      });
-      await refresh(actor.user_id);
+      await loadLiveNotifs(true);
     } finally {
       setNotifRefreshing(false);
     }
@@ -977,6 +951,7 @@ export function MissionControlApp() {
               messages={currentMessages}
               sessions={sessions}
               splitSessionId={splitSessionId}
+              sessionId={activeSessionId}
               onSplitSessionChange={(sid) => setSplitSessionId(sid)}
               tools={tools}
               briefing={briefing}
@@ -1058,19 +1033,19 @@ export function MissionControlApp() {
             {/* Hourly Performance & Autonomy Summary Strip */}
             <div className="notif-perf-card">
               <div className="between" style={{ gap: 8, marginBottom: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 700 }}>Assistant Performance &amp; Hourly Sync</span>
+                <span style={{ fontSize: 12, fontWeight: 700 }}>Live updates from your apps</span>
                 <button
                   type="button"
                   className="filter-pill active"
                   disabled={notifRefreshing}
                   onClick={triggerHourlyRefresh}
                 >
-                  {notifRefreshing ? "Checking..." : "Run live check"}
+                  {notifRefreshing ? "Checking..." : "Check now"}
                 </button>
               </div>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                 <span className="badge ok">{unseenCount} unread</span>
-                <span className="badge">{assignedNotifsCount} assigned</span>
+                <span className="badge">{assignedNotifsCount} for you</span>
                 <span className="badge">{coreToolsConnected} synced apps</span>
               </div>
             </div>
@@ -1080,8 +1055,8 @@ export function MissionControlApp() {
               {(
                 [
                   { id: "all", label: `All (${notificationsList.length})` },
-                  { id: "assigned", label: `Assigned to Me (${assignedNotifsCount})` },
-                  { id: "auto", label: `Hourly & Auto (${notificationsList.length - assignedNotifsCount})` },
+                  { id: "assigned", label: `For you (${assignedNotifsCount})` },
+                  { id: "auto", label: `Updates (${notificationsList.length - assignedNotifsCount})` },
                 ] as const
               ).map((f) => (
                 <button
@@ -1312,8 +1287,6 @@ export function MissionControlApp() {
 
             {settingsTab === "assistant" && (
               <div style={{ display: "grid", gap: 12, padding: "14px 16px", border: "1px solid var(--line)", borderRadius: 12 }}>
-                <VoicePrefs />
-                <div style={{ height: 18 }} />
                 <MemoryConsent user={actor.user_id} />
               </div>
             )}

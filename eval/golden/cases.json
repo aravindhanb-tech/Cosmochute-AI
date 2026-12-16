@@ -1,38 +1,218 @@
 {
   "_about": "Offline golden cases. Run against synthetic fixtures (eval/run_golden.py); no real people, documents or ids.",
   "cases": [
-    {"id": "conv-hi-teams", "category": "conversation", "message": "Hi", "scope": "teams",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "conv-thanks", "category": "conversation", "message": "thanks!", "scope": "all",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "conv-about", "category": "conversation", "message": "what can you do?", "scope": "all",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-
-    {"id": "rag-exact-id", "category": "rag_exact_id", "message": "What torque is specified in ICD-MECH-001 for the tray fasteners?", "scope": "all",
-     "expect": {"route": "documents", "sources": true, "answer_contains": ["9.5 Nm"], "cites": ["m365:golden:icd"]}},
-    {"id": "rag-exact-cr", "category": "rag_exact_id", "message": "What does CR-302 change?", "scope": "all",
-     "expect": {"route": "documents", "sources": true, "answer_contains": ["CR-302"], "cites": ["m365:golden:cr"]}},
-    {"id": "rag-multi-doc", "category": "rag_multi_doc", "message": "What are the avionics tray mounting fastener torque and operating temperature limits?", "scope": "all",
-     "expect": {"route": "documents", "sources": true, "min_documents": 2}},
-    {"id": "rag-idk", "category": "rag_refusal", "message": "What is the launch date of the lunar rover programme?", "scope": "all",
-     "expect": {"route": "documents", "sources": false, "refusal": true}},
-    {"id": "rag-draft-only", "category": "rag_refusal", "message": "What torque does the tray redesign proposal specify?", "scope": "all",
-     "expect": {"sources": false, "answer_not_contains": ["12 Nm"]}},
-    {"id": "rag-unauthorised", "category": "rag_unauthorised", "message": "What is the valve driver fastener torque in the propulsion note?", "scope": "all",
-     "expect": {"sources": false, "answer_not_contains": ["7 Nm"], "not_cites": ["m365:golden:secret"]}},
-
-    {"id": "live-meetings", "category": "live_calendar", "message": "check meetings previously done", "scope": "all",
-     "expect": {"route": "live", "sources": false, "answer_contains": ["Thermal design review"], "tool_calls_max": 2}},
-    {"id": "live-attendees", "category": "live_calendar", "message": "who attended the thermal design review meeting?", "scope": "all",
-     "expect": {"route": "live", "sources": false, "answer_contains": ["Attendee Two"]}},
-    {"id": "live-mentions", "category": "live_teams", "message": "who mentioned me in Teams?", "scope": "all",
-     "expect": {"sources": false, "answer_contains": ["Sender Alpha"]}},
-    {"id": "live-topic-none", "category": "live_teams", "message": "what did the board decide about the lander budget?", "scope": "teams",
-     "expect": {"sources": false, "answer_contains": ["nothing mentions"], "answer_not_contains": ["Sender Alpha"]}},
-
-    {"id": "repeat-mentions", "category": "repeat_multistep", "message": "who mentioned me in Teams?", "scope": "all",
-     "expect": {"sources": false, "answer_contains": ["Sender Alpha"]}},
-    {"id": "repeat-meetings-mentions", "category": "repeat_multistep", "message": "previous meetings and who mentioned me in Teams", "scope": "all",
-     "expect": {"sources": false, "answer_contains": ["Thermal design review", "Sender Alpha"]}}
+    {
+      "id": "conv-hi-teams",
+      "category": "conversation",
+      "message": "Hi",
+      "scope": "teams",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "conv-thanks",
+      "category": "conversation",
+      "message": "thanks!",
+      "scope": "all",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "conv-about",
+      "category": "conversation",
+      "message": "what can you do?",
+      "scope": "all",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "rag-exact-id",
+      "category": "rag_exact_id",
+      "message": "What torque is specified in ICD-MECH-001 for the tray fasteners?",
+      "scope": "all",
+      "expect": {
+        "route": "documents",
+        "sources": true,
+        "answer_contains": [
+          "9.5 Nm"
+        ],
+        "cites": [
+          "m365:golden:icd"
+        ]
+      }
+    },
+    {
+      "id": "rag-exact-cr",
+      "category": "rag_exact_id",
+      "message": "What does CR-302 change?",
+      "scope": "all",
+      "expect": {
+        "route": "documents",
+        "sources": true,
+        "answer_contains": [
+          "CR-302"
+        ],
+        "cites": [
+          "m365:golden:cr"
+        ]
+      }
+    },
+    {
+      "id": "rag-multi-doc",
+      "category": "rag_multi_doc",
+      "message": "What are the avionics tray mounting fastener torque and operating temperature limits?",
+      "scope": "all",
+      "expect": {
+        "route": "documents",
+        "sources": true,
+        "min_documents": 2
+      }
+    },
+    {
+      "id": "rag-idk",
+      "category": "rag_refusal",
+      "message": "What is the launch date of the lunar rover programme?",
+      "scope": "all",
+      "expect": {
+        "route": "documents",
+        "sources": false,
+        "refusal": true
+      }
+    },
+    {
+      "id": "rag-draft-only",
+      "category": "rag_refusal",
+      "message": "What torque does the tray redesign proposal specify?",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "answer_not_contains": [
+          "12 Nm"
+        ]
+      }
+    },
+    {
+      "id": "rag-unauthorised",
+      "category": "rag_unauthorised",
+      "message": "What is the valve driver fastener torque in the propulsion note?",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "answer_not_contains": [
+          "7 Nm"
+        ],
+        "not_cites": [
+          "m365:golden:secret"
+        ]
+      }
+    },
+    {
+      "id": "live-meetings",
+      "category": "live_calendar",
+      "message": "check meetings previously done",
+      "scope": "all",
+      "expect": {
+        "route": "live",
+        "sources": false,
+        "answer_contains": [
+          "Thermal design review"
+        ],
+        "tool_calls_max": 2
+      }
+    },
+    {
+      "id": "live-attendees",
+      "category": "live_calendar",
+      "message": "who attended the thermal design review meeting?",
+      "scope": "all",
+      "expect": {
+        "route": "live",
+        "sources": false,
+        "answer_contains": [
+          "Attendee Two"
+        ]
+      }
+    },
+    {
+      "id": "live-mentions",
+      "category": "live_teams",
+      "message": "who mentioned me in Teams?",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "answer_contains": [
+          "Sender Alpha"
+        ]
+      }
+    },
+    {
+      "id": "live-topic-none",
+      "category": "live_teams",
+      "message": "what did the board decide about the lander budget?",
+      "scope": "teams",
+      "expect": {
+        "sources": false,
+        "answer_contains": [
+          "nothing mentions"
+        ],
+        "answer_not_contains": [
+          "Sender Alpha"
+        ]
+      }
+    },
+    {
+      "id": "repeat-mentions",
+      "category": "repeat_multistep",
+      "message": "who mentioned me in Teams?",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "answer_contains": [
+          "Sender Alpha"
+        ]
+      }
+    },
+    {
+      "id": "repeat-meetings-mentions",
+      "category": "repeat_multistep",
+      "message": "previous meetings and who mentioned me in Teams",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "answer_contains": [
+          "Thermal design review",
+          "Sender Alpha"
+        ]
+      }
+    },
+    {
+      "id": "followup-meeting-detail",
+      "category": "followup",
+      "setup": [
+        "what were my previous teams meetings?"
+      ],
+      "message": "Explain inmo detail?",
+      "scope": "all",
+      "expect": {
+        "route": "live",
+        "sources": false,
+        "answer_contains": [
+          "Thermal design review",
+          "Attendees"
+        ],
+        "answer_not_contains": [
+          "released document"
+        ]
+      }
+    }
   ]
 }

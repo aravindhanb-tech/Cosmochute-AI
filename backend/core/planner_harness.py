@@ -47,7 +47,7 @@ DRAFT_ACTION_RE = re.compile(
     re.I,
 )
 TOOL_MENTION_PREFIX_RE = re.compile(
-    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(git\s*hub)|(all(?:\s+tools)?))\b[\s,:-]*",
+    r"^\s*@(?:(microsoft\s*365|m365|sharepoint|word)|(microsoft\s*teams|teams)|(waypoint)|(git\s*hub)|(all(?:\s+tools)?)|(git\s*lab))\b[\s,:-]*",
     re.I,
 )
 TOOL_SCOPE_LABELS = {
@@ -55,6 +55,7 @@ TOOL_SCOPE_LABELS = {
     "teams": "Microsoft Teams",
     "waypoint": "WayPoint",
     "github": "GitHub",
+    "gitlab": "GitLab",
     "all": "All connected tools",
 }
 
@@ -118,6 +119,8 @@ def _resolve_tool_scope(question: str, tool_scope: str) -> tuple[str, str]:
             scope = "github"
         elif m.group(5):
             scope = "all"
+        elif m.group(6):
+            scope = "gitlab"
         clean_q = clean_q[m.end():].strip() or f"Summarize current status and recent updates in {TOOL_SCOPE_LABELS[scope]}"
     return scope, clean_q
 

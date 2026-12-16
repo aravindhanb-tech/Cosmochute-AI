@@ -299,17 +299,6 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 {children?.items.map((f) =>
                   fileRow(f, () => browse([...path, { drive_id: f.drive_id || path[path.length - 1].drive_id, item_id: f.id, name: f.name }]))
                 )}
-                <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap", fontSize: 12, borderTop: "1px solid var(--line, #eee)", paddingTop: 8 }}>
-                  <b>Upload here</b>
-                  <input type="file" onChange={(e) => setUpFile(e.target.files?.[0] || null)} style={{ fontSize: 12 }} />
-                  <label className="row" style={{ gap: 4 }}>
-                    <input type="checkbox" checked={upReplace} onChange={(e) => setUpReplace(e.target.checked)} /> replace if it exists
-                  </label>
-                  <ActionButton catalog={catalog} action="sharepoint.upload_file" onClick={uploadToCurrentFolder}>
-                    Preview upload
-                  </ActionButton>
-                  {upErr && <span className="badge bad">{upErr}</span>}
-                </div>
               </div>
             )}
           </>
@@ -354,22 +343,6 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 <Skip text={chanFiles?.skipped} />
                 {chanFiles && !chanFiles.skipped && chanFiles.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files.</div>}
                 {chanFiles?.items.slice(0, 15).map((f) => fileRow(f))}
-                <div style={{ fontWeight: 600, fontSize: 12, margin: "10px 0 4px" }}>Post to # {channel.name}</div>
-                <textarea
-                  value={postText}
-                  onChange={(e) => setPostText(e.target.value)}
-                  placeholder="Write a message to the channel (posted as you)..."
-                  style={{ width: "100%", minHeight: 60, fontSize: 12.5, padding: 6, borderRadius: 8, border: "1px solid var(--line, #ddd)", background: "transparent", color: "inherit", boxSizing: "border-box" }}
-                />
-                <div style={{ marginTop: 4 }}>
-                  <ActionButton
-                    catalog={catalog}
-                    action="teams.post_message"
-                    onClick={() => setRequest({ action: "teams.post_message", params: { team_id: channel.team_id, channel_id: channel.id, text: postText } })}
-                  >
-                    Preview post
-                  </ActionButton>
-                </div>
                 <div style={{ fontWeight: 600, fontSize: 12, margin: "10px 0 4px" }}>Recent messages</div>
                 {!chanMsgs && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
                 <Skip text={chanMsgs?.skipped} />

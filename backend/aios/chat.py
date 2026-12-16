@@ -19,10 +19,18 @@ from backend.aios.identity import IdentityDenied
 U = untrusted.USER_INTENT
 _N = r"#?\s*(\d{1,7})"
 
+MS_READ_ONLY = ("Microsoft Teams and SharePoint are read-only for Cosmo: I can read your chats, channels, meetings and files, "
+                "but I don't post or change anything there. The one exception is booking a meeting on your calendar, "
+                "which you review and approve first.")
+
 INTENTS: list[tuple[str, re.Pattern[str]]] = [
+    ("merge_mr", re.compile(r"\bmerge\s+(?:the\s+)?(?:gitlab\s+)?(?:mr|merge\s*request)\s*!?\s*(\d{1,7})", re.I)),
     ("merge_pr", re.compile(rf"\bmerge\s+(?:the\s+)?(?:pr|pull\s*request)\s*{_N}", re.I)),
     ("approve_cr", re.compile(r"\bapprove\s+(?:the\s+)?(?:change\s*request\s+|cr\s+)?((?:CR|CRN)-[\w-]+)", re.I)),
+    ("book_meeting", re.compile(r"\b(?:book|schedule|set\s*up|arrange|create|organi[sz]e|send\s+(?:an?\s+)?invite)\b.{0,30}\b"
+                                r"(?:meeting|call|sync|catch[\s-]?up|1:1|one[\s-]on[\s-]one|session|invite|invitation|teams\s+call)\b", re.I)),
     ("post_teams", re.compile(r"\bpost\b.*\b(?:to|in)\b.*\bteams\b.*\bchannel\b", re.I)),
+    ("draft_fix_mr", re.compile(r"\b(?:draft|raise|open|create|stage)\b.{0,30}\b(?:fix\s+)?(?:draft\s+)?(?:mr|merge\s*request)\b", re.I)),
     ("draft_fix_pr", re.compile(r"\b(?:draft|raise|open|create|stage)\b.{0,30}\b(?:fix\s+)?(?:draft\s+)?(?:pr|pull\s*request)\b", re.I)),
     ("draft_cr", re.compile(r"\b(?:draft|prepare|propose)\b.{0,30}\b(?:cr|change\s*request)\b", re.I)),
     ("prepare_card", re.compile(r"\b(?:prepare|draft)\b.{0,30}\b(?:teams\s+)?(?:summary\s+)?card\b", re.I)),
@@ -317,6 +325,28 @@ def _dispatch(actor_id: str, intent: str, m: re.Match | None, q: str, extra: dic
         return _resp("\n".join(lines), "GitHub", t0, cards=_cards(r["cross_check"]["specs"], "m365", "SharePoint"),
                      os_action=_gate_action(out, f"Draft PR #{r['pr']['number']} staged"))
 
+    if intent == "draft_fix_mr":
+        edits = extra.get("edits") or [{"path": p.strip(), "content": c} for p, c in _FENCE.findall(q)]
+        ref = re.search(r"#\s*(\d+)", q)
+        title = re.search(r"\btitle[d]?\s*[:=]\s*[\"“]?([^\"”\n]{4,120})", q, re.I)
+        if not edits:
+            raise ValueError("Tell me the file changes for the fix (a fenced block per file: ```path/to/file ...```), and I'll open a "
+                             "draft merge request on a cosmo-fix/* branch.")
+        out = inv("gitlab.draft_fix_mr", {"edits": edits, "ref_number": int(ref.group(1)) if ref else None,
+                                          "title": title.group(1) if title else None, "body": extra.get("body", "")})
+        r = out["result"]
+        if out["status"] == "blocked":
+            return _resp(f"Draft not created: {r['blocked']}", "GitLab", t0, os_action=_gate_action(out, "Draft blocked"))
+        lines = [f"**Draft MR [!{r['mr']['number']}]({r['mr']['url']}) opened** from `{r['mr']['branch']}`. Nothing was merged.", r["note"]]
+        lines += _fmt_xc(r["cross_check"])
+        return _resp("\n".join(lines), "GitLab", t0, os_action=_gate_action(out, f"Draft MR !{r['mr']['number']} staged"))
+
+    if intent == "merge_mr":
+        n = int(m.group(1))
+        method = "merge" if re.search(r"\b(no squash|merge commit)\b", q, re.I) else "squash"
+        out = inv("gitlab.merge_mr", {"number": n, "method": method})
+        return _write_resp(out, "GitLab", t0)
+
     if intent == "draft_cr":
         rid = re.search(r"\b(REQ-\d{3,}|[A-Z]{2,6}-[A-Z]{2,6}-\d{3,})\b", q)
         reason = re.sub(r"^.*?\b(?:because|to|so that)\b", "", q, flags=re.I).strip() if re.search(r"\b(because|to|so that)\b", q, re.I) else ""
@@ -328,10 +358,8 @@ def _dispatch(actor_id: str, intent: str, m: re.Match | None, q: str, extra: dic
             lines.append(f"- Impacted {t}: " + ", ".join(o["external_ref"] for o in objs[:8]))
         return _resp("\n".join(lines), "WayPoint", t0, os_action=_gate_action(out, f"Drafted {cr['cr_id']}"))
 
-    if intent == "prepare_card":
-        lines = extra.get("lines") or [ln.strip("-• ") for ln in q.splitlines()[1:] if ln.strip()]
-        out = inv("teams.prepare_card", {"title": extra.get("title") or "Summary", "lines": lines})
-        return _resp(out["result"]["note"], "Microsoft Teams", t0, os_action=_gate_action(out, "Prepared Teams card"))
+    if intent in ("prepare_card", "post_teams"):
+        return _resp(MS_READ_ONLY, "Microsoft Teams", t0, mode="read_only")
 
     if intent == "merge_pr":
         n = int(m.group(1))
@@ -343,11 +371,6 @@ def _dispatch(actor_id: str, intent: str, m: re.Match | None, q: str, extra: dic
         out = inv("waypoint.approve_cr", {"cr_id": m.group(1).upper()})
         return _write_resp(out, "WayPoint", t0)
 
-    if intent == "post_teams":
-        if not (extra.get("team_id") and extra.get("channel_id")):
-            raise ValueError("Pick the team and channel in the Teams panel, then post from there; I'll stage it for your approval.")
-        out = inv("teams.post_channel_update", {"team_id": extra["team_id"], "channel_id": extra["channel_id"], "text": extra.get("text") or q})
-        return _write_resp(out, "Microsoft Teams", t0)
 
     if intent == "sync":
         principal = identity.resolve_principal(actor_id)
@@ -390,7 +413,7 @@ def _write_resp(out: dict[str, Any], tool_label: str, t0: float) -> dict[str, An
     elif out["status"] == "already_committed":
         text = f"**{a.get('title')}** was already committed (idempotency key `{a.get('idem_key', '')[:16]}`)."
     else:
-        text = (f"**{a.get('title')}** is a WRITE action, so nothing has happened yet.\n\n"
-                "Step 1: **Inspect diff**. Step 2: **Approve & commit**. Both buttons are on the card below; "
-                f"the approval expires in {a.get('expires_in', 0) // 60} min.")
+        text = (f"**{a.get('title')}** changes things for real, so nothing has happened yet.\n\n"
+                "Review the changes on the card below, then approve. "
+                f"The request expires in {a.get('expires_in', 0) // 60} min.")
     return _resp(text, tool_label, t0, os_action=_gate_action(out, f"Review and approve: {a.get('title')}"))

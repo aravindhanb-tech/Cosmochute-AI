@@ -27,7 +27,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from backend.aios import identity, m365_tools as M, untrusted, workflows
+from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, waypoint_tools as WP, workflows
+from backend.aios import m365_people as MP, waypoint_docs as WD
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -66,6 +67,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "with their response, join link.", M.calendar_meetings,
          schema=_obj({"when": "string", "start": "string", "end": "string", "days_back": "integer", "days_ahead": "integer",
                       "query": "string", "person": "string", "booked_by_others": "boolean"})),
+    Tool("calendar.meeting_detail", Tier.READ, "calendar",
+         "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
+         "meeting chat. Use the meeting's ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
+         schema=_obj({"ref": "string", "query": "string", "start": "string"})),
     Tool("teams.mentions", Tier.READ, "teams",
          "Who @mentioned you (matched on your Entra id) in Teams chats, meeting chats and channels: sender, where, when, snippet.",
          M.teams_mentions, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string", "channel": "string"})),
@@ -75,6 +80,20 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
                                          "channel": "string", "chat": "string"})),
     Tool("teams.directory", Tier.READ, "teams", "Teams you belong to and their channels.", M.teams_directory,
          schema=_obj({})),
+    Tool("teams.chats", Tier.READ, "teams",
+         "Your Teams chats and group chats: name, type, every member, member count and the latest post; filter by name or "
+         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours.", MP.teams_chats,
+         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer"})),
+    Tool("teams.members", Tier.READ, "teams",
+         "Exact member list and member count of a chat, a team or a channel, by name.", MP.teams_members,
+         schema=_obj({"name": "string", "chat": "string", "team": "string", "channel": "string"})),
+    Tool("people.find", Tier.READ, "microsoft",
+         "Find a colleague by name or email (company directory when permitted, else people you share chats and meetings with).",
+         MP.people_find, schema=_obj({"name": "string"}, ["name"])),
+    Tool("calendar.free_busy", Tier.READ, "calendar",
+         "When named people (and you) are busy, and the open slots you share, for a day or the next days.",
+         MP.calendar_free_busy, schema=_obj({"people": "array", "day": "string", "start": "string", "end": "string",
+                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer"})),
     Tool("access.scopes", Tier.READ, "microsoft",
          "Microsoft Graph permissions on your live token and which tools they unlock or block.", M.access_scopes, schema=_obj({})),
     Tool("teams.activity", Tier.READ, "teams", "Who messaged or @mentioned you in Teams (chats and channels).",
@@ -85,6 +104,9 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.sharepoint_brief, schema=_obj({"cite": "string", "url": "string", "query": "string", "focus": "string"})),
     Tool("index.answer", Tier.READ, "index", "Answer only from released, permitted, indexed sources (refuses otherwise).",
          W.released_answer, schema=_obj({"question": "string"}, ["question"])),
+    Tool("github.list_repos", Tier.READ, "github",
+         "Repositories the connected GitHub token can access (count, names, visibility, last push); optional name/owner/visibility filter.",
+         W.github_list_repos, schema=_obj({"name": "string", "owner": "string", "visibility": "string", "limit": "integer"})),
     Tool("github.list_prs", Tier.READ, "github", "Open pull requests with linked requirement ids.",
          W.github_list_prs, schema=_obj({"state": "string"})),
     Tool("github.list_issues", Tier.READ, "github", "Open issues with linked requirement ids.",
@@ -93,8 +115,25 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.github_pr_inspect, schema=_obj({"number": "integer"}, ["number"])),
     Tool("github.diagnose", Tier.READ, "github", "Diagnose an issue, a PR's failing checks or a failed run.",
          W.github_diagnose, schema=_obj({"number": "integer", "run_id": "integer", "kind": "string"})),
+    Tool("gitlab.list_mrs", Tier.READ, "gitlab", "Open GitLab merge requests with pipeline status and linked requirement ids.",
+         G.gitlab_list_mrs, schema=_obj({"state": "string"})),
+    Tool("gitlab.list_issues", Tier.READ, "gitlab", "Open GitLab issues, or one issue by number.",
+         G.gitlab_list_issues, schema=_obj({"state": "string", "number": "integer"})),
+    Tool("gitlab.mr_inspect", Tier.READ, "gitlab", "A GitLab merge request's diff, pipelines and WayPoint/spec cross-check.",
+         G.gitlab_mr_inspect, schema=_obj({"number": "integer"}, ["number"])),
+    Tool("gitlab.pipelines", Tier.READ, "gitlab", "Recent GitLab CI/CD pipelines, or one pipeline's jobs and failing logs.",
+         G.gitlab_pipelines, schema=_obj({"ref": "string", "pipeline_id": "integer"})),
+    Tool("git.changes", Tier.READ, "git", "Open pull requests and merge requests across GitHub and GitLab.",
+         G.git_changes, schema=_obj({})),
     Tool("waypoint.requirement", Tier.READ, "waypoint", "A WayPoint requirement with its digital-thread impact.",
          W.waypoint_requirement, schema=_obj({"req_id": "string"}, ["req_id"])),
+    Tool("waypoint.projects", Tier.READ, "waypoint", "The WayPoint projects you are a member of, with requirement and verification counts.",
+         WP.waypoint_projects, schema=_obj({})),
+    Tool("waypoint.search", Tier.READ, "waypoint",
+         "Search requirements in your WayPoint projects by words or ID (title, shall statement, rationale); "
+         "optional project name, verification status filter, or unverified=true for requirements not yet verified.",
+         WP.waypoint_search, schema=_obj({"query": "string", "project": "string", "verification_status": "string",
+                                          "unverified": "boolean"})),
     Tool("ontology.impact", Tier.READ, "ontology", "Objects linked to an ontology object (impact analysis).",
          W.ontology_impact, schema=_obj({"obj_id": "string", "depth": "integer"}, ["obj_id"])),
     # ---------------- DRAFT (sandboxed)
@@ -102,25 +141,32 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.github_draft_fix_pr, sandbox=W.sandbox_fix_pr,
          schema=_obj({"ref_number": "integer", "base": "string", "branch": "string", "title": "string", "body": "string",
                       "edits": "array"}, ["edits"])),
+    Tool("gitlab.draft_fix_mr", Tier.DRAFT, "gitlab", "Create a cosmo-fix/* branch, commit the fix and open a Draft merge request.",
+         G.gitlab_draft_fix_mr, sandbox=G.sandbox_fix_mr,
+         schema=_obj({"ref_number": "integer", "base": "string", "branch": "string", "title": "string", "body": "string",
+                      "edits": "array"}, ["edits"])),
     Tool("waypoint.draft_cr", Tier.DRAFT, "waypoint", "Draft a WayPoint change request inside Cosmo (not sent).",
          W.waypoint_draft_cr, sandbox=W.sandbox_local,
          schema=_obj({"req_id": "string", "title": "string", "reason": "string", "proposed": "string"}, ["req_id"])),
-    Tool("teams.prepare_card", Tier.DRAFT, "teams", "Prepare a Teams summary card (not posted).",
-         W.teams_prepare_card, sandbox=W.sandbox_local, schema=_obj({"title": "string", "lines": "array"})),
     # ---------------- WRITE (two-step human approval)
     Tool("github.merge_pr", Tier.WRITE, "github", "Merge a pull request into its base branch.",
          preview=W.write_github_merge_preview, commit=W.write_github_merge_commit,
          schema=_obj({"number": "integer", "method": "string"}, ["number"])),
-    Tool("sharepoint.publish_revision", Tier.WRITE, "sharepoint", "Publish (overwrite) a SharePoint document revision.",
-         preview=W.write_sharepoint_publish_preview, commit=W.write_sharepoint_publish_commit,
-         schema=_obj({"drive_id": "string", "parent_id": "string", "filename": "string", "content_b64": "string"},
-                     ["drive_id", "filename", "content_b64"])),
+    Tool("gitlab.merge_mr", Tier.WRITE, "gitlab", "Merge a GitLab merge request into its target branch.",
+         preview=G.write_gitlab_merge_preview, commit=G.write_gitlab_merge_commit,
+         schema=_obj({"number": "integer", "method": "string"}, ["number"])),
+    Tool("calendar.book_meeting", Tier.WRITE, "calendar",
+         "Book a meeting on your Outlook calendar and invite people (optionally as a Teams meeting). Staged for your review; "
+         "nothing is sent until you approve.", preview=MP.book_preview, commit=MP.book_commit,
+         schema=_obj({"subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
+                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer"}, ["attendees"])),
+    Tool("waypoint.add_document", Tier.WRITE, "waypoint",
+         "Add PDF / Word / Excel files the user attached in chat to a WayPoint project (stored in WayPoint only).",
+         preview=WD.preview, commit=WD.commit,
+         schema=_obj({"files": "array", "project": "string"}, ["files"])),
     Tool("waypoint.approve_cr", Tier.WRITE, "waypoint", "Approve a WayPoint change request.",
          preview=W.write_waypoint_approve_preview, commit=W.write_waypoint_approve_commit,
          schema=_obj({"cr_id": "string", "comment": "string"}, ["cr_id"])),
-    Tool("teams.post_channel_update", Tier.WRITE, "teams", "Post an official update to a Teams channel.",
-         preview=W.write_teams_post_preview, commit=W.write_teams_post_commit,
-         schema=_obj({"team_id": "string", "channel_id": "string", "text": "string"}, ["team_id", "channel_id", "text"])),
 ]}
 
 

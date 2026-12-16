@@ -19,7 +19,7 @@ from backend.aios.slm import schema
 AGENTS: dict[str, dict[str, Any]] = {
     "teams_calendar": {"prefixes": ("calendar.", "teams.", "access."), "about": "Teams messages, @mentions, meetings, attendees"},
     "rag_researcher": {"prefixes": ("index.", "sharepoint."), "about": "Released documents, briefs and citations"},
-    "github_fixer": {"prefixes": ("github.",), "about": "Pull requests, issues, CI, diagnoses and draft fixes"},
+    "git_fixer": {"prefixes": ("github.", "gitlab.", "git."), "about": "GitHub PRs and GitLab MRs, issues, CI/CD, diagnoses and draft fixes"},
     "waypoint_checker": {"prefixes": ("waypoint.", "ontology."), "about": "Requirements, change requests, linked impact"},
 }
 _AGENT_NAMES = ["orchestrator", *AGENTS]
@@ -140,6 +140,9 @@ def dispatch(actor_id: str, principal: Any, env: dict[str, Any], q: str) -> dict
     except (PermissionError, ValueError) as e:
         out = {"tool": env["tool"], "status": "error", "error": str(e)}
     except Exception as e:  # a source outage must not hide other sources' results
+        import logging
+
+        logging.getLogger("cosmo.tools").exception("tool %s failed", env["tool"])
         out = {"tool": env["tool"], "status": "error", "error": f"{type(e).__name__}: {str(e)[:200]}"}
     rep = reply(env, out)
     record(principal.audit_id, rep, True)

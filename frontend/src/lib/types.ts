@@ -386,7 +386,6 @@ export interface OsAction {
 export interface AskResponse {
   os_action?: OsAction | null;
   route?: string;
-  speech?: { say: string; screen_only: boolean; reasons: string[] };
   input_mode?: string;
   agent_trace?: { planner?: string; steps?: unknown[]; memory?: { recall_id?: string; replayed?: boolean } | null };
   type: "text" | "approvals" | "blocked_fallback" | "workflow" | "draft_action";

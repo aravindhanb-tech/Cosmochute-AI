@@ -1,15 +1,20 @@
-"""Scrubbed, versioned training-set exporter.
+"""Scrubbed, versioned exporter of Cosmo Model OS-loop trajectories.
 
-Sources: Layer-1 procedural traces (pm_traces), correction preview events (accept / edit / undo), bus
-envelopes, and the golden cases (for greetings and routing anchors). Nothing is exported while learning is
-off (the memory consent switch). Every record is scrubbed again and then *rejected* if anything that looks
-like a token, email, URL, local path, GUID or long id survives: no raw tokens, emails, paths or file
-contents ever reach a dataset.
+Sources
+  aios_turns  one row per chat turn (session_state.record_turn): the scrubbed request template, the session-state
+              view the model saw, the decision taken (mode + calls), the route, the exit code, follow-up flag.
+  pm_traces   Layer-1 procedural traces: which tool calls actually succeeded for an intent.
+  golden      eval/golden/cases.json conversation cases as zero-tool anchors.
+Turns are grouped by conversation into multi-turn trajectories, so the model learns stateful follow-ups, tool /
+RAG / ontology choice, procedure reuse, grounded citations and clean refusals. Nothing is exported while learning
+is off. Every record is scrubbed (titles become placeholders, people's names are dropped) and then *rejected* if
+anything that looks like a token, email, URL, local path, GUID or long id survives.
 
-Output: state/training/datasets/<version>/{sft.jsonl, rlvr.jsonl, manifest.json}
-  sft.jsonl   {"task": grammar|routing|tool_call|handoff, "system", "input", "output"}
-  rlvr.jsonl  {"task_id", "kind", "prompt", "verifier": {...}}        (scored by rewards.py)
-    python -m backend.aios.training.export [--out DIR] [--include-golden]
+Output: state/training/datasets/<version>/{sft.jsonl, rlvr.jsonl, trajectories.jsonl, manifest.json}
+  sft.jsonl           {"task": "decision", "system", "input", "output"}       input = {request, session_state, procedural_memory}
+  rlvr.jsonl          {"task_id", "kind": decision|followup, "prompt", "input", "verifier": {...}}   (rewards.py)
+  trajectories.jsonl  {"trajectory_id", "turns": [{input, output, route, exit_code}]}
+    python -m backend.aios.training.export [--out DIR] [--no-golden]
 """
 
 from __future__ import annotations
@@ -23,19 +28,38 @@ import time
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
-_LEAK = [re.compile(p) for p in (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"https?://", r"eyJ[\w-]{10,}\.[\w-]{10,}", r"\b(?:gh[pousr]|sk|xox[bp])[-_][\w-]{12,}",
-                                 r"[A-Za-z]:\\", r"/(?:home|Users|tmp|var|mnt)/", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+SCHEMA_VERSION = 2
+_LEAK = [re.compile(p) for p in (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"https?://", r"eyJ[\w-]{10,}\.[\w-]{10,}", r"\b(?:gh[pousr]|glpat|sk|xox[bp])[-_][\w-]{12,}",
+                                 r"(?<![\w])[A-Za-z]:\\{1,2}[\w$ .-]", r"/(?:home|Users|tmp|var|mnt)/", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
                                  r"\b[A-Za-z0-9+/=_-]{40,}\b", r"entra:")]
+_KEEP_ARGS = {"ref", "number", "cite", "run_id", "pipeline_id", "req_id", "obj_id", "kind", "state", "start", "end", "days", "window",
+              "query", "focus", "channel"}
 
 
 def leaks(text: str) -> list[str]:
     return [rx.pattern for rx in _LEAK if rx.search(text)]
 
 
+def _strings(v: Any):
+    if isinstance(v, str):
+        yield v
+        if v[:1] in "{[":                      # JSON carried inside a field (input / output): scan its own strings too
+            try:
+                yield from _strings(json.loads(v))
+            except ValueError:
+                pass
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield str(k)
+            yield from _strings(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _strings(x)
+
+
 def _clean(rec: dict[str, Any]) -> dict[str, Any] | None:
-    blob = json.dumps(rec, ensure_ascii=False)
-    return None if leaks(blob) else rec
+    """Reject the record if any raw string in it (not its JSON escaping) looks like a secret, address or path."""
+    return None if any(leaks(t) for t in _strings(rec)) else rec
 
 
 def _rows(sql: str) -> list[dict[str, Any]]:
@@ -48,82 +72,129 @@ def _rows(sql: str) -> list[dict[str, Any]]:
             return []      # table not created yet on this install
 
 
-def _route_target(calls: list[dict[str, Any]]) -> dict[str, Any]:
-    from backend.aios import gate
+def scrub_view(view: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any]:
+    """Session-state view for training: kinds, hashed refs, numbers and states only. Titles become numbered
+    placeholders (shared with the decision through `names`) and people's names are dropped."""
+    names = {} if names is None else names
 
-    tools = []
-    for c in calls:
-        if c.get("status") in ("ok", "drafted", "approval_required") and c["tool"] not in tools:
-            tools.append(c["tool"])
-    tiers = {gate.REGISTRY[t].tier.value for t in tools if t in gate.REGISTRY}
-    route = "action" if tiers & {"DRAFT", "WRITE"} else "live"
-    return {"route": route, "tools": [t for t in tools if gate.REGISTRY.get(t) and gate.REGISTRY[t].tier.value == "READ"][:3],
-            "confidence": 1.0}
+    def title(t: Any) -> str:
+        t = str(t or "")
+        if not t:
+            return ""
+        return names.setdefault(t, f"{{title_{len(names) + 1}}}")
+
+    def ent(e: dict[str, Any]) -> dict[str, Any]:
+        out = {k: e[k] for k in ("kind", "ref", "provider", "state") if k in e}
+        if "title" in e:
+            out["title"] = title(e["title"])
+        return out
+
+    return {"focus": [ent(e) for e in view.get("focus") or []], "recent": [ent(e) for e in view.get("recent") or []],
+            "last_lookup": [{"tool": x.get("tool"), "args": {k: v for k, v in (x.get("args") or {}).items() if k in ("days", "window", "state")}}
+                            for x in view.get("last_lookup") or [] if isinstance(x, dict)],
+            "turns": view.get("turns") or []}
 
 
-def build(include_golden: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
-    from backend.aios.slm import bus, tasks
-    from backend.aios.slm.tasks import ROUTE_SCHEMA
-    from backend.aios.voice import corrections
+def scrub_decision(d: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any]:
+    from backend.aios.procedural_memory import scrub
+
+    names = names or {}
+    calls = []
+    for c in d.get("calls") or []:
+        args = {k: v for k, v in (c.get("args") or {}).items() if k in _KEEP_ARGS}
+        for k in ("query", "focus", "channel"):
+            if k in args:
+                v = str(args[k])
+                args[k] = names.get(v) or next((ph for t, ph in names.items() if t and t.lower() in v.lower()), None) \
+                    or ("{text}" if len(v.split()) > 1 or v[:1].isupper() else scrub.scrub_text(v)[:60])
+        calls.append({"tool": c.get("tool"), "args": args})
+    return {"mode": d.get("mode") or ("live" if calls else "chat"), "calls": calls}
+
+
+def _model_input(intent: str, view: dict[str, Any], memory: str = "") -> str:
+    return json.dumps({"request": intent, "session_state": view, "procedural_memory": memory}, ensure_ascii=False, sort_keys=True)
+
+
+def build(include_golden: bool = True, allowed_tools: list[str] | None = None
+          ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    from backend.aios import gate, session_state
+    from backend.aios.slm import cosmo
 
     sft: list[dict[str, Any]] = []
     rlvr: list[dict[str, Any]] = []
-    dropped = {"leak": 0, "unusable": 0}
+    trajs: list[dict[str, Any]] = []
+    dropped = {"leak": 0, "unusable": 0, "write": 0}
+    allowed = allowed_tools or sorted(n for n, t in gate.REGISTRY.items() if t.tier.value != "WRITE" and not n.startswith("test."))
+    system = cosmo.system_prompt(allowed)
 
-    def add(lst: list[dict[str, Any]], rec: dict[str, Any]) -> None:
+    def add(lst: list[dict[str, Any]], rec: dict[str, Any]) -> bool:
         r = _clean(rec)
         if r is None:
             dropped["leak"] += 1
-        else:
-            lst.append(r)
+            return False
+        lst.append(r)
+        return True
 
-    # grammar: accept -> the correction was right; edit -> the user's text is the target; undo -> keep the original
-    for e in corrections.rows():
-        target = e["final"] if e["action"] in ("accept", "edit") else e["original"]
-        if not target.strip():
-            dropped["unusable"] += 1
-            continue
-        add(sft, {"task": "grammar", "system": tasks._CORRECT_SYSTEM, "input": e["original"], "output": target})
-        add(rlvr, {"task_id": f"g-{e['event_id']}", "kind": "grammar", "prompt": e["original"], "verifier": {"reference": target}})
-
-    # routing + tool calls from successful runs (exit 0 / 3); handoffs from the same calls as envelopes
-    for t in _rows("select * from pm_traces where exit_code in (0, 3) order by created_at"):
+    # Which tools a procedure actually used successfully, per scrubbed intent (Layer 1).
+    good: dict[str, list[str]] = {}
+    for t in _rows("select intent, calls_json from pm_traces where exit_code in (0, 3) order by created_at"):
         calls = json.loads(t["calls_json"] or "[]")
-        target = _route_target(calls)
-        if not target["tools"] and target["route"] == "live":
-            dropped["unusable"] += 1
-            continue
-        intent = t["intent"]
-        add(sft, {"task": "routing", "system": tasks._ROUTE_SYSTEM, "input": intent, "output": json.dumps(target)})
-        add(rlvr, {"task_id": f"r-{t['trace_id']}", "kind": "routing", "prompt": intent,
-                   "verifier": {"schema": ROUTE_SCHEMA, "expected_tools": target["tools"]}})
-        ok_calls = [{"tool": c["tool"], "args": c.get("args") or {}} for c in calls if c.get("status") == "ok"]
-        if ok_calls:
-            add(sft, {"task": "tool_call", "system": "Choose the tool calls for this request as a JSON list.", "input": intent,
-                      "output": json.dumps(ok_calls)})
-        for c in ok_calls[:3]:
-            env = bus.new_envelope(c["tool"], c["args"], tier=c.get("tier", "READ") if c.get("tier") in ("READ", "DRAFT") else "READ")
-            env["id"] = "env_" + hashlib.sha256(f"{t['trace_id']}|{c['tool']}".encode()).hexdigest()[:16]
-            env["created_at"] = "1970-01-01T00:00:00"
-            add(sft, {"task": "handoff", "system": "Write the handoff envelope (JSON) for this step.",
-                      "input": json.dumps({"intent": intent, "tool": c["tool"]}), "output": json.dumps(env)})
-            add(rlvr, {"task_id": f"h-{env['id']}", "kind": "handoff", "prompt": intent,
-                       "verifier": {"schema": bus.ENVELOPE, "expected_tools": [c["tool"]]}})
+        good[t["intent"]] = [c["tool"] for c in calls if c.get("status") == "ok"]
 
-    # anchors: golden greetings must route to zero tools
+    # Multi-turn trajectories from session-state turns, grouped by conversation.
+    by_conv: dict[str, list[dict[str, Any]]] = {}
+    for row in session_state.turns():
+        by_conv.setdefault(row["state_key"], []).append(row)
+    for key, rows in by_conv.items():
+        tid = "t-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+        steps = []
+        for row in rows:
+            try:
+                names: dict[str, str] = {}
+                view = scrub_view(json.loads(row["state_json"] or "{}"), names)
+                dec = scrub_decision(json.loads(row["decision_json"] or "{}"), names)
+            except ValueError:
+                dropped["unusable"] += 1
+                continue
+            if any(c["tool"] in gate.REGISTRY and gate.REGISTRY[c["tool"]].tier.value == "WRITE" for c in dec["calls"]):
+                dropped["write"] += 1          # WRITE is never a model decision: it is staged from the user's own words
+                continue
+            if int(row["exit_code"]) not in (0, 2):  # 0 ok; 2 a clean "I don't know"; failures are not targets
+                dropped["unusable"] += 1
+                continue
+            if dec["mode"] == "rag" and not int(row["citations_ok"]):
+                dropped["unusable"] += 1
+                continue
+            inp = _model_input(row["intent"], view)
+            out = json.dumps({**dec, "reply": "", "focus_refs": [e["ref"] for e in view["focus"]][:3] if row["followup"] else [],
+                              "confidence": 1.0}, sort_keys=True)
+            expected = list(dict.fromkeys([c["tool"] for c in dec["calls"]] or good.get(row["intent"], [])))
+            kind = "followup" if int(row["followup"]) else "decision"
+            if not add(sft, {"task": "decision", "system": system, "input": inp, "output": out}):
+                continue
+            add(rlvr, {"task_id": f"{tid}-{row['turn_id']}", "kind": kind, "prompt": row["intent"], "input": inp,
+                       "verifier": {"expected_tools": expected, "focus": view["focus"] if kind == "followup" else [],
+                                    "allowed_tools": allowed, "exit_code": int(row["exit_code"]) if int(row["exit_code"]) == 0 else 0}})
+            steps.append({"input": inp, "output": out, "route": row["route"], "exit_code": int(row["exit_code"]), "followup": bool(row["followup"])})
+        if len(steps) > 1:
+            add(trajs, {"trajectory_id": tid, "turns": steps})
+
+    # Anchors: greetings and thanks choose no tools.
     if include_golden:
         root = Path(__file__).resolve().parents[3]
         try:
             cases = json.loads((root / "eval" / "golden" / "cases.json").read_text("utf-8"))["cases"]
         except (OSError, ValueError, KeyError):
             cases = []
+        empty = session_state.compact(session_state.empty())
         for c in cases:
             if c.get("category") == "conversation":
-                out = {"route": "conversation", "tools": [], "confidence": 1.0}
-                add(sft, {"task": "routing", "system": tasks._ROUTE_SYSTEM, "input": c["message"], "output": json.dumps(out)})
-                add(rlvr, {"task_id": f"gold-{c['id']}", "kind": "routing", "prompt": c["message"],
-                           "verifier": {"schema": ROUTE_SCHEMA, "expected_tools": []}})
-    return sft, rlvr, dropped
+                inp = _model_input(c["message"], empty)
+                out = {"mode": "chat", "calls": [], "reply": "", "focus_refs": [], "confidence": 1.0}
+                add(sft, {"task": "decision", "system": system, "input": inp, "output": json.dumps(out, sort_keys=True)})
+                add(rlvr, {"task_id": f"gold-{c['id']}", "kind": "decision", "prompt": c["message"], "input": inp,
+                           "verifier": {"expected_tools": [], "allowed_tools": allowed}})
+    return sft, rlvr, trajs, dropped
 
 
 def export(out_root: Path | None = None, include_golden: bool = True) -> dict[str, Any]:
@@ -133,21 +204,20 @@ def export(out_root: Path | None = None, include_golden: bool = True) -> dict[st
     mode = pm_store.get_mode()
     if mode == "off":
         return {"exported": False, "reason": "Learning is off, so nothing is exported."}
-    sft, rlvr, dropped = build(include_golden)
-    body_sft = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in sft)
-    body_rl = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rlvr)
-    digest = hashlib.sha256((body_sft + body_rl).encode()).hexdigest()
+    sft, rlvr, trajs, dropped = build(include_golden)
+    bodies = ["".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in x) for x in (sft, rlvr, trajs)]
+    digest = hashlib.sha256("".join(bodies).encode()).hexdigest()
     version = f"v{time.strftime('%Y%m%d_%H%M%S')}_{digest[:8]}"
     out = (out_root or Path(store.STATE_DIR) / "training" / "datasets") / version
     out.mkdir(parents=True, exist_ok=True)
-    (out / "sft.jsonl").write_text(body_sft, "utf-8")
-    (out / "rlvr.jsonl").write_text(body_rl, "utf-8")
-    counts: dict[str, int] = {}
-    for r in sft:
-        counts[r["task"]] = counts.get(r["task"], 0) + 1
+    for name, body in zip(("sft.jsonl", "rlvr.jsonl", "trajectories.jsonl"), bodies):
+        (out / name).write_text(body, "utf-8")
+    kinds: dict[str, int] = {}
+    for r in rlvr:
+        kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
     manifest = {"version": version, "schema_version": SCHEMA_VERSION, "sha256": digest, "consent_mode": mode,
-                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "sft": len(sft), "rlvr": len(rlvr), "sft_by_task": counts,
-                "dropped": dropped}
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "sft": len(sft), "rlvr": len(rlvr), "trajectories": len(trajs),
+                "rlvr_by_kind": kinds, "dropped": dropped}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
     return {"exported": True, "path": str(out), **manifest}
 

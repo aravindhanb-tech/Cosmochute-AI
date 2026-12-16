@@ -68,12 +68,18 @@ def tokens(q: str, res: dict[str, Any]) -> int:
     return (len(q) + len(str(res.get("answer") or "")) + len(mem)) // 4 + int(rag)
 
 
-def run_cases(cases: list[dict[str, Any]], ask: Callable[[str, str], dict[str, Any]], label: str = "") -> list[dict[str, Any]]:
+def run_cases(cases: list[dict[str, Any]], ask: Callable[..., dict[str, Any]], label: str = "") -> list[dict[str, Any]]:
     out = []
     for c in cases:
+        sid = f"golden-{label}-{c['id']}-{uuid.uuid4().hex[:6]}"   # one conversation per case; "setup" turns come first
+        for m in c.get("setup", []):
+            try:
+                ask(m, c.get("scope", "all"), sid)
+            except Exception:
+                pass
         t0 = time.perf_counter()
         try:
-            res = ask(c["message"], c.get("scope", "all"))
+            res = ask(c["message"], c.get("scope", "all"), sid)
             err = ""
         except Exception as ex:  # a crash is a failed case, never a crashed harness
             res, err = {}, f"{type(ex).__name__}: {ex}"
@@ -179,8 +185,8 @@ def offline() -> dict[str, Any]:
                                                   "Channel.ReadBasic.All", "Files.Read.All", "User.Read"], "source": "access token scp claim"}
     ops._connector_ok = lambda name, a: name == "microsoft"
 
-    def ask(message: str, scope: str) -> dict[str, Any]:
-        return server._handle_chat({"user": actor, "message": message, "tool_scope": scope})
+    def ask(message: str, scope: str, sid: str = "") -> dict[str, Any]:
+        return server._handle_chat({"user": actor, "message": message, "tool_scope": scope, "session_id": sid})
 
     cases = json.loads((HERE / "golden" / "cases.json").read_text("utf-8"))["cases"]
     core = [c for c in cases if c["category"] != "repeat_multistep"]
@@ -207,9 +213,9 @@ def live(base: str, user: str) -> dict[str, Any]:
     if not tok:
         raise SystemExit("Set COSMO_EVAL_TOKEN to your signed-in session token (it is never printed or stored).")
 
-    def ask(message: str, scope: str) -> dict[str, Any]:
+    def ask(message: str, scope: str, sid: str = "") -> dict[str, Any]:
         req = urllib.request.Request(f"{base.rstrip('/')}/api/chat", method="POST",
-                                     data=json.dumps({"user": user, "message": message, "tool_scope": scope,
+                                     data=json.dumps({"user": user, "message": message, "tool_scope": scope, "session_id": sid,
                                                       "tz_offset_min": -int(time.localtime().tm_gmtoff // 60)}).encode(),
                                      headers={"content-type": "application/json", "authorization": f"Bearer {tok}"})
         with urllib.request.urlopen(req, timeout=120) as r:

@@ -101,8 +101,9 @@ def clarify(scope: str) -> dict[str, Any]:
         "teams": "who mentioned you this week, messages from a teammate, or what was said in a specific chat",
         "m365": "a brief of a specific document, or which files mention a topic",
         "github": "open PRs or issues, the changes in a PR, or a diagnosis of a failing issue",
+        "gitlab": "open merge requests, a merge request's changes, failing pipelines, or GitLab issues",
         "waypoint": "a requirement by its ID, or a change request",
-    }.get(scope, "your meetings, Teams messages, a document, or GitHub")
+    }.get(scope, "your meetings, Teams messages, a document, GitHub or GitLab")
     return {"type": "text", "special_state": None, "answer": f"Sure, what would you like to know? For example: {examples}.",
             "sources": [], "source_cards": [], "mode": "conversation", "data_mode": "", "recall_ms": 0.0,
             "tier_hit": "conversation", "zero_llm_replay": True, "tokens_used": 0, "tool_calls": 0, "chained_plan": [],

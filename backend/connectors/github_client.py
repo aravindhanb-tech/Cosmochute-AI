@@ -244,6 +244,54 @@ def status() -> dict[str, Any]:
                 "webhook_secret_set": bool(cfg.github_webhook_secret)}
 
 
+def _paged(path: str, params: dict[str, Any], max_pages: int = 10) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        batch = _get(path, {**params, "per_page": 100, "page": page})
+        if not isinstance(batch, list):
+            break
+        out += batch
+        if len(batch) < 100:
+            break
+    return out
+
+
+def list_repos() -> dict[str, Any]:
+    """Every repository the configured token can see: the token owner's own, collaborator and organization repos,
+    plus the configured repository's owner (org or user). Deduplicated by full name."""
+    _require()
+    seen: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    sources = [("/user/repos", {"affiliation": "owner,collaborator,organization_member", "sort": "updated"})]
+    owner = get_config().github_repo.split("/")[0] if "/" in get_config().github_repo else ""
+    if owner:
+        sources.append((f"/orgs/{urllib.parse.quote(owner)}/repos", {"type": "all", "sort": "updated"}))
+    for path, params in sources:
+        try:
+            rows = _paged(path, params)
+        except GitHubError as e:
+            if path.startswith("/orgs/") and e.status == 404 and owner:      # the owner is a user, not an organization
+                try:
+                    rows = _paged(f"/users/{urllib.parse.quote(owner)}/repos", {"type": "owner", "sort": "updated"})
+                except GitHubError as e2:
+                    errors.append(str(e2))
+                    continue
+            elif path == "/user/repos":
+                raise                                    # the token itself failed: report that, not an empty list
+            else:
+                errors.append(str(e))
+                continue
+        for r in rows:
+            seen.setdefault(r.get("full_name", ""), {
+                "full_name": r.get("full_name", ""), "name": r.get("name", ""), "owner": (r.get("owner") or {}).get("login", ""),
+                "private": bool(r.get("private")), "archived": bool(r.get("archived")), "fork": bool(r.get("fork")),
+                "default_branch": r.get("default_branch", ""), "language": r.get("language") or "",
+                "updated_at": r.get("pushed_at") or r.get("updated_at") or "", "html_url": r.get("html_url", ""),
+                "description": (r.get("description") or "")[:160]})
+    repos = sorted(seen.values(), key=lambda r: r["updated_at"], reverse=True)
+    return {"repos": repos, "total": len(repos), "errors": errors}
+
+
 def list_pulls(state: str = "open", limit: int = 30) -> dict[str, Any]:
     return _envelope(lambda: {"items": [_pr(p) for p in _get("/repos/{repo}/pulls", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"})]})
 
@@ -505,6 +553,12 @@ def handle_webhook(headers: dict[str, Any], raw_body: bytes) -> dict[str, Any]:
         ref = f"PR#{pr.get('number')}"
         result["ref"] = ref
         emit("github", f"PR #{pr.get('number')} {action}: {pr.get('title', '')}", url=pr.get("html_url"))
+        if action == "review_requested" and (payload.get("requested_reviewer") or {}).get("login"):
+            from backend.aios import notifications
+
+            notifications.push(f"github:{payload['requested_reviewer']['login']}", "git", "GitHub", f"PR #{pr.get('number')} {pr.get('title', '')}",
+                               "Review requested", pr.get("html_url") or "", f"Show PR #{pr.get('number')} diff",
+                               dedupe=f"github|review|{pr.get('number')}|{payload['requested_reviewer']['login']}|{pr.get('updated_at')}")
         if action in PR_CHECK_ACTIONS and configured():
             try:
                 result["checks"] = run_pr_checks(int(pr["number"]))
@@ -544,6 +598,11 @@ def _notify_pipeline(run: dict[str, Any], action: str) -> dict[str, Any]:
     label = f"{r.get('name')} #{r.get('run_number')} on {r.get('branch')}"
     if action == "completed":
         emit("github", f"Actions: {label} {r.get('conclusion')}", url=r.get("html_url"))
+        if r.get("conclusion") == "failure" and r.get("actor"):
+            from backend.aios import notifications
+
+            notifications.push(f"github:{r['actor']}", "git", "GitHub", f"CI failed: {label}", f"on {r.get('branch')}",
+                               r.get("html_url") or "", f"Diagnose run {r.get('id')}", dedupe=f"github|run|{r.get('id')}")
         if r.get("conclusion") in ("failure", "timed_out", "startup_failure"):
             from backend.connectors import ms_graph
             ms_graph.send_teams_card(

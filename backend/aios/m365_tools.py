@@ -209,6 +209,77 @@ def calendar_meetings(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             "total": len(out), "attendance_note": attendance_note, **perms.report()}
 
 
+_LINK = re.compile(r"https://[^\s\"'<>)]+")
+
+
+def calendar_meeting_detail(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """One meeting in full: times, organizer, every attendee and response, location / join link, the invite's
+    agenda text, attached and linked files, and the meeting's Teams chat (when the token can read chats).
+    Found by its reference from an earlier answer (ref), or by subject (query) around a date (start)."""
+    perms = Perms.load(ctx.actor_id)
+    ref, want = str(args.get("ref") or ""), str(args.get("query") or "").strip().lower()
+    if not ref and not want:
+        raise ValueError("Which meeting? Name it, or ask about one from your meetings list.")
+    around = _ts(str(args.get("start") or "")) if args.get("start") else None
+    if around and not around.tzinfo:
+        around = around.replace(tzinfo=dt.timezone.utc)
+    now = dt.datetime.now(dt.timezone.utc)
+    start, end = ((around - dt.timedelta(days=1), around + dt.timedelta(days=1)) if around
+                  else (now - dt.timedelta(days=30), now + dt.timedelta(days=14)))
+    if not perms.need("calendar", "Meeting details"):
+        return {"meeting": None, **perms.report()}
+    q = urllib.parse.urlencode({"startDateTime": _utc(start), "endDateTime": _utc(end), "$top": "100",
+                                "$select": "id,subject,start,end,organizer,isOrganizer,attendees,isOnlineMeeting,onlineMeetingProvider,"
+                                           "onlineMeeting,webLink,isCancelled,responseStatus,location,body,hasAttachments"})
+    events = perms.pages(f"/me/calendarView?{q}", "Meeting details", max_pages=3)
+    hit = next((e for e in events if ref and _ref(e.get("id", "")) == ref), None)
+    if hit is None and want:
+        cands = [e for e in events if want in (e.get("subject") or "").lower()]
+        cands.sort(key=lambda e: abs(((_ts((e.get("start") or {}).get("dateTime")) or now).replace(tzinfo=dt.timezone.utc) - now).total_seconds()))
+        hit = cands[0] if cands else None
+    if hit is None:
+        return {"meeting": None, "query": want, **perms.report()}
+    ms = _ms()
+    org = (hit.get("organizer") or {}).get("emailAddress") or {}
+    attendees = [{"name": (a.get("emailAddress") or {}).get("name") or (a.get("emailAddress") or {}).get("address") or "Unknown",
+                  "email": (a.get("emailAddress") or {}).get("address") or "", "type": a.get("type") or "",
+                  "response": _RESP.get((a.get("status") or {}).get("response") or "none", "no response")}
+                 for a in hit.get("attendees") or []]
+    raw = ms.html_to_text((hit.get("body") or {}).get("content", "")) if (hit.get("body") or {}).get("content") else ""
+    raw = re.sub(r"_{6,}.*", "", raw, flags=re.S)                      # drop the Teams join boiler-plate block
+    raw = re.sub(r"(?im)^.*(microsoft teams|join the meeting|meeting id|passcode|need help\?|dial in|for organi[sz]ers).*$", "", raw)
+    agenda = untrusted.scan(re.sub(r"\n{3,}", "\n\n", raw).strip(), "calendar:invite")
+    links = sorted({u.rstrip(".,") for u in _LINK.findall((hit.get("body") or {}).get("content", ""))
+                    if re.search(r"sharepoint\.com|onedrive|1drv\.ms|github\.com|gitlab", u, re.I)})[:10]
+    files: list[dict[str, Any]] = []
+    if hit.get("hasAttachments"):
+        eid = ms.graph_id(hit["id"], "event id")
+        files = [{"name": a.get("name") or "attachment", "type": (a.get("contentType") or "").split("/")[-1], "size": a.get("size")}
+                 for a in (perms.graph(f"/me/events/{eid}/attachments?$select=name,contentType,size", "Meeting attachments") or {}).get("value", [])]
+    chat: list[dict[str, Any]] = []
+    om = hit.get("onlineMeeting") or {}
+    teams = bool(hit.get("isOnlineMeeting")) and (hit.get("onlineMeetingProvider") or "").lower().startswith("teams")
+    if teams and perms.has("chats") and perms.has("chat_messages"):
+        subj = (hit.get("subject") or "").strip().lower()
+        since = ((_ts((hit.get("start") or {}).get("dateTime")) or now).replace(tzinfo=dt.timezone.utc) - dt.timedelta(days=2))
+        for ch in _list_chats(perms, since, 40):
+            if ch.get("chatType") == "meeting" and (ch.get("topic") or "").strip().lower() == subj:
+                scanned: list[untrusted.Untrusted] = []
+                chat = [_item(m, ch.get("topic") or "Meeting chat", "meeting", ch.get("webUrl") or "", scanned)
+                        for m in _chat_messages(perms, ch["id"], since)][:15]
+                break
+    meeting = {"ref": _ref(hit.get("id", "")), "subject": hit.get("subject") or "(no subject)",
+               "start": (hit.get("start") or {}).get("dateTime"), "end": (hit.get("end") or {}).get("dateTime"),
+               "teams_meeting": teams, "online": bool(hit.get("isOnlineMeeting")),
+               "organizer": {"name": org.get("name") or org.get("address") or "Unknown", "email": org.get("address") or ""},
+               "you_organized": bool(hit.get("isOrganizer")),
+               "your_response": _RESP.get((hit.get("responseStatus") or {}).get("response") or "none"),
+               "attendees": attendees, "join_url": om.get("joinUrl") or "", "web_link": hit.get("webLink") or "",
+               "location": (hit.get("location") or {}).get("displayName") or "", "cancelled": bool(hit.get("isCancelled"))}
+    return {"meeting": meeting, "agenda": agenda.text[:2500], "agenda_flags": agenda.flags, "attachments": files, "links": links,
+            "chat": chat, **perms.report()}
+
+
 # ---------------------------------------------------------------- Teams: chats, channels, messages, mentions
 
 def _chat_name(ch: dict[str, Any], me_id: str) -> str:
@@ -397,10 +468,16 @@ def teams_directory(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 TOOL_CAPS: dict[str, list[tuple[str, str]]] = {
     "calendar.meetings": [("calendar", "Meetings and attendees")],
     "calendar.bookings": [("calendar", "Meetings booked with you")],
+    "calendar.meeting_detail": [("calendar", "Meeting details")],
     "teams.mentions": [("chats", "Chat list"), ("chat_messages", "@mentions in chats"), ("channel_messages", "@mentions in channels")],
     "teams.messages": [("chats", "Chat list"), ("chat_messages", "Chat messages"), ("channel_messages", "Channel messages")],
     "teams.activity": [("chats", "Chat list"), ("chat_messages", "Chat messages"), ("channel_messages", "Channel messages")],
     "teams.directory": [("teams", "Your teams"), ("channels", "Team channels")],
+    "teams.chats": [("chats", "Your Teams chats"), ("chat_messages", "Recent posts in your chats")],
+    "teams.members": [("chat_members", "Chat members"), ("team_members", "Team members"), ("channel_members", "Channel members")],
+    "people.find": [("people_search", "Company directory search"), ("chats", "People in your chats"), ("calendar", "People in your meetings")],
+    "calendar.free_busy": [("free_busy", "Free/busy")],
+    "calendar.book_meeting": [("book_meeting", "Book meetings")],
     "teams.post_channel_update": [("post_channel_message", "Post to a channel")],
     "sharepoint.brief": [("files", "SharePoint / OneDrive files")],
     "sharepoint.publish_revision": [("write_files", "Publish a file revision")],

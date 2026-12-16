@@ -1,12 +1,10 @@
-"""Pluggable speech adapters. Private by default: local models or our own private endpoints only; when
-none is configured the browser's Web Speech API is used (local development).
+"""Speech-to-text adapters for the chat bar's mic (voice input only: Cosmo never speaks answers aloud).
+Private by default: a local model or our own private endpoint; when none is configured the browser's
+Web Speech API transcribes (local development).
 
   COSMO_STT_PROVIDER  faster_whisper | openai | browser (default)
       faster_whisper: local model COSMO_STT_MODEL (default base.en), CPU/GPU via COSMO_STT_DEVICE
       openai:         a private OpenAI-compatible server (e.g. a self-hosted Whisper) at COSMO_STT_ENDPOINT (.../v1)
-  COSMO_TTS_PROVIDER  piper | openai | browser (default)
-      piper:          local binary COSMO_TTS_PIPER_BIN with voice model COSMO_TTS_MODEL
-      openai:         a private OpenAI-compatible /audio/speech endpoint at COSMO_TTS_ENDPOINT (.../v1), voice COSMO_TTS_VOICE
   COSMO_SPEECH_API_KEY optional bearer for the private endpoints
 """
 
@@ -15,7 +13,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import subprocess
 import tempfile
 import time
 import urllib.request
@@ -39,9 +36,7 @@ def _env(key: str, default: str = "") -> str:
 
 def config() -> dict[str, Any]:
     stt = _env("COSMO_STT_PROVIDER", "browser").lower()
-    tts = _env("COSMO_TTS_PROVIDER", "browser").lower()
-    return {"stt": stt if stt in ("faster_whisper", "openai") else "browser",
-            "tts": tts if tts in ("piper", "openai") else "browser"}
+    return {"stt": stt if stt in ("faster_whisper", "openai") else "browser"}
 
 
 def _auth() -> dict[str, str]:
@@ -94,39 +89,3 @@ def transcribe(audio_b64: str, mime: str = "audio/webm") -> dict[str, Any]:
             raise VoiceUnavailable(f"Speech server unavailable ({type(e).__name__}).") from e
         conf = None
     return {"text": text.strip(), "provider": prov, "confidence": conf, "ms": round((time.perf_counter() - t0) * 1000, 1)}
-
-
-def synthesize(text: str) -> dict[str, Any] | None:
-    """Audio for already-safe text (see speech_safety), or None -> the browser speaks it."""
-    prov = config()["tts"]
-    text = (text or "").strip()[:600]
-    if prov == "browser" or not text:
-        return None
-    if prov == "piper":
-        binary, model = _env("COSMO_TTS_PIPER_BIN"), _env("COSMO_TTS_MODEL")
-        if not binary or not model:
-            return None
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-            out = f.name
-        try:
-            subprocess.run([binary, "--model", model, "--output_file", out], input=text.encode(), check=True, timeout=30,
-                           capture_output=True)
-            with open(out, "rb") as fh:
-                return {"audio_b64": base64.b64encode(fh.read()).decode(), "mime": "audio/wav", "provider": "piper"}
-        except Exception:
-            return None
-        finally:
-            if os.path.exists(out):
-                os.unlink(out)
-    endpoint = _env("COSMO_TTS_ENDPOINT").rstrip("/")
-    if not endpoint:
-        return None
-    body = json.dumps({"model": _env("COSMO_TTS_MODEL", "tts-1"), "voice": _env("COSMO_TTS_VOICE", "alloy"), "input": text,
-                       "response_format": "mp3"}).encode()
-    req = urllib.request.Request(f"{endpoint}/audio/speech", data=body, method="POST",
-                                 headers={"content-type": "application/json", **_auth()})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return {"audio_b64": base64.b64encode(r.read()).decode(), "mime": "audio/mpeg", "provider": "openai"}
-    except Exception:
-        return None
