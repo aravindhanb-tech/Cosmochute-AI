@@ -125,8 +125,11 @@ def run_workflow(user_id: str, workflow_id: str) -> dict[str, Any]:
         if tid == "m365":
             if action == "on_file_upload" or "cad" in action or str(cfg.get("artifact", "")).endswith(".step"):
                 from backend.core.planner_harness import run_continuous_critic
-                critic = run_continuous_critic(user_id, "cad_upload", str(cfg.get("artifact", "Housing_v4.step")))
-                msg = f"Parsed {critic['artifact']} (delta mass +{critic['mass_drift_g']}g, thermal gap {critic['thermal_gap_c']}C)"
+                if not cfg.get("artifact") or not cfg.get("step_content"):
+                    msg, status = "Waiting for an uploaded STEP file to check", "skipped"
+                else:
+                    critic = run_continuous_critic(user_id, "cad_upload", str(cfg["artifact"]), str(cfg["step_content"]))
+                    msg = critic.get("message") or f"Parsed {critic['artifact']} (mass {critic['mass_drift_g']:+} g, thermal gap {critic['thermal_gap_c']:+} C)"
             else:
                 docs = sp_workflow.register()
                 msg = f"Checked SharePoint library ({len([d for d in docs if d['access_group'] in ident.groups])} accessible doc revisions)"
@@ -237,12 +240,12 @@ def create_workflow_from_chat(user_id: str, prompt: str) -> dict[str, Any]:
     elif "github" in q:
         add_node("github", "Trigger", "check_repository", "GitHub Event", "Monitor pull requests, issues & Actions runs", {})
     else:
-        add_node("waypoint", "Trigger", "check_requirement", "WayPoint Trigger", "Watch requirement & milestone state", {"req_id": "REQ-089"})
+        add_node("waypoint", "Trigger", "check_requirement", "WayPoint Trigger", "Watch requirement & milestone state", {"req_id": ""})
 
     add_node("ai", "Check", "parse_and_authorize", "Role Check & AI Analysis", "Verify permissions & evaluate deltas", {"fail_closed": True})
 
     if "waypoint" in q and nodes[0]["toolId"] != "waypoint":
-        add_node("waypoint", "Action", "stage_cr", "WayPoint Check / CR", "Compare baseline & stage CR", {"req_id": "REQ-089"})
+        add_node("waypoint", "Action", "stage_cr", "WayPoint Check / CR", "Compare baseline & stage CR", {"req_id": ""})
     if ("sharepoint" in q or "m365" in q or "microsoft 365" in q) and nodes[0]["toolId"] != "m365":
         add_node("m365", "Action", "promote_release", "Microsoft 365 Sync", "Check released document register", {"sync": True})
     if "teams" in q and nodes[0]["toolId"] != "teams":

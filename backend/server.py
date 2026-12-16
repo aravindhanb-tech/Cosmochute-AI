@@ -5,18 +5,165 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from backend.connectors import github_client, m365_client, mcp_server, ms_graph, ms_oauth, sharepoint_client, teams_client, waypoint, waypoint_client, workflow
-from backend.core import auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
+from backend.core import actions, auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
 from backend.core.config import DOCS_DIR, ROOT_DIR, get_config
+from backend.aios import chat as aios_chat
+from backend.aios import gate as aios_gate, index as aios_index, ontology as aios_ontology, identity as aios_identity, skills as aios_skills, agent as aios_agent, status as aios_status
+
+
+def _aios_sync(body: dict) -> dict:
+    principal = aios_identity.resolve_principal(body["user"])
+    target = str(body.get("target", "all"))
+    out = {}
+    if target in ("all", "sharepoint"):
+        out["sharepoint"] = aios_index.sync_sharepoint(body["user"], principal, str(body.get("query") or "*"))
+    if target in ("all", "waypoint"):
+        out["waypoint"] = aios_index.sync_waypoint(body["user"], principal)
+    return out
+
+
+_LIVE_APP_TOOLS = {"teams", "github", "calendar", "outlook"}
+_LIVE_APP_CITES = ("teams:", "outlook:", "github:", "gh:", "calendar:", "chat:")
+_INTERNAL_STEPS = {"permissions", "policy gate", "action gate", "aios_gate"}
+
+
+def _is_document(card: dict) -> bool:
+    """Only real documents are Sources: SharePoint/OneDrive files, specs, ICDs, WayPoint documents and requirements."""
+    cite = str(card.get("cite") or "")
+    kind = f"{card.get('tool_id') or ''} {card.get('kind') or ''} {card.get('tool_name') or ''}".lower()
+    if cite.startswith(_LIVE_APP_CITES) or any(t in kind for t in ("teams", "github", "calendar", "outlook")):
+        return False
+    return bool(cite)
+
+
+def _present(res: dict, *, documents_used: bool = True) -> dict:
+    """Clean a chat response for the UI: document Sources only, no internal policy steps."""
+    if not isinstance(res, dict):
+        return res
+    cards = [c for c in res.get("source_cards") or [] if _is_document(c)] if documents_used else []
+    doc_cites = {c["cite"] for c in cards}
+    res["source_cards"] = cards
+    res["sources"] = [s for s in res.get("sources") or [] if s in doc_cites]
+    res["tool_steps"] = [st for st in res.get("tool_steps") or []
+                         if str(st.get("tool", "")).lower() not in _INTERNAL_STEPS and "role access" not in str(st.get("label", "")).lower()]
+    return res
+
+
+def _memory_status(user: str) -> dict:
+    from backend.aios.procedural_memory import graph, ops, store as pm_store
+
+    aios_identity.resolve_principal(user)            # signed-in, allowed account only
+    return {"mode": pm_store.get_mode(), "savings": ops.savings_report(), "graph": graph.snapshot()}
+
+
+def _memory_consent(user: str, mode: str) -> dict:
+    from backend.aios.procedural_memory import store as pm_store
+
+    principal = aios_identity.resolve_principal(user)
+    return {"mode": pm_store.set_mode(mode, principal.audit_id)}
+
+
+def _impact_feed(user: str) -> dict:
+    principal = aios_identity.resolve_principal(user)
+    return {"events": aios_ontology.change_feed(principal.ids)}
+
+
+def _feedback(b: dict) -> dict:
+    """Thumbs up/down on an answer. A thumbs-down also logs the question as unanswered (eval regression set)
+    and, when a remembered procedure produced the answer, counts a failed run against that procedure."""
+    from backend.aios.procedural_memory import store as pm_store
+
+    principal = aios_identity.resolve_principal(b["user"])
+    rating = str(b.get("rating", ""))
+    res = store.record_feedback(b["user"], str(b.get("question", "")), str(b.get("answer", "")), rating,
+                                [str(x) for x in (b.get("sources") or [])][:20], str(b.get("data_mode") or "")[:60])
+    route, recall_id = str(b.get("route") or "")[:20], str(b.get("recall_id") or "")[:40]
+    if rating == "down":
+        store.record_unanswered_question(b["user"], str(b.get("question", "")), f"marked_unhelpful:{route or 'unknown'}",
+                                         "the assistant owner")
+        if recall_id:
+            with pm_store.LOCK, pm_store.conn() as c:
+                row = c.execute("select procedure_id, replayed from pm_recalls where recall_id = ? and actor_audit_id = ?",
+                                (recall_id, principal.audit_id)).fetchone()
+                if row and row["replayed"] and row["procedure_id"]:
+                    c.execute("update pm_procedures set failed_runs = failed_runs + 1 where procedure_id = ?", (row["procedure_id"],))
+                    c.execute("update pm_recalls set helped = 0, reason = reason || '; user marked unhelpful' where recall_id = ?",
+                              (recall_id,))
+                    c.commit()
+    store.append_audit(principal.audit_id, "feedback", f"feedback:{rating}", res["id"], "ALLOW", f"route={route}")
+    return res
+
+
+def _screen(b: dict, key: str) -> str:
+    """Inspect / approve of a real change must come from a click on the Review and Approve card. Chat and voice
+    have no path here; requests without the card's on-screen confirmation are refused."""
+    if b.get("confirmed_on_screen") is not True or b.get("via") != "review_card":
+        raise aios_gate.GateDenied("Changes are only approved with a click on the Review and Approve card.")
+    return str(b.get(key, ""))
+
+
+def _voice_config(user: str) -> dict:
+    from backend.aios.slm import runtime
+    from backend.aios.voice import adapters
+
+    aios_identity.resolve_principal(user)
+    return {**adapters.config(), "internal_model": runtime.available()}
+
+
+def _correct(b: dict) -> dict:
+    from backend.aios.slm import tasks
+
+    aios_identity.resolve_principal(b["user"])
+    return tasks.correct(str(b.get("text", ""))[:2000], source="voice" if b.get("input_mode") == "voice" else "typed")
+
+
+def _correct_feedback(b: dict) -> dict:
+    from backend.aios.voice import corrections
+
+    principal = aios_identity.resolve_principal(b["user"])
+    return corrections.record(principal, str(b.get("original", "")), str(b.get("corrected", "")), str(b.get("final", "")),
+                              str(b.get("action", "")), str(b.get("source", "rules")), str(b.get("input_mode", "typed")))
+
+
+def _transcribe(b: dict) -> dict:
+    from backend.aios.slm import tasks
+    from backend.aios.voice import adapters
+
+    aios_identity.resolve_principal(b["user"])
+    try:
+        t = adapters.transcribe(str(b.get("audio", "")), str(b.get("mime", "audio/webm")))
+    except adapters.VoiceUnavailable as e:
+        return {"available": False, "reason": str(e)}
+    return {"available": True, **t, "correction": tasks.correct(t["text"], source="voice")}
+
+
+def _speak(b: dict) -> dict:
+    from backend.aios.voice import adapters, speech_safety
+
+    aios_identity.resolve_principal(b["user"])
+    safe = speech_safety.speakable(b.get("response") or {"answer": str(b.get("text", ""))})
+    return {**safe, "audio": adapters.synthesize(safe["say"])}
+
+
+def _bus_dispatch(b: dict) -> dict:
+    from backend.aios.slm import bus
+
+    principal = aios_identity.resolve_principal(b["user"])
+    env = b.get("envelope") or {}
+    rep = bus.dispatch(b["user"], principal, env, str(b.get("question", "")))
+    rep.pop("_out", None)
+    return rep
+
+
+def _legacy_chat(body: dict, q: str, scope: str) -> dict:
+    return planner_harness.run_ask_mode(body["user"], q, use_llm=body.get("use_llm", True),
+                                        attachments=body.get("attachments"), tool_scope=scope)
 
 
 def _handle_chat(body: dict) -> dict:
-    return planner_harness.run_ask_mode(
-        body["user"],
-        body.get("message", ""),
-        use_llm=body.get("use_llm", True),
-        attachments=body.get("attachments"),
-        tool_scope=body.get("tool_scope", "all"),
-    )
+    from backend.aios import router
+
+    return router.handle(body, _present, _legacy_chat)
 
 
 def _handle_upload(body: dict) -> dict:
@@ -41,6 +188,13 @@ def _handle_upload(body: dict) -> dict:
     )
 
 
+def _verify_session(token: str) -> dict:
+    claims = auth.verify_token(token)
+    if claims and claims.get("msid") and not ms_oauth.session_alive(claims["msid"]):
+        claims = None
+    return {"valid": bool(claims), "claims": claims}
+
+
 ROUTES_GET = {
     "/api/health": lambda q: {
         "ok": True,
@@ -63,8 +217,9 @@ ROUTES_GET = {
     "/api/auth/roles": lambda q: auth.public_role_directory(),
     "/api/team/directory": lambda q: auth.public_role_directory(),
     "/api/m365/doc": lambda q: workflow.read_word_content(q["user"], q["doc_id"], q.get("revision", "")),
-    "/api/auth/verify": lambda q: {"valid": bool(auth.verify_token(q.get("token", ""))), "claims": auth.verify_token(q.get("token", ""))},
+    "/api/auth/verify": lambda q: _verify_session(q.get("token", "")),
     "/api/chats": lambda q: chats.list_sessions(q["user"]),
+    "/api/actions/catalog": lambda q: actions.catalog(q["user"]),
     "/api/tools": lambda q: tools.list_tools(q["user"]),
     "/api/briefing": lambda q: briefing.build_morning_brief(q["user"]),
     "/api/workflows": lambda q: automations.list_workflows(q["user"]),
@@ -93,6 +248,7 @@ ROUTES_GET = {
         store.user(q["user"])["groups"], store.user(q["user"]).get("team_space")
     ),
     "/api/tool/history": lambda q: tools.get_tool_history(q["user"], q.get("tool_id")),
+    "/api/notifications/seen": lambda q: {"seen_ids": store.get_seen_notification_ids(q["user"])},
     "/api/memory/dual": lambda q: dual_memory.dual_memory_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/graph": lambda q: memorable_engine.graph_snapshot(store.user(q["user"])["groups"]),
     "/api/memory/layers": lambda q: memorable_engine.four_layer_snapshot(store.user(q["user"])["groups"]),
@@ -105,6 +261,17 @@ ROUTES_GET = {
     "/api/mcp/tools": lambda q: {"tools": mcp_server.MCP_TOOLS},
     "/api/feedback/summary": lambda q: store.feedback_summary(),
     "/api/auth/microsoft/status": lambda q: ms_oauth.status(),
+    "/api/aios/catalog": lambda q: aios_gate.catalog(q["user"]),
+    "/api/aios/tools/live": lambda q: aios_status.live(q["user"]),
+    "/api/aios/memory": lambda q: _memory_status(q["user"]),
+    "/api/aios/voice/config": lambda q: _voice_config(q["user"]),
+    "/api/aios/impact/feed": lambda q: _impact_feed(q["user"]),
+    "/api/aios/me": lambda q: aios_identity.resolve_principal(q["user"]).describe(),
+    "/api/aios/approvals": lambda q: aios_gate.pending(q["user"]),
+    "/api/aios/ontology": lambda q: aios_gate.invoke(q["user"], "ontology.impact", {"obj_id": q.get("obj_id", "")}, provenance="user_intent"),
+    "/api/aios/ontology/stats": lambda q: (aios_identity.resolve_principal(q["user"]), aios_ontology.stats())[1],
+    "/api/aios/index/stats": lambda q: (aios_identity.resolve_principal(q["user"]), aios_index.stats())[1],
+    "/api/aios/skills": lambda q: (aios_identity.resolve_principal(q["user"]), aios_skills.list_skills())[1],
 }
 
 ROUTES_POST = {
@@ -116,6 +283,10 @@ ROUTES_POST = {
     ),
     "/api/chats/delete": lambda b: chats.delete_session(b["user"], b["session_id"]),
     "/api/chats/clear": lambda b: chats.clear_sessions(b["user"], b.get("range", "all")),
+    "/api/notifications/seen": lambda b: {
+        "ok": True,
+        "seen_ids": store.mark_notifications_seen(b["user"], b.get("notif_ids") or []),
+    },
     "/api/tools/connect": lambda b: tools.set_connection(b["user"], b["tool_id"], True),
     "/api/tools/disconnect": lambda b: tools.set_connection(b["user"], b["tool_id"], False),
     "/api/tools/add": lambda b: tools.add_custom_tool(
@@ -131,19 +302,12 @@ ROUTES_POST = {
     "/api/workflows/run": lambda b: automations.run_workflow(b["user"], b["workflow_id"]),
     "/api/workflows/delete": lambda b: automations.delete_workflow(b["user"], b["workflow_id"]),
     "/api/teams/post": lambda b: ms_graph.post_teams_message(b["user"], b["message"], b.get("title")),
-    "/api/feedback": lambda b: store.record_feedback(
-        b["user"],
-        b.get("question", ""),
-        b.get("answer", ""),
-        b["rating"],
-        b.get("sources", []),
-        b.get("data_mode", "Local model – internal data"),
-    ),
+    "/api/feedback": lambda b: _feedback(b),
     "/api/draft/send_for_approval": lambda b: planner_harness.send_draft_for_approval(
         b["user"],
         b["draft_id"],
         b.get("title", "Draft Change Request"),
-        b.get("target", "REQ-089"),
+        b["target"],
         b.get("summary", ""),
     ),
     "/api/m365/doc/save": lambda b: workflow.save_word_document(
@@ -178,15 +342,16 @@ ROUTES_POST = {
         b["requirement_id"],
         b.get("change_type", "deviation"),
         b.get("reason", ""),
-        b.get("project_id", "PRJ-KR1"),
+        b.get("project_id", ""),
     ),
     "/api/waypoint/comment": lambda b: waypoint.add_requirement_comment(
         b["user"], b["requirement_id"], b.get("text", "")
     ),
     "/api/critic/trigger": lambda b: planner_harness.run_continuous_critic(
-        actor_id=b.get("user", "role_3d_cad"),
+        actor_id=b["user"],
         trigger_type=b.get("trigger_type", "cad_upload"),
-        artifact_name=b.get("artifact", "Housing_v4.step"),
+        artifact_name=b.get("artifact", ""),
+        step_content=b.get("step_content"),
     ),
     "/api/memory/recall": lambda b: memorable_engine.cascade_recall(
         b["query"], store.user(b["user"])["groups"]
@@ -217,13 +382,31 @@ ROUTES_POST = {
     ),
     "/api/benchmarks/run": lambda b: benchmarks.run_all_benchmarks(),
     "/api/github/pulls/check": lambda b: github_client.api_pr_check(b["user"], b),
-    "/api/mcp": lambda b: mcp_server.handle_jsonrpc(b),
+    "/api/actions/preview": lambda b: actions.preview(b["user"], str(b.get("action", "")), b.get("params") or {}),
+    "/api/actions/execute": lambda b: actions.execute(b["user"], str(b.get("confirm_token", ""))),
+    "/api/mcp": lambda b: mcp_server.handle_jsonrpc(b, actor_id=b["user"]),
+    # ---- Company AI OS: READ/DRAFT/WRITE gate, two-step approvals, ontology, index, skills
+    "/api/aios/invoke": lambda b: aios_gate.invoke(b["user"], str(b.get("tool", "")), b.get("args") or {}, provenance="user_intent"),
+    "/api/aios/approvals/inspect": lambda b: aios_gate.inspect(b["user"], _screen(b, "approval_id")),
+    "/api/aios/approvals/approve": lambda b: aios_gate.approve_and_commit(
+        b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", ""))),
+    "/api/aios/approvals/reject": lambda b: aios_gate.reject(b["user"], str(b.get("approval_id", ""))),
+    "/api/aios/memory/consent": lambda b: _memory_consent(b["user"], str(b.get("mode", ""))),
+    "/api/aios/correct": lambda b: _correct(b),
+    "/api/aios/correct/feedback": lambda b: _correct_feedback(b),
+    "/api/aios/voice/transcribe": lambda b: _transcribe(b),
+    "/api/aios/voice/speak": lambda b: _speak(b),
+    "/api/aios/bus/dispatch": lambda b: _bus_dispatch(b),
+    "/api/aios/impact/check": lambda b: (aios_identity.resolve_principal(b["user"]), aios_ontology.background_check(b["user"]))[1],
+    "/api/aios/index/sync": lambda b: _aios_sync(b),
+    "/api/aios/skills/save": lambda b: aios_skills.save(b["user"], aios_identity.resolve_principal(b["user"]).oid, str(b.get("name", "")),
+                                                        str(b.get("trigger", "")), b.get("steps") or [], int(b.get("ttl_days", 90))),
     "/api/reset": lambda b: store.reset() or {"ok": True},
 }
 
 
 _PUBLIC_GET = {"/api/auth/microsoft/status", "/api/health", "/api/connectors/status", "/api/bedrock/status", "/api/auth/roles", "/api/auth/verify", "/api/users", "/api/mcp/tools", "/api/benchmarks"}
-_PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/microsoft/signout", "/api/reset", "/api/mcp", "/api/benchmarks/run"}
+_PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/microsoft/signout", "/api/reset", "/api/benchmarks/run"}
 
 
 for _gh_path in github_client.API_GET:
@@ -303,6 +486,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if url.path not in _PUBLIC_GET:
                     q["user"] = auth_policy.resolve_actor_from_request(self.headers, q.get("user"))
+            except ms_oauth.MicrosoftNotConnected as e:
+                return self.send(401, {"error": str(e), "connected": False, "session_expired": True})
             except PermissionError as e:
                 return self.send(403, {"error": str(e).strip("'")})
             return self._run(ROUTES_GET[url.path], q)
@@ -335,8 +520,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, {"error": "not found"})
         body = json.loads(raw or b"{}")
         try:
-            if path not in _PUBLIC_POST and ("user" in body or not get_config().dev_mock_auth):
+            if path not in _PUBLIC_POST and ("user" in body or path == "/api/mcp" or path.startswith("/api/aios/") or not get_config().dev_mock_auth):
                 body["user"] = auth_policy.resolve_actor_from_request(self.headers, body.get("user"))
+        except ms_oauth.MicrosoftNotConnected as e:
+            return self.send(401, {"error": str(e), "connected": False, "session_expired": True})
         except PermissionError as e:
             return self.send(403, {"error": str(e).strip("'")})
         self._run(ROUTES_POST[path], body)
@@ -345,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send(200, fn(arg))
         except ms_oauth.MicrosoftNotConnected as e:
-            self.send(401, {"error": str(e), "connected": False})
+            self.send(401, {"error": str(e), "connected": False, "session_expired": True})
         except PermissionError as e:
             self.send(403, {"error": str(e).strip("'")})
         except ms_oauth.GraphError as e:
@@ -389,7 +576,7 @@ def main(host: str | None = None, port: int | None = None) -> None:
         time.sleep(3)
         while True:
             try:
-                briefing.ensure_automated_checks("role_systems_ai")
+                briefing.ensure_automated_checks(store.primary_role_id())
             except Exception:
                 pass
             time.sleep(300)

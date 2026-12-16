@@ -72,7 +72,7 @@ def main() -> None:
 
     # --- Reads are normalized from live API shapes -----------------------------------------
     ROUTES[("GET", f"/repos/{REPO}/pulls")] = (200, [{
-        "number": 7, "title": "Raise limit REQ-089", "state": "open", "draft": False,
+        "number": 7, "title": "Raise limit REQ-123", "state": "open", "draft": False,
         "user": {"login": "dev-a"}, "head": {"ref": "feat/req-089", "sha": "a" * 40}, "base": {"ref": "main"},
         "body": "", "labels": [], "requested_reviewers": [], "html_url": f"https://github.com/{REPO}/pull/7",
     }])
@@ -91,10 +91,10 @@ def main() -> None:
     p = github_client.list_pulls()
     assert p["items"] == [] and "403" in p["error"]
 
-    # --- RBAC: GitHub reads are fail-closed to the engineering group -----------------------
+    # --- Identity: unknown principals are refused (GitHub itself enforces repository access) --
     try:
-        github_client.api_get("role_intern", "/api/github/pulls", {})
-        raise AssertionError("intern must be denied GitHub access")
+        github_client.api_get("someone-else", "/api/github/pulls", {})
+        raise AssertionError("unknown identity must be denied GitHub access")
     except PermissionError:
         pass
 

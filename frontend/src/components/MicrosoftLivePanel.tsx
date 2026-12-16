@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, microsoftLoginHref } from "@/lib/api";
+import { apiGet, endSession } from "@/lib/api";
+import { ActionButton, ActionConfirmDialog, type ActionRequest, useActionCatalog } from "./ActionConfirm";
 import type { DocumentInspectResult, RoleUser } from "@/lib/types";
 import { DocumentInspectorPane } from "./DocumentInspectorPane";
 
@@ -58,6 +59,30 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
   const [citeLabel, setCiteLabel] = useState("");
   const [doc, setDoc] = useState<DocumentInspectResult | null>(null);
   const [docLoading, setDocLoading] = useState(false);
+  // In-tool actions (you act, preview then confirm). Need ChannelMessage.Send / Files.ReadWrite.All consent.
+  const catalog = useActionCatalog(actor.user_id);
+  const [request, setRequest] = useState<ActionRequest | null>(null);
+  const [postText, setPostText] = useState("");
+  const [upFile, setUpFile] = useState<File | null>(null);
+  const [upReplace, setUpReplace] = useState(false);
+  const [upErr, setUpErr] = useState("");
+
+  async function uploadToCurrentFolder() {
+    setUpErr("");
+    const cur = path[path.length - 1];
+    if (!cur || !upFile) return;
+    if (upFile.size > 4 * 1024 * 1024) {
+      setUpErr("Files up to 4 MB can be uploaded here.");
+      return;
+    }
+    const buf = new Uint8Array(await upFile.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    setRequest({
+      action: "sharepoint.upload_file",
+      params: { drive_id: cur.drive_id, parent_id: cur.item_id, filename: upFile.name, content_b64: btoa(bin), replace: upReplace },
+    });
+  }
 
   const fail = (e: unknown, fallback: string) => setError(e instanceof Error ? e.message : fallback);
 
@@ -161,14 +186,14 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
           <b>Live Microsoft 365 is not connected in this session.</b>{" "}
           <span className="muted">
             {data.configured
-              ? "Sign in with Microsoft to read the SharePoint, OneDrive and Teams data your own account can open."
+              ? "Your Microsoft sign-in has ended. Sign in again on the login page; all tools use that one sign-in."
               : "Microsoft sign-in isn't configured on the backend yet."}
           </span>
         </div>
         {data.configured && (
-          <a className="btn btn-primary" style={{ fontSize: 12 }} href={microsoftLoginHref()}>
-            Sign in with Microsoft
-          </a>
+          <button type="button" className="btn btn-primary" style={{ fontSize: 12 }} onClick={() => endSession()}>
+            Sign in again
+          </button>
         )}
       </div>
     );
@@ -195,15 +220,26 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
       <div className="row" style={{ gap: 8, fontSize: 12.5, flexWrap: "wrap" }}>
         <span className="badge ok">Live · Microsoft Graph v1.0 · delegated</span>
         <span className="muted" style={{ flex: 1 }}>
-          Signed in as <b>{actor.email || actor.name}</b> · role {actor.role} · read-only · {Object.entries(caps).filter(([, v]) => v).map(([k]) => k.replace("_", " ")).join(", ") || "profile only"}
+          Signed in as <b>{actor.email || actor.name}</b> · role {actor.role} · writes only when you confirm · {Object.entries(caps).filter(([, v]) => v).map(([k]) => k.replace("_", " ")).join(", ") || "profile only"}
         </span>
         <button type="button" className="btn" style={{ fontSize: 12 }} onClick={load}>Refresh</button>
       </div>
       {(data?.write_scopes_on_token?.length ?? 0) > 0 && (
-        <div className="badge warn" style={{ padding: "6px 10px" }}>
-          The token also carries write permissions ({data!.write_scopes_on_token!.join(", ")}). This app never uses them; ask IT to remove them for a strictly read-only grant.
+        <div className="muted" style={{ fontSize: 11.5 }}>
+          Write permissions granted: {data!.write_scopes_on_token!.join(", ")}. They are used only for actions you preview and confirm.
         </div>
       )}
+      <ActionConfirmDialog
+        userId={actor.user_id}
+        request={request}
+        onClose={() => setRequest(null)}
+        onDone={() => {
+          setPostText("");
+          setUpFile(null);
+          if (channel) openChannel(channel);
+          if (path.length) browse(path);
+        }}
+      />
       {error && <div className="badge bad" style={{ padding: "6px 10px" }}>{error}</div>}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10 }}>
@@ -263,6 +299,17 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 {children?.items.map((f) =>
                   fileRow(f, () => browse([...path, { drive_id: f.drive_id || path[path.length - 1].drive_id, item_id: f.id, name: f.name }]))
                 )}
+                <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap", fontSize: 12, borderTop: "1px solid var(--line, #eee)", paddingTop: 8 }}>
+                  <b>Upload here</b>
+                  <input type="file" onChange={(e) => setUpFile(e.target.files?.[0] || null)} style={{ fontSize: 12 }} />
+                  <label className="row" style={{ gap: 4 }}>
+                    <input type="checkbox" checked={upReplace} onChange={(e) => setUpReplace(e.target.checked)} /> replace if it exists
+                  </label>
+                  <ActionButton catalog={catalog} action="sharepoint.upload_file" onClick={uploadToCurrentFolder}>
+                    Preview upload
+                  </ActionButton>
+                  {upErr && <span className="badge bad">{upErr}</span>}
+                </div>
               </div>
             )}
           </>
@@ -307,6 +354,22 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 <Skip text={chanFiles?.skipped} />
                 {chanFiles && !chanFiles.skipped && chanFiles.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files.</div>}
                 {chanFiles?.items.slice(0, 15).map((f) => fileRow(f))}
+                <div style={{ fontWeight: 600, fontSize: 12, margin: "10px 0 4px" }}>Post to # {channel.name}</div>
+                <textarea
+                  value={postText}
+                  onChange={(e) => setPostText(e.target.value)}
+                  placeholder="Write a message to the channel (posted as you)..."
+                  style={{ width: "100%", minHeight: 60, fontSize: 12.5, padding: 6, borderRadius: 8, border: "1px solid var(--line, #ddd)", background: "transparent", color: "inherit", boxSizing: "border-box" }}
+                />
+                <div style={{ marginTop: 4 }}>
+                  <ActionButton
+                    catalog={catalog}
+                    action="teams.post_message"
+                    onClick={() => setRequest({ action: "teams.post_message", params: { team_id: channel.team_id, channel_id: channel.id, text: postText } })}
+                  >
+                    Preview post
+                  </ActionButton>
+                </div>
                 <div style={{ fontWeight: 600, fontSize: 12, margin: "10px 0 4px" }}>Recent messages</div>
                 {!chanMsgs && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
                 <Skip text={chanMsgs?.skipped} />

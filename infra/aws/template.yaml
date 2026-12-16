@@ -34,10 +34,6 @@ Parameters:
     Default: ""
     NoEcho: true
     Description: Accounts allowed to sign in (UPNs or object ids). Empty = nobody (fail-closed)
-  MicrosoftRoleMap:
-    Type: String
-    Default: ""
-    NoEcho: true
   MicrosoftWebhookClientState:
     Type: String
     Default: ""
@@ -80,7 +76,6 @@ Globals:
         MICROSOFT_REDIRECT_URI: !Ref MicrosoftRedirectUri
         FRONTEND_URL: !Ref FrontendUrl
         MICROSOFT_ALLOWED_ACCOUNTS: !Ref MicrosoftAllowedAccounts
-        MICROSOFT_ROLE_MAP: !Ref MicrosoftRoleMap
         MICROSOFT_WEBHOOK_CLIENT_STATE: !Ref MicrosoftWebhookClientState
         SESSION_SECRET: !Ref SessionSecret
         DEV_MOCK_AUTH: "false"

@@ -1,0 +1,388 @@
+"""READ / DRAFT / WRITE MCP gate. Write safety lives here, in code, not in prompts.
+
+Every tool is classified below. `invoke()` runs, in order:
+  1. tool lookup (unknown -> deny)
+  2. identity from the signed-in Entra credentials (fail-closed); tiers capped only by Entra app roles
+     on the token, if any. Each source tool still enforces its own permission under that account.
+  3. provenance: DRAFT and WRITE need `user_intent` (parsed from the person's own message).
+     Text read from tools or proposed by a model can never trigger them.
+  4. READ  -> handler runs, audited
+     DRAFT -> sandbox validator must pass, handler runs inside the sandbox, audited
+     WRITE -> never runs here. It is staged as an approval with a diff hash and an idempotency key.
+  5. `inspect()` (step 1) returns the full diff and its hash and marks the approval inspected.
+     `approve_and_commit()` (step 2) needs the same human, the inspected hash, the idempotency key,
+     an unexpired approval, and a fresh preview whose hash still matches; then commits exactly once.
+
+Approve/commit is exposed only on the authenticated HTTP API (a human click), never as an MCP tool
+and never from chat text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from backend.aios import identity, m365_tools as M, untrusted, workflows
+from backend.aios.db import LOCK, conn
+from backend.aios.identity import IdentityDenied, Principal, Tier
+from backend.aios.workflows import Ctx, Skipped
+from backend.core.store import append_audit, emit, now
+
+
+class GateDenied(PermissionError):
+    pass
+
+
+Handler = Callable[[Ctx, dict[str, Any]], dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    tier: Tier
+    source: str
+    description: str
+    handler: Handler | None = None                       # READ / DRAFT
+    sandbox: Callable[[dict[str, Any]], str | None] | None = None   # DRAFT
+    preview: Handler | None = None                       # WRITE
+    commit: Handler | None = None                        # WRITE
+    schema: dict[str, Any] = field(default_factory=dict)
+
+
+def _obj(props: dict[str, str], required: list[str] | None = None) -> dict[str, Any]:
+    return {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": required or []}
+
+
+W = workflows
+REGISTRY: dict[str, Tool] = {t.name: t for t in [
+    # ---------------- READ
+    Tool("calendar.meetings", Tier.READ, "calendar",
+         "Your past and/or upcoming meetings (any date range): subject, times, Teams or not, organizer, every attendee "
+         "with their response, join link.", M.calendar_meetings,
+         schema=_obj({"when": "string", "start": "string", "end": "string", "days_back": "integer", "days_ahead": "integer",
+                      "query": "string", "person": "string", "booked_by_others": "boolean"})),
+    Tool("teams.mentions", Tier.READ, "teams",
+         "Who @mentioned you (matched on your Entra id) in Teams chats, meeting chats and channels: sender, where, when, snippet.",
+         M.teams_mentions, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string", "channel": "string"})),
+    Tool("teams.messages", Tier.READ, "teams",
+         "Recent Teams messages, optionally only from one teammate (by name) or one chat/channel (by name).",
+         M.teams_messages, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string",
+                                         "channel": "string", "chat": "string"})),
+    Tool("teams.directory", Tier.READ, "teams", "Teams you belong to and their channels.", M.teams_directory,
+         schema=_obj({})),
+    Tool("access.scopes", Tier.READ, "microsoft",
+         "Microsoft Graph permissions on your live token and which tools they unlock or block.", M.access_scopes, schema=_obj({})),
+    Tool("teams.activity", Tier.READ, "teams", "Who messaged or @mentioned you in Teams (chats and channels).",
+         W.teams_activity, schema=_obj({"days": "integer"})),
+    Tool("calendar.bookings", Tier.READ, "calendar", "Meetings other people booked on your calendar.",
+         W.calendar_bookings, schema=_obj({"days": "integer"})),
+    Tool("sharepoint.brief", Tier.READ, "sharepoint", "Short brief of a SharePoint document with revision and section citations.",
+         W.sharepoint_brief, schema=_obj({"cite": "string", "url": "string", "query": "string", "focus": "string"})),
+    Tool("index.answer", Tier.READ, "index", "Answer only from released, permitted, indexed sources (refuses otherwise).",
+         W.released_answer, schema=_obj({"question": "string"}, ["question"])),
+    Tool("github.list_prs", Tier.READ, "github", "Open pull requests with linked requirement ids.",
+         W.github_list_prs, schema=_obj({"state": "string"})),
+    Tool("github.list_issues", Tier.READ, "github", "Open issues with linked requirement ids.",
+         W.github_list_issues, schema=_obj({"state": "string"})),
+    Tool("github.pr_inspect", Tier.READ, "github", "PR diff, checks and WayPoint/spec cross-check.",
+         W.github_pr_inspect, schema=_obj({"number": "integer"}, ["number"])),
+    Tool("github.diagnose", Tier.READ, "github", "Diagnose an issue, a PR's failing checks or a failed run.",
+         W.github_diagnose, schema=_obj({"number": "integer", "run_id": "integer", "kind": "string"})),
+    Tool("waypoint.requirement", Tier.READ, "waypoint", "A WayPoint requirement with its digital-thread impact.",
+         W.waypoint_requirement, schema=_obj({"req_id": "string"}, ["req_id"])),
+    Tool("ontology.impact", Tier.READ, "ontology", "Objects linked to an ontology object (impact analysis).",
+         W.ontology_impact, schema=_obj({"obj_id": "string", "depth": "integer"}, ["obj_id"])),
+    # ---------------- DRAFT (sandboxed)
+    Tool("github.draft_fix_pr", Tier.DRAFT, "github", "Create a cosmo-fix/* branch and a DRAFT pull request.",
+         W.github_draft_fix_pr, sandbox=W.sandbox_fix_pr,
+         schema=_obj({"ref_number": "integer", "base": "string", "branch": "string", "title": "string", "body": "string",
+                      "edits": "array"}, ["edits"])),
+    Tool("waypoint.draft_cr", Tier.DRAFT, "waypoint", "Draft a WayPoint change request inside Cosmo (not sent).",
+         W.waypoint_draft_cr, sandbox=W.sandbox_local,
+         schema=_obj({"req_id": "string", "title": "string", "reason": "string", "proposed": "string"}, ["req_id"])),
+    Tool("teams.prepare_card", Tier.DRAFT, "teams", "Prepare a Teams summary card (not posted).",
+         W.teams_prepare_card, sandbox=W.sandbox_local, schema=_obj({"title": "string", "lines": "array"})),
+    # ---------------- WRITE (two-step human approval)
+    Tool("github.merge_pr", Tier.WRITE, "github", "Merge a pull request into its base branch.",
+         preview=W.write_github_merge_preview, commit=W.write_github_merge_commit,
+         schema=_obj({"number": "integer", "method": "string"}, ["number"])),
+    Tool("sharepoint.publish_revision", Tier.WRITE, "sharepoint", "Publish (overwrite) a SharePoint document revision.",
+         preview=W.write_sharepoint_publish_preview, commit=W.write_sharepoint_publish_commit,
+         schema=_obj({"drive_id": "string", "parent_id": "string", "filename": "string", "content_b64": "string"},
+                     ["drive_id", "filename", "content_b64"])),
+    Tool("waypoint.approve_cr", Tier.WRITE, "waypoint", "Approve a WayPoint change request.",
+         preview=W.write_waypoint_approve_preview, commit=W.write_waypoint_approve_commit,
+         schema=_obj({"cr_id": "string", "comment": "string"}, ["cr_id"])),
+    Tool("teams.post_channel_update", Tier.WRITE, "teams", "Post an official update to a Teams channel.",
+         preview=W.write_teams_post_preview, commit=W.write_teams_post_commit,
+         schema=_obj({"team_id": "string", "channel_id": "string", "text": "string"}, ["team_id", "channel_id", "text"])),
+]}
+
+
+def _ttl() -> int:
+    try:
+        return max(60, min(int(os.environ.get("COSMO_APPROVAL_TTL_SECONDS", "900")), 86400))
+    except ValueError:
+        return 900
+
+
+def _canon(v: Any) -> str:
+    return json.dumps(v, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _sha(v: Any) -> str:
+    return hashlib.sha256(_canon(v).encode()).hexdigest()
+
+
+def classify(name: str) -> Tier:
+    t = REGISTRY.get(name)
+    if not t:
+        raise GateDenied(f"Unknown tool {name}")
+    return t.tier
+
+
+def _deny(who: str, name: str, why: str) -> GateDenied:
+    append_audit(who, "aios", f"gate:{name}", name, "DENY", why[:200])
+    return GateDenied(why)
+
+
+def _check(actor_id: str, name: str, provenance: str, principal: Principal | None) -> tuple[Tool, Principal]:
+    tool = REGISTRY.get(name)
+    if not tool:
+        raise _deny(actor_id, name, f"Unknown tool {name}")
+    try:
+        principal = principal or identity.resolve_principal(actor_id)
+    except IdentityDenied as e:
+        raise _deny(actor_id, name, str(e))
+    who = principal.audit_id
+    if tool.tier not in principal.tiers:
+        raise _deny(who, name, {"READ": "Your Microsoft account isn't set up to read company data through Cosmo.",
+                                "DRAFT": "Your Microsoft account isn't set up to prepare drafts through Cosmo.",
+                                "WRITE": "Your Microsoft account isn't set up to make changes through Cosmo."}[tool.tier.value]
+                    + " Your Microsoft admin manages this.")
+    if tool.tier != Tier.READ and provenance != untrusted.USER_INTENT:
+        raise _deny(who, name, "I only prepare or change things when you ask for it directly in your own message.")
+    return tool, principal
+
+
+def invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
+           principal: Principal | None = None) -> dict[str, Any]:
+    """Single entry point for chat, MCP and HTTP. Default provenance is the least trusted one."""
+    args = dict(args or {})
+    tool, principal = _check(actor_id, name, provenance, principal)
+    ctx = Ctx(actor_id, principal, provenance)
+    who = principal.audit_id
+    base = {"tool": name, "tier": tool.tier.value, "principal": principal.label}
+    t0 = time.perf_counter()
+    if tool.tier == Tier.READ:
+        try:
+            out = tool.handler(ctx, args)
+        except Skipped as e:
+            _exec_audit(who, name, "SKIP", str(e), args, t0)
+            return {**base, "status": "skipped", "skipped": str(e)}
+        except Exception as e:
+            _exec_audit(who, name, "ERROR", f"{type(e).__name__}: {e}", args, t0)
+            raise
+        _exec_audit(who, name, "PARTIAL" if (out or {}).get("missing") else "ALLOW", summarize(out), args, t0)
+        return {**base, "status": "ok", "result": out}
+    if tool.tier == Tier.DRAFT:
+        why = tool.sandbox(args) if tool.sandbox else "No sandbox defined"
+        if why:
+            raise _deny(who, name, f"I can only prepare this as a safe draft, and {why[:1].lower() + why[1:]}")
+        out = tool.handler(ctx, args)
+        _exec_audit(who, name, "BLOCKED" if out.get("blocked") else "ALLOW", summarize(out), args, t0)
+        append_audit(who, "aios", f"draft:{name}", out.get("draft_id", name), "ALLOW" if not out.get("blocked") else "BLOCKED",
+                     str(out.get("note") or out.get("blocked") or "")[:200])
+        return {**base, "status": "blocked" if out.get("blocked") else "drafted", "result": out}
+    return stage(ctx, tool, args)
+
+
+# ---------------------------------------------------------------- execution log (hash-chained)
+
+def summarize(out: Any) -> str:
+    """One line on what a tool returned: list sizes and missing permissions, never content."""
+    if not isinstance(out, dict):
+        return "returned"
+    parts = [f"{k}={len(v)}" for k, v in out.items() if isinstance(v, list) and k not in ("granted_scopes", "errors", "missing")][:6]
+    if out.get("missing"):
+        parts.append("missing=" + ",".join(sorted({m["permission"] for m in out["missing"]}))[:120])
+    if out.get("window"):
+        parts.append(f"window={out['window']}")
+    return "; ".join(parts) or "returned"
+
+
+def _exec_audit(who: str, name: str, decision: str, detail: str, args: dict[str, Any], t0: float) -> None:
+    keys = ",".join(sorted(args)) or "-"
+    append_audit(who, "aios", f"tool:{name}", name, decision,
+                 f"{detail[:300]} | args:{keys} | {round((time.perf_counter() - t0) * 1000)}ms")
+
+
+# ---------------------------------------------------------------- WRITE: stage -> inspect -> approve & commit
+
+def _row(approval_id: str):
+    with conn() as c:
+        r = c.execute("select * from aios_approvals where approval_id = ?", (approval_id,)).fetchone()
+    if not r:
+        raise GateDenied("Unknown approval.")
+    return r
+
+
+def _public(r, with_diff: bool = False) -> dict[str, Any]:
+    prev = json.loads(r["preview_json"])
+    out = {"approval_id": r["approval_id"], "tool": r["tool"], "tier": "WRITE", "status": r["status"],
+           "idem_key": r["idem_key"], "title": prev.get("title"), "target": prev.get("target"),
+           "summary": prev.get("summary", []), "warnings": prev.get("warnings", []), "blocked": prev.get("blocked"),
+           "expires_in": max(0, int(r["expires_at"] - time.time())), "created_at": r["created_at"]}
+    if with_diff:
+        out.update(diff=prev.get("diff") or prev.get("body_preview") or "", diff_hash=r["diff_hash"],
+                   cross_check=prev.get("cross_check"), impact=prev.get("impact"))
+    if r["result_json"]:
+        out["result"] = json.loads(r["result_json"])
+    return out
+
+
+def stage(ctx: Ctx, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    params = dict(args)
+    preview = tool.preview(ctx, params)   # may normalise params (e.g. pins the PR head SHA)
+    idem = _sha([tool.name, ctx.actor_id, params])
+    with LOCK, conn() as c:
+        prior = c.execute("select * from aios_approvals where idem_key = ?", (idem,)).fetchone()
+        if prior and prior["status"] in ("staged", "inspected") and prior["expires_at"] > time.time():
+            return {"tool": tool.name, "tier": "WRITE", "principal": ctx.principal.label, "status": "approval_required",
+                    "deduplicated": True, "approval": _public(prior)}
+        if prior and prior["status"] == "committed":
+            return {"tool": tool.name, "tier": "WRITE", "principal": ctx.principal.label, "status": "already_committed",
+                    "approval": _public(prior)}
+        if prior:
+            c.execute("delete from aios_approvals where idem_key = ?", (idem,))
+        aid = f"APR-{uuid.uuid4().hex[:10].upper()}"
+        c.execute("""insert into aios_approvals (approval_id, tool, actor_id, principal_oid, params_json, preview_json, diff_hash,
+                     idem_key, status, created_at, expires_at) values (?,?,?,?,?,?,?,?,?,?,?)""",
+                  (aid, tool.name, ctx.actor_id, ctx.principal.oid, _canon(params), json.dumps(preview, default=str),
+                   _sha([params, preview.get("diff"), preview.get("summary")]), idem,
+                   "blocked" if preview.get("blocked") else "staged", now(), time.time() + _ttl()))
+        c.commit()
+    append_audit(ctx.principal.audit_id, "aios", f"stage:{tool.name}", aid, "BLOCKED" if preview.get("blocked") else "PENDING",
+                 str(preview.get("title") or tool.name)[:180])
+    return {"tool": tool.name, "tier": "WRITE", "principal": ctx.principal.label,
+            "status": "blocked" if preview.get("blocked") else "approval_required", "approval": _public(_row(aid))}
+
+
+def _owned(actor_id: str, r) -> Principal:
+    if r["actor_id"] != actor_id:
+        raise _deny(actor_id, r["tool"], "This approval belongs to another session.")
+    if r["expires_at"] < time.time():
+        with LOCK, conn() as c:
+            c.execute("update aios_approvals set status = 'expired' where approval_id = ?", (r["approval_id"],))
+            c.commit()
+        raise _deny(actor_id, r["tool"], "This approval expired. Ask me again to prepare it.")
+    _tool, principal = _check(actor_id, r["tool"], untrusted.USER_INTENT, None)  # re-read credentials now
+    if principal.oid != r["principal_oid"]:
+        raise _deny(principal.audit_id, r["tool"], "Only the person who requested this change can approve it.")
+    return principal
+
+
+def inspect(actor_id: str, approval_id: str) -> dict[str, Any]:
+    """Step 1: show the exact diff and its hash; marks the approval inspected."""
+    r = _row(approval_id)
+    principal = _owned(actor_id, r)
+    if r["status"] not in ("staged", "inspected"):
+        raise GateDenied(f"This request is already {r['status']}.")
+    with LOCK, conn() as c:
+        c.execute("update aios_approvals set status = 'inspected', inspected_at = ?, inspected_hash = ? where approval_id = ?",
+                  (now(), r["diff_hash"], approval_id))
+        c.commit()
+    append_audit(principal.audit_id, "aios", f"inspect:{r['tool']}", approval_id, "ALLOW", f"diff {r['diff_hash'][:16]} inspected")
+    return _public(_row(approval_id), with_diff=True)
+
+
+def approve_and_commit(actor_id: str, approval_id: str, idem_key: str, diff_hash: str) -> dict[str, Any]:
+    """Step 2: commit exactly once, only after inspection of this exact diff by this human."""
+    from backend.core import policy_gate
+    from backend.core.store import claim_event_idempotency, record_event_idempotency_result
+
+    r = _row(approval_id)
+    principal = _owned(actor_id, r)
+    policy_gate.enforce_human_approver(actor_id, r["tool"], [])
+    if r["status"] == "committed":
+        return {**_public(r), "deduplicated": True}
+    if r["status"] != "inspected" or not r["inspected_at"]:
+        raise _deny(principal.audit_id, r["tool"], "Review the changes first, then approve.")
+    if idem_key != r["idem_key"] or diff_hash != r["inspected_hash"]:
+        raise _deny(principal.audit_id, r["tool"], "This approval doesn't match the changes you reviewed. Review them again.")
+    tool = REGISTRY[r["tool"]]
+    ctx = Ctx(actor_id, principal, untrusted.USER_INTENT)
+    params = json.loads(r["params_json"])
+    fresh = tool.preview(ctx, dict(params))
+    if fresh.get("blocked"):
+        raise _deny(principal.audit_id, r["tool"], f"This can't go ahead right now: {fresh['blocked']}")
+    if _sha([params, fresh.get("diff"), fresh.get("summary")]) != r["diff_hash"]:
+        with LOCK, conn() as c:
+            c.execute("update aios_approvals set status = 'rejected' where approval_id = ?", (approval_id,))
+            c.commit()
+        raise _deny(principal.audit_id, r["tool"], "The target changed after you reviewed it. Ask me again so you can review the latest version.")
+    is_new, prior = claim_event_idempotency(f"aios:{r['idem_key']}", "aios_gate", r["tool"])
+    if not is_new:
+        return {**_public(r), "deduplicated": True, "result": prior}
+    try:
+        result = tool.commit(ctx, params)
+    except Exception as e:
+        with LOCK, conn() as c:
+            c.execute("update aios_approvals set status = 'failed', result_json = ? where approval_id = ?",
+                      (json.dumps({"error": f"{type(e).__name__}: {str(e)[:300]}"}), approval_id))
+            c.commit()
+        append_audit(principal.audit_id, "aios", f"commit:{r['tool']}", approval_id, "ERROR", f"{type(e).__name__}: {str(e)[:150]}")
+        raise
+    record_event_idempotency_result(f"aios:{r['idem_key']}", result)
+    with LOCK, conn() as c:
+        c.execute("update aios_approvals set status = 'committed', approved_at = ?, result_json = ? where approval_id = ?",
+                  (now(), json.dumps(result, default=str), approval_id))
+        c.commit()
+    append_audit(principal.audit_id, "aios", f"commit:{r['tool']}", approval_id, "ALLOW",
+                 f"approved after inspection; diff {r['diff_hash'][:16]}; idem {r['idem_key'][:16]}")
+    emit("aios", f"{r['tool']} committed after two-step approval", approval_id=approval_id)
+    return {**_public(_row(approval_id)), "result": result}
+
+
+def reject(actor_id: str, approval_id: str) -> dict[str, Any]:
+    r = _row(approval_id)
+    if r["actor_id"] != actor_id:
+        raise GateDenied("This approval belongs to another session.")
+    with LOCK, conn() as c:
+        c.execute("update aios_approvals set status = 'rejected' where approval_id = ? and status in ('staged','inspected','blocked')",
+                  (approval_id,))
+        c.commit()
+    append_audit(f"entra:{r['principal_oid']}", "aios", f"reject:{r['tool']}", approval_id, "ALLOW", "rejected by user")
+    return _public(_row(approval_id))
+
+
+def pending(actor_id: str) -> list[dict[str, Any]]:
+    with conn() as c:
+        rows = c.execute("""select * from aios_approvals where actor_id = ? and status in ('staged','inspected')
+                            and expires_at > ? order by created_at desc""", (actor_id, time.time())).fetchall()
+    return [_public(r) for r in rows]
+
+
+def catalog(actor_id: str) -> dict[str, Any]:
+    try:
+        principal: Principal | None = identity.resolve_principal(actor_id)
+        desc: dict[str, Any] = principal.describe()
+    except IdentityDenied as e:
+        principal, desc = None, {"error": str(e)}
+    tools = [{"name": t.name, "tier": t.tier.value, "source": t.source, "description": t.description,
+              "allowed": bool(principal and t.tier in principal.tiers),
+              "enforced_by": "source tool permission" + (" + two-step approval" if t.tier == Tier.WRITE else "")}
+             for t in REGISTRY.values()]
+    return {"identity": desc, "tools": tools}
+
+
+def mcp_tools() -> list[dict[str, Any]]:
+    """MCP tools/list. WRITE tools only *stage*; approve/commit is never an MCP tool."""
+    return [{"name": t.name, "description": f"[{t.tier.value}] {t.description}"
+             + (" Stages a two-step human approval; does not execute." if t.tier == Tier.WRITE else ""),
+             "inputSchema": t.schema or {"type": "object", "properties": {}}} for t in REGISTRY.values()]

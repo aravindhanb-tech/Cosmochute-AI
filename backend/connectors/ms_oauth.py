@@ -143,7 +143,7 @@ def _unseal(blob: str) -> dict[str, Any] | None:
         return None
 
 
-_SECRET_FIELDS = ("access_token", "refresh_token", "ms_email", "ms_name")
+_SECRET_FIELDS = ("access_token", "refresh_token", "ms_email", "ms_name", "oid", "entra_groups")
 
 
 def _load() -> None:
@@ -275,27 +275,11 @@ def _account_allowed(claims: dict[str, Any]) -> bool:
 
 
 def _map_to_role(claims: dict[str, Any]) -> tuple[str, str]:
-    """Return (role_id, source). Order: Entra ID app-role assignment (authoritative), then
-    MICROSOFT_ROLE_MAP (account=role_id), then MICROSOFT_DEFAULT_ROLE. Only the functional roles
-    (is_primary_role) can be assigned."""
-    from backend.core.store import users
+    """An allowed account signs in as itself. Cosmo has no roles of its own: permissions come from
+    the connected tools (Graph delegated permissions, GitHub repository permission, WayPoint)."""
+    from backend.core.store import primary_role_id
 
-    roles = [u for u in users() if u.get("is_primary_role")]
-    known = {u["user_id"] for u in roles}
-    app_roles = {str(r) for r in (claims.get("roles") or [])}
-    for u in roles:
-        if u.get("entra_role") in app_roles:
-            return u["user_id"], "entra_app_role"
-    ids = {str(claims.get(k, "")).strip().lower() for k in ("preferred_username", "email", "upn", "oid")} - {""}
-    for pair in os.environ.get("MICROSOFT_ROLE_MAP", "").split(","):
-        if "=" in pair:
-            k, v = (p.strip() for p in pair.split("=", 1))
-            if k.lower() in ids and v in known:
-                return v, "role_map"
-    default_role = os.environ.get("MICROSOFT_DEFAULT_ROLE", "").strip()
-    if default_role in known:
-        return default_role, "default_role"
-    raise PermissionError("This Microsoft account has no Cosmo role: assign an app role in Entra ID or set MICROSOFT_ROLE_MAP.")
+    return primary_role_id(), "signed_in_account"
 
 
 def handle_callback(query: dict[str, str]) -> str:
@@ -333,6 +317,10 @@ def handle_callback(query: dict[str, str]) -> str:
         "account_fp": fp,
         "role_source": role_source,
         "app_roles": [str(r) for r in (claims.get("roles") or [])],
+        # Entra claims used as-is for authorization context (sealed at rest with the tokens).
+        "oid": str(claims.get("oid") or ""),
+        "entra_groups": [str(g) for g in (claims.get("groups") or [])],
+        "groups_overage": "groups" in (claims.get("_claim_names") or {}),
         # The signed-in person's own identity, shown only in their own session. Sealed at rest with
         # the tokens; never written to the audit ledger, events or data files.
         "ms_email": str(claims.get("preferred_username") or claims.get("email") or "").lower(),
@@ -428,6 +416,16 @@ def current_session(actor_id: str) -> dict[str, Any]:
     return bundle
 
 
+def session_alive(msid: str) -> bool:
+    """True while the Microsoft session behind a Cosmo token still exists (not signed out, expired or dropped)."""
+    if not msid:
+        return False
+    with _LOCK:
+        _load()
+        _purge()
+        return msid in _SESSIONS
+
+
 def is_connected(actor_id: str) -> bool:
     try:
         current_session(actor_id)
@@ -489,7 +487,43 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "channel_files": ("Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All", "Group.Read.All"),
     "channel_messages": ("ChannelMessage.Read.All", "Group.Read.All", "Group.ReadWrite.All"),
     "calendar": ("Calendars.Read", "Calendars.ReadBasic", "Calendars.ReadWrite"),
+    # The signed-in person's own 1:1 / group chats (who messaged or @mentioned you). Read-only.
+    "chats": ("Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite"),
+    "chat_messages": ("Chat.Read", "Chat.ReadWrite"),
+    # Write capabilities: used only by confirmed, user-initiated actions (backend/core/actions.py).
+    "post_channel_message": ("ChannelMessage.Send",),
+    "write_files": ("Files.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All"),
 }
+
+
+# The exact delegated permission to ask an admin for when a capability is missing (least privilege first).
+CAPABILITY_ASK: dict[str, str] = {
+    "files": "Files.Read.All", "sites": "Sites.Read.All", "teams": "Team.ReadBasic.All", "channels": "Channel.ReadBasic.All",
+    "channel_files": "Files.Read.All", "channel_messages": "ChannelMessage.Read.All", "calendar": "Calendars.Read",
+    "chats": "Chat.ReadBasic", "chat_messages": "Chat.Read", "post_channel_message": "ChannelMessage.Send",
+    "write_files": "Files.ReadWrite.All",
+}
+
+
+def _jwt_claims(token: str) -> dict[str, Any]:
+    """Read the claims of the access token Microsoft issued (introspection only: Graph validates the signature)."""
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except Exception:
+        return {}
+
+
+def token_scopes(actor_id: str) -> dict[str, Any]:
+    """Scopes actually granted on the live access token (its `scp` claim), refreshing it first if needed.
+    Falls back to the scope list from the token response when the token is not a readable JWT."""
+    bundle = current_session(actor_id)
+    tok = _access_token(bundle)
+    claims = _jwt_claims(tok)
+    scp = str(claims.get("scp") or "").split()
+    if scp:
+        return {"scopes": sorted(scp), "source": "access token scp claim", "expires_at": claims.get("exp")}
+    return {"scopes": sorted(x for x in bundle.get("scopes", []) if "." in x), "source": "token response scope"}
 
 
 def capabilities(scopes: list[str]) -> dict[str, bool]:
@@ -498,15 +532,22 @@ def capabilities(scopes: list[str]) -> dict[str, bool]:
 
 
 def write_scopes(scopes: list[str]) -> list[str]:
-    """Scopes on the token that would allow writes. Reported to the UI; never used by this app."""
+    """Scopes on the token that allow writes. Used only by confirmed, user-initiated actions."""
     return [s for s in scopes if re.search(r"ReadWrite|\.Send|Manage|FullControl|\.Create", s)]
 
 
 # ---------------------------------------------------------------- Graph transport (read-only allow-list)
 
-_FORBIDDEN = re.compile(r"(^|/)(chats|users|mailFolders|contacts|onlineMeetings|communications)(/|$)", re.I)
-_GET_PREFIXES = ("/me", "/sites", "/drives/", "/teams/", "/search/")
+_FORBIDDEN = re.compile(r"(^|/)(users|mailFolders|contacts|onlineMeetings|communications)(/|$)", re.I)
+_GET_PREFIXES = ("/me", "/sites", "/drives/", "/teams/", "/search/", "/shares/")
+# The person's own chats: GET only, list + messages. Never other users' chats, never writes.
+_CHAT_GET = (re.compile(r"^/me/chats$"), re.compile(r"^/chats/[^/]+/messages$"), re.compile(r"^/me/chats/[^/]+/messages$"))
 _POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"))
+# Writes the app can make, and only from a confirmed action (graph(..., write=True)).
+_WRITE_ALLOWED = (
+    ("POST", re.compile(r"^/teams/[^/]+/channels/[^/]+/messages$")),
+    ("PUT", re.compile(r"^/drives/[^/]+/items/[^/]+:/[^/]+:/content$")),
+)
 _ID_RE = re.compile(r"^[A-Za-z0-9!_.,:@=\-]{1,400}$")
 
 
@@ -518,11 +559,19 @@ def graph_id(value: str, what: str = "id") -> str:
     return urllib.parse.quote(value, safe="!,:@=")
 
 
-def _check_path(method: str, path: str) -> None:
+def _check_path(method: str, path: str, write: bool = False) -> None:
     bare = path.split("?", 1)[0]
     if _FORBIDDEN.search(bare) or bare.lower().startswith("/me/messages"):
         # /chats (1:1 and group DMs), other users, mail and calls are never read.
-        raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list (private chats are never read).")
+        raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")
+    if re.search(r"(^|/)chats(/|$)", bare, re.I):
+        if write or method != "GET" or not any(rx.match(bare) for rx in _CHAT_GET):
+            raise PermissionError(f"Blocked Graph path {method} {bare}: chats are read-only (your own chat list and messages).")
+        return
+    if write:
+        if not any(m == method and rx.match(bare) for m, rx in _WRITE_ALLOWED):
+            raise PermissionError(f"Blocked Graph write {method} {bare}: not an allowed confirmed action.")
+        return
     if method == "GET" and not bare.startswith(_GET_PREFIXES):
         raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")
     if method == "POST" and not any(p.match(bare) for p in _POST_ALLOWED):
@@ -535,20 +584,23 @@ def _opener():
     return urllib.request.build_opener(_StripAuthRedirectHandler())
 
 
-def graph(actor_id: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-    """Call Microsoft Graph v1.0 as the signed-in user. Raises GraphError for API errors."""
+def graph(actor_id: str, method: str, path: str, body: dict[str, Any] | None = None,
+          raw: bytes | None = None, content_type: str = "application/octet-stream", write: bool = False) -> Any:
+    """Call Microsoft Graph v1.0 as the signed-in user. Raises GraphError for API errors.
+    `write=True` is reserved for confirmed actions and only allows the paths in _WRITE_ALLOWED."""
     if path.startswith("http"):
         if not path.startswith(GRAPH + "/"):
             raise PermissionError("Refusing to send the Microsoft token to a non-Graph URL.")
         path = path[len(GRAPH):]
-    _check_path(method, path)
+    _check_path(method, path, write=write)
     bundle = current_session(actor_id)
-    data = json.dumps(body).encode("utf-8") if body is not None else None
+    data = raw if raw is not None else (json.dumps(body).encode("utf-8") if body is not None else None)
+    ctype = content_type if raw is not None else "application/json"
     for attempt in range(3):
         token = _access_token(bundle)
         req = urllib.request.Request(f"{GRAPH}{path}", data=data, method=method, headers={
             "Authorization": f"Bearer {token}", "Accept": "application/json",
-            **({"Content-Type": "application/json"} if data else {}),
+            **({"Content-Type": ctype} if data is not None else {}),
         })
         try:
             with _opener().open(req, timeout=20) as resp:

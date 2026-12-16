@@ -26,7 +26,6 @@ CONCEPT_ANCHORS: dict[str, tuple[str, ...]] = {
 SCRUB_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?"), "<CURRENCY_REDACTED>"),
     (re.compile(r"\b(api[_-]?key|password|secret)\s*[:=]\s*\S+", re.I), "<SECRET_REDACTED>"),
-    (re.compile(r"\bORCHID\b", re.I), "<CUSTOMER_PROGRAM>"),
     (re.compile(r"\b\d+(?:\.\d+)?\s*(?:kg|g|Nm|W|Wh|kbps|Mbps|C|deg)\b", re.I), "<UNIT_VALUE>"),
 ]
 
@@ -483,8 +482,8 @@ def pre_prompt_hook_recall(
 def session_end_hook_extract(
     prompt: str,
     raw_calls: list[dict[str, Any]],
-    actor_id: str = "role_systems_ai",
-    role_space: str = "space_systems_ai",
+    actor_id: str = "me",
+    role_space: str = "space_all",
     result_ok: bool = True,
     access_group: str = "general",
     harness_mode: str = "qm_gstack_loop",

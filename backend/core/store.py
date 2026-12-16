@@ -241,6 +241,13 @@ create table if not exists unanswered_questions (
     suggested_owner text not null,
     created_at text not null
 );
+
+create table if not exists seen_notifications (
+    user_id text not null,
+    notif_id text not null,
+    seen_at text not null,
+    primary key (user_id, notif_id)
+);
 """
 
 
@@ -391,6 +398,19 @@ def users() -> list[dict[str, Any]]:
     return json.loads((DATA_DIR / "users.json").read_text("utf-8"))["users"]
 
 
+def primary_role_id() -> str:
+    """The role used for system-initiated work (webhooks, scheduled checks): the first primary role."""
+    for u in users():
+        if u.get("is_primary_role"):
+            return u["user_id"]
+    raise KeyError("no primary role configured in data/users.json")
+
+
+def approvers_for(stage: str) -> list[str]:
+    """Role ids allowed to sign off `stage` (from can_approve_stages; nothing hard-coded)."""
+    return [u["user_id"] for u in users() if u.get("is_primary_role") and stage in (u.get("can_approve_stages") or [])]
+
+
 def user(user_id: str) -> dict[str, Any]:
     for u in users():
         if u["user_id"] == user_id:
@@ -457,6 +477,29 @@ def record_unanswered_question(user_id: str, question: str, reason: str, suggest
                 (qid, user_id, question[:500], reason, suggested_owner, now()),
             )
             conn.commit()
+
+
+def get_seen_notification_ids(user_id: str) -> list[str]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "select notif_id from seen_notifications where user_id = ? order by seen_at desc limit 500",
+            (user_id,),
+        ).fetchall()
+    return [r["notif_id"] for r in rows]
+
+
+def mark_notifications_seen(user_id: str, notif_ids: list[str]) -> list[str]:
+    clean = [str(x).strip()[:160] for x in notif_ids if str(x).strip()]
+    ts = now()
+    if clean:
+        with _LOCK:
+            with get_db() as conn:
+                conn.executemany(
+                    "insert or ignore into seen_notifications (user_id, notif_id, seen_at) values (?, ?, ?)",
+                    [(user_id, nid, ts) for nid in clean],
+                )
+                conn.commit()
+    return get_seen_notification_ids(user_id)
 
 
 def feedback_summary() -> dict[str, Any]:
@@ -530,6 +573,7 @@ def reset() -> None:
                 "calendar_events",
                 "feedback_logs",
                 "unanswered_questions",
+                "seen_notifications",
             ):
                 conn.execute(f"delete from {tbl}")
             conn.commit()
@@ -541,5 +585,5 @@ def reset() -> None:
         seed_tracked_parameters()
         seed_auth_users()
         seed_default_workflows()
-        append_audit("system", "platform", "reset", "workspace", "ALLOW", "Reset workspace to baseline Kestrel KR-1 + Agentic OS seed")
+        append_audit("system", "platform", "reset", "workspace", "ALLOW", "Reset workspace")
         emit("audit", "Reset Agentic OS to clean baseline pack and seeded procedure graph")

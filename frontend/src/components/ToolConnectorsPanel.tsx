@@ -20,13 +20,13 @@ export function ToolConnectorsPanel({
 }) {
   const [subTab, setSubTab] = useState<"waypoint" | "teams_sp" | "mcp">("waypoint");
   const [mcpTool, setMcpTool] = useState("recall_procedure_graph");
-  const [mcpQuery, setMcpQuery] = useState("Housing_v4.step REQ-089 drift");
+  const [mcpQuery, setMcpQuery] = useState("");
   const [mcpResult, setMcpResult] = useState<string>("");
 
   async function runMcp() {
     const args: Record<string, string> = { actor_id: actor.user_id };
     if (mcpTool === "recall_procedure_graph") args.query = mcpQuery;
-    if (mcpTool === "inspect_diff") args.target_id = "CR-302";
+    if (mcpTool === "inspect_diff") args.target_id = mcpQuery.trim();
     const resp = await apiPost<Record<string, unknown>>("/api/mcp", {
       jsonrpc: "2.0",
       id: 1,
@@ -160,10 +160,10 @@ export function ToolConnectorsPanel({
               <option value="recall_procedure_graph">recall_procedure_graph</option>
               <option value="read_dual_memory">read_dual_memory</option>
               <option value="list_pending_approvals">list_pending_approvals</option>
-              <option value="inspect_diff">inspect_diff (CR-302)</option>
+              <option value="inspect_diff">inspect_diff (CR id)</option>
             </select>
-            {mcpTool === "recall_procedure_graph" && (
-              <input className="input" style={{ flex: 1 }} value={mcpQuery} onChange={(e) => setMcpQuery(e.target.value)} />
+            {(mcpTool === "recall_procedure_graph" || mcpTool === "inspect_diff") && (
+              <input className="input" style={{ flex: 1 }} value={mcpQuery} placeholder={mcpTool === "inspect_diff" ? "CR id" : "What to recall"} onChange={(e) => setMcpQuery(e.target.value)} />
             )}
             <button className="btn btn-primary" onClick={runMcp}>
               Invoke MCP Tool

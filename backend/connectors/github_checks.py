@@ -99,7 +99,7 @@ def run_checks(
     checks.append({
         "name": "requirement-link",
         "ok": bool(linked),
-        "detail": f"links {', '.join(linked)}" if linked else "add a requirement ID (e.g. REQ-089) to the PR title, body or branch",
+        "detail": f"links {', '.join(linked)}" if linked else "add a requirement ID (e.g. REQ-123) to the PR title, body or branch",
     })
 
     paths = [f["filename"] for f in files]

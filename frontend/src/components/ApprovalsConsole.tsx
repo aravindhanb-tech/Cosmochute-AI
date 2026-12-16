@@ -147,7 +147,7 @@ export function ApprovalsConsole({
               </div>
             ) : cr.status === "Pre-Staged" ? (
               <div className="muted" style={{ fontSize: 12 }}>
-                Sign in as <b>Systems / AI Engineer</b> or <b>CEO / Leadership</b> to inspect and approve.
+                Waiting for your inspection and approval.
               </div>
             ) : null}
           </div>
@@ -156,7 +156,7 @@ export function ApprovalsConsole({
 
       <h3 style={{ marginTop: 18 }}>SharePoint Multi-Stage Document Approvals ({docs.length})</h3>
       {docs.length === 0 ? (
-        <div className="card muted">No SharePoint draft revisions queued yet. Upload samples/KR-ICD-MECH-001_RevD.docx in Uploads.</div>
+        <div className="card muted">No SharePoint draft revisions queued yet. Upload a document revision in Uploads.</div>
       ) : (
         docs.map((doc) => {
           const curStage = doc.stages[doc.stage];

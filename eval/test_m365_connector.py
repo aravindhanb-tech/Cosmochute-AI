@@ -28,7 +28,7 @@ ALLOWED = "owner@example.test"
 os.environ.update({
     "MICROSOFT_TENANT_ID": TENANT, "MICROSOFT_CLIENT_ID": CLIENT, "MICROSOFT_CLIENT_SECRET": "test-client-secret",
     "MICROSOFT_REDIRECT_URI": "http://localhost:3000/api/auth/callback", "FRONTEND_URL": "http://localhost:3000",
-    "MICROSOFT_ALLOWED_ACCOUNTS": "", "MICROSOFT_ROLE_MAP": f"{ALLOWED}=role_systems_ai", "MICROSOFT_DEFAULT_ROLE": "",
+    "MICROSOFT_ALLOWED_ACCOUNTS": "",
     "MICROSOFT_LOGIN_SCOPES": "", "SESSION_SECRET": "test-session-secret",
     "GITHUB_TOKEN": "", "GITHUB_REPO": "", "GITHUB_REPOSITORY": "", "DEV_MOCK_AUTH": "true",
 })
@@ -133,7 +133,8 @@ def main() -> None:
     res = ms_oauth.exchange_one_time_code(code)
     dumped = json.dumps(res)
     check(ACCESS not in dumped and "fake-refresh" not in dumped, "Graph tokens must never reach the client")
-    check(res["user"]["user_id"] == "role_systems_ai", "MICROSOFT_ROLE_MAP should map the account")
+    ME = store.primary_role_id()
+    check(res["user"]["user_id"] == ME, "an allowed account signs in as itself (no Cosmo roles)")
     check(res["user"]["email"] == ALLOWED, "the session shows the signed-in Microsoft account itself")
     check(ALLOWED not in json.dumps(store.audit_entries(80)) + json.dumps(store.load("events", [])), "account email must stay out of audit/events")
     check(ALLOWED not in json.dumps(store.load("ms_sessions_v2", {})), "account email must not be stored in plaintext")
@@ -145,10 +146,10 @@ def main() -> None:
     except PermissionError:
         pass
 
-    # 3b. An Entra ID app-role assignment takes precedence over MICROSOFT_ROLE_MAP.
-    redirect_ceo = sign_in("User.Read", roles=["Executive.CEO"])
-    ceo = ms_oauth.exchange_one_time_code(urllib.parse.parse_qs(urllib.parse.urlparse(redirect_ceo).query)["ms_code"][0])
-    check(ceo["user"]["user_id"] == "role_ceo", "Entra app role must decide the role")
+    # 3b. Entra app-role claims don't create Cosmo roles: permissions come from the tools.
+    redirect_r = sign_in("User.Read", roles=["Executive.CEO"])
+    other = ms_oauth.exchange_one_time_code(urllib.parse.parse_qs(urllib.parse.urlparse(redirect_r).query)["ms_code"][0])
+    check(other["user"]["user_id"] == ME, "app-role claims must not change who you are in Cosmo")
 
     # 4. Tokens at rest: sealed or not persisted at all; legacy plaintext key wiped.
     stored = json.dumps(store.load("ms_sessions_v2", {}))
@@ -156,21 +157,23 @@ def main() -> None:
     check(not store.load("ms_sessions", {}), "legacy plaintext session store must be empty")
 
     # 5. Binding: no bound session -> not connected; bound session used by another role -> denied.
-    check(m365_client.overview("role_systems_ai")["connected"] is False, "unbound request must not see Microsoft data")
+    check(m365_client.overview(ME)["connected"] is False, "unbound request must not see Microsoft data")
     bound = ms_oauth.bind_request({"Authorization": f"Bearer {res['token']}"})
     try:
         try:
-            m365_client.list_teams("role_intern")
-            raise AssertionError("a Microsoft session must not be usable by another role")
+            m365_client.list_teams("someone-else")
+            raise AssertionError("a Microsoft session must not be usable by another identity")
         except PermissionError:
             pass
 
-        # 6. Read-only Graph allow-list: private chats, other users and writes are refused before any request.
+        # 6. Read-only Graph allow-list: chat writes, other users' data and other writes are refused before any request.
+        #    (The person's own chat list and chat messages are readable with GET only, for "who messaged/mentioned me".)
         before = len(REQUESTS)
-        for method, path in (("GET", "/me/chats"), ("GET", "/chats/abc/messages"), ("GET", "/users/someone/drive"),
+        for method, path in (("POST", "/chats/abc/messages"), ("GET", "/chats/abc/members"), ("GET", "/users/someone/chats"),
+                             ("GET", "/users/someone/drive"),
                              ("GET", "/me/messages"), ("POST", "/teams/t/channels/c/messages"), ("GET", "https://evil.example/x")):
             try:
-                ms_oauth.graph("role_systems_ai", method, path, {} if method == "POST" else None)
+                ms_oauth.graph(ME, method, path, {} if method == "POST" else None)
                 raise AssertionError(f"{method} {path} must be blocked")
             except PermissionError:
                 pass
@@ -187,10 +190,10 @@ def main() -> None:
         ROUTES[("GET", "/teams/team-1/channels")] = {"value": [{"id": "19:chan@thread.tacv2", "displayName": "General", "membershipType": "standard"}]}
         ROUTES[("GET", "/sites")] = {"value": [{"id": "host,site-guid,web-guid", "displayName": "Programs", "webUrl": "https://x/sites/p"}]}
         ROUTES[("GET", "/me/drive/recent")] = {"value": []}
-        ov = m365_client.overview("role_systems_ai")
+        ov = m365_client.overview(ME)
         check(ov["connected"] and ov["events"]["skipped"] and not ov["events"]["error"], "calendar must be skipped, not fail")
         check(ov["sites"]["items"][0]["id"] == "host,site-guid,web-guid", "sites must come from Graph")
-        skipped = m365_client.api_get("role_systems_ai", "/api/m365/channel/messages", {"team_id": "team-1", "channel_id": "19:chan@thread.tacv2"})
+        skipped = m365_client.api_get(ME, "/api/m365/channel/messages", {"team_id": "team-1", "channel_id": "19:chan@thread.tacv2"})
         check(skipped.get("skipped"), "channel messages must be skipped without ChannelMessage.Read.All")
 
         # 8. Download: pre-authenticated downloadUrl is fetched WITHOUT the bearer token.
@@ -200,7 +203,7 @@ def main() -> None:
             "@microsoft.graph.downloadUrl": "https://tenant.sharepoint.example/download?tempauth=abc"}
         ROUTES[("GET", "https://tenant.sharepoint.example/download?tempauth=abc")] = b"Mass budget per REQ-101 is 1800 g.\nThermal margin ok."
         ROUTES[("POST", "/drives/drive-1/items/item-1/preview")] = {"getUrl": "https://x/embed/preview"}
-        passages = m365_client.item_text("role_systems_ai", "drive-1", "item-1")
+        passages = m365_client.item_text(ME, "drive-1", "item-1")
         dl = [r for r in REQUESTS if r["url"].startswith("https://tenant.sharepoint.example")]
         check(dl and all(r["auth"] is None for r in dl), "Graph token must not be sent to the download URL")
         check(any("REQ-101" in p["text"] for p in passages), "file text must be read")
@@ -208,20 +211,33 @@ def main() -> None:
         check(all(r["auth"] == f"Bearer {ACCESS}" for r in graph_calls), "Graph calls use the delegated token")
 
         # 9. Source viewer + digital thread.
-        view = document_inspector.inspect_source("role_systems_ai", "m365:drive-1:item-1")
+        view = document_inspector.inspect_source(ME, "m365:drive-1:item-1")
         check(view["allowed"] and view["kind"] == "m365_file" and view["preview"]["embed_url"], "inspector payload incomplete")
         check("REQ-101" in view["thread_ids"] and "downloadUrl" not in json.dumps(view), "thread ids / no download URL leak")
 
         # 10. Chat answer: search -> open -> check passages; cites are stable drive/item ids.
         ROUTES[("POST", "/search/query")] = {"value": [{"hitsContainers": [{"hits": [{"summary": "mass <b>budget</b>", "resource": {
             "id": "item-1", "name": "Interface notes.txt", "parentReference": {"driveId": "drive-1"}, "lastModifiedDateTime": "2026-12-01T00:00:00Z"}}]}]}]}
-        ans = m365_client.live_answer("role_systems_ai", "mass budget", "m365")
+        ans = m365_client.live_answer(ME, "mass budget", "m365")
         check(ans["sources"] == ["m365:drive-1:item-1"] and "1 matching passage" in ans["answer"], "checked-document answer wrong")
-        check(not any("/chats" in r["url"] for r in REQUESTS), "no request may touch /chats")
+        check(not any("/chats" in r["url"] for r in REQUESTS), "a document answer must not touch /chats")
 
         # 11. Sign-out removes the session.
+        from backend.core import auth_policy
+
+        hdrs = {"Authorization": f"Bearer {res['token']}"}
+        check(auth_policy.resolve_actor_from_request(hdrs) == ME, "live session token must authenticate")
         ms_oauth.sign_out_current()
-        check(m365_client.overview("role_systems_ai")["connected"] is False, "sign-out must end the Microsoft session")
+        check(m365_client.overview(ME)["connected"] is False, "sign-out must end the Microsoft session")
+
+        # 12. One sign-in for the whole app: once the Microsoft session ends, the app token is rejected
+        #     everywhere (the UI returns to the login page) instead of each tool asking to sign in.
+        check(not ms_oauth.session_alive(claims["msid"]), "ended session must not be alive")
+        try:
+            auth_policy.resolve_actor_from_request(hdrs)
+            raise AssertionError("token of an ended Microsoft session must be rejected")
+        except ms_oauth.MicrosoftNotConnected:
+            pass
     finally:
         ms_oauth.unbind(bound)
     print("Microsoft 365 connector tests: all passed")

@@ -117,7 +117,6 @@ jobs:
               "FrontendUrl=${{ vars.FRONTEND_URL }}" \
               "MicrosoftClientSecret=${{ secrets.COSMO_MICROSOFT_CLIENT_SECRET }}" \
               "MicrosoftAllowedAccounts=${{ secrets.COSMO_MICROSOFT_ALLOWED_ACCOUNTS }}" \
-              "MicrosoftRoleMap=${{ secrets.COSMO_MICROSOFT_ROLE_MAP }}" \
               "MicrosoftWebhookClientState=${{ secrets.COSMO_MICROSOFT_WEBHOOK_CLIENT_STATE }}" \
               "SessionSecret=${{ secrets.COSMO_SESSION_SECRET }}"
 

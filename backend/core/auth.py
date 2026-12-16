@@ -25,7 +25,7 @@ def seed_auth_users() -> None:
     """Sync role metadata (groups, team space, approval stages) into `auth_users`.
 
     There are no static accounts: no emails, no passwords. People sign in with Microsoft and are
-    mapped onto one of these roles (MICROSOFT_ROLE_MAP). Credential columns are kept empty, and any
+    the single signed-in principal; permissions come from the connected tools. Credential columns are kept empty, and any
     credentials left from older demo seeds are wiped."""
     ts = now()
     primary_ids = []

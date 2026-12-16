@@ -4,22 +4,20 @@ from backend.connectors import ms_graph
 from backend.core.dual_memory import load_waypoint_state, record_live_event, save_waypoint_state
 from backend.core.memorable_engine import record_verified_trace
 from backend.core.policy_gate import enforce_human_approver
-from backend.core.store import append_audit, emit, now, update_tracked_parameter, user
+from backend.core.store import append_audit, approvers_for, emit, now, primary_role_id, update_tracked_parameter, user
 
 
 def wp_role_for(actor_id: str) -> str:
-    """Map CosmoChute actor to WayPoint API v4.0.0 role (`admin`, `se_lead`, `engineer`, `viewer`)."""
-    mapping = {
-        "role_ceo": "admin",
-        "role_cto": "admin",
-        "role_coo": "admin",
-        "role_systems_ai": "se_lead",
-        "role_system2": "se_lead",
-        "role_3d_cad": "engineer",
-        "role_system3": "viewer",
-        "role_intern": "viewer",
-    }
-    return mapping.get(actor_id, "viewer")
+    """Map a Cosmo role to a WayPoint API role (`admin`, `se_lead`, `engineer`, `viewer`) from its sign-off rights."""
+    try:
+        stages = set(user(actor_id).get("can_approve_stages") or [])
+    except KeyError:
+        return "viewer"
+    if "Final sign-off" in stages:
+        return "admin"
+    if "WayPoint CR sign-off" in stages or "Systems review" in stages:
+        return "se_lead"
+    return "engineer" if stages else "viewer"
 
 
 def list_projects(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
@@ -44,12 +42,7 @@ def list_interfaces(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]
 
 def list_milestones(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
     wp = load_waypoint_state()
-    out = []
-    for m in wp.get("milestones", []):
-        if "ORCHID" in m["title"] and "restricted" not in groups:
-            continue
-        out.append(m)
-    return out
+    return [m for m in wp.get("milestones", []) if m.get("access_group", "general") in groups]
 
 
 def list_change_requests(groups: tuple[str, ...] | list[str]) -> list[dict[str, Any]]:
@@ -92,7 +85,7 @@ def stage_change_request(
         "cr_id": cr_id,
         "crn_number": crn_num,
         "crn_label": crn_label,
-        "project_id": "PRJ-ORCHID" if access_group == "restricted" else "PRJ-KR1",
+        "project_id": "",
         "change_type": "deviation",
         "title": title,
         "req_id": req_id,
@@ -135,7 +128,7 @@ def stage_change_request(
         title=f"WayPoint {cr_id} Pre-Staged ({req_id})",
         summary=f"{title} — {diff.get('delta_summary', '')}",
         action_ref={"type": "waypoint_cr", "id": cr_id},
-        target_role="role_systems_ai",
+        target_role=(approvers_for("WayPoint CR sign-off") or [primary_role_id()])[0],
         access_group=access_group,
     )
     return record
@@ -160,7 +153,7 @@ def inspect_change_request(actor_id: str, cr_id: str) -> dict[str, Any]:
 
 def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str = "") -> dict[str, Any]:
     """Step 2 of Two-Step Human Governance: Approve & Commit to WayPoint (or Reject with reason)."""
-    enforce_human_approver(actor_id, "WayPoint CR sign-off", ["role_systems_ai", "role_system2", "role_ceo", "role_cto", "role_coo", "u_rahul"])
+    enforce_human_approver(actor_id, "WayPoint CR sign-off", approvers_for("WayPoint CR sign-off"))
     wp = load_waypoint_state()
     cr = next((c for c in wp["change_requests"] if c["cr_id"] == cr_id), None)
     if not cr or cr["status"] not in ("Pre-Staged", "Pending"):
@@ -181,7 +174,7 @@ def decide_change_request(actor_id: str, cr_id: str, action: str, comment: str =
             title=f"WayPoint {cr_id} Rejected",
             summary=f"Rejected by {actor['name']}: {comment}",
             action_ref={"type": "waypoint_cr", "id": cr_id},
-            target_role="role_3d_cad",
+            target_role=cr.get("staged_by") or primary_role_id(),
         )
         return cr
 
@@ -252,7 +245,7 @@ def submit_crn(
     req_id: str,
     change_type: str = "deviation",
     reason: str = "",
-    project_id: str = "PRJ-KR1",
+    project_id: str = "",
 ) -> dict[str, Any]:
     """Raise a WayPoint Deviation/Waiver CRN (`POST /projects/{id}/change-requests` parity)."""
     wp_role = wp_role_for(actor_id)

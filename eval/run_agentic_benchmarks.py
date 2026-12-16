@@ -1,3 +1,10 @@
+"""Run the platform benchmark against this workspace's recorded activity (no demo data).
+
+Fails only on what must always hold: the audit chain verifies and the identity gate refuses
+unknown principals and AI sign-offs. Token and replay figures are reported, not asserted,
+because they depend on how the assistant has actually been used.
+"""
+
 import json
 import sys
 from pathlib import Path
@@ -6,24 +13,19 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.core import benchmarks, planner_harness, store  # noqa: E402
+from backend.core import benchmarks, store  # noqa: E402
 
 
 def main() -> None:
-    store.reset()
-    critic = planner_harness.run_continuous_critic("role_3d_cad", "cad_upload", "Housing_v4.step")
-    assert critic["drift_detected"], "Expected mass/thermal drift on Housing_v4.step"
-    assert critic["staged_cr"]["cr_id"] == "CR-302", "Expected CR-302 to be pre-staged"
-
+    store.ensure_initialized()
     res = benchmarks.run_all_benchmarks()
     print(json.dumps(res, indent=2))
-    assert res["token_savings_pct"] >= 90.0, "Expected >=90% token savings via <300-token pointers"
-    assert res["tool_savings_pct"] >= 40.0, "Expected >=40% tool call savings"
-    assert res["zero_llm_replay_pct"] == 100.0, "Expected 100% zero-LLM replay rate on routine checks"
-    assert res["plan_accuracy_pct"] == 100.0, "Expected 100% continuous drift detection accuracy"
-    assert res["rbac_exposure_count"] == 0, "Expected 0 RBAC unauthorized exposures"
-    assert res["audit_chain_verified"] is True, "Expected valid SHA-256 immutable audit ledger"
-    print("\nALL 4 AGENTIC OS BENCHMARKS PASSED!")
+    assert res["rbac_exposure_count"] == 0, "identity gate probes failed"
+    assert res["audit_chain_verified"] is True, "SHA-256 audit ledger does not verify"
+    (ROOT / "eval" / "results_benchmarks.md").write_text(
+        "# Platform benchmark\n\n```json\n" + json.dumps(res, indent=2) + "\n```\n", "utf-8"
+    )
+    print("\nPlatform benchmark passed.")
 
 
 if __name__ == "__main__":
