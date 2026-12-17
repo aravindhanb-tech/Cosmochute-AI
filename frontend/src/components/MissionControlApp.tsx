@@ -818,11 +818,11 @@ export function MissionControlApp() {
               setToolViewMode("hub");
               if (window.innerWidth <= 768) setSidebarCollapsed(true);
             }}
-            title="Connect tools · Click to open or drag into Assistant for Split View"
+            title="Apps · Click to open, or drag into Assistant for split view"
           >
             <span className="nav-btn-left">
               <ToolsGridIcon size={15} />
-              {!sidebarCollapsed && <span>Connect tools</span>}
+              {!sidebarCollapsed && <span>Apps</span>}
             </span>
             {!sidebarCollapsed && (
               <span className="badge" style={{ fontSize: 10.5, padding: "1px 6px" }}>

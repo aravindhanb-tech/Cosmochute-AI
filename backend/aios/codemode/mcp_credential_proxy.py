@@ -87,9 +87,7 @@ class CredentialProxy:
         if tool not in self.allowed:
             self.denied.append(tool)
             raise ValueError(f"{tool} isn't available to this script.")
-        if tool not in capabilities.usable_tools(self.principal):
-            self.denied.append(tool)
-            raise ValueError(_missing(tool))
+        # whether this person may call it at all is decided by policy inside gate.invoke (Cedar + relationships)
         self._seq += 1
         seq = self._seq
         try:
@@ -101,6 +99,9 @@ class CredentialProxy:
         except Exception as e:                  # a tool / API failure the script may recover from
             self.failures.append({"seq": seq, "tool": tool, "args": args, "error_class": type(e).__name__})
             raise ValueError(f"{tool} failed: {type(e).__name__}") from None
+        if out.get("not_connected"):            # refused by policy before anything ran: not a call, not a failure
+            self.denied.append(tool)
+            raise ValueError(out.get("skipped") or _missing(tool))
         self.calls.append({"tool": tool, "args": args, "out": out, "seq": seq})
         status = out.get("status")
         if status == "approval_required":

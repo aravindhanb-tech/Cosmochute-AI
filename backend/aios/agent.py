@@ -1758,6 +1758,9 @@ def model_loop(actor_id: str, q: str, principal: identity.Principal, run: "Run",
     # Only READ tools are offered to the model. DRAFT/WRITE come only from the user's own words (deterministic intents).
     messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": q}]}]
     for _ in range(MAX_TURNS):
+        from backend.aios.llm_loop import guard_llm_call
+
+        guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
         resp = client.converse(modelId=route.model_id, messages=messages, toolConfig={"tools": specs},
                                system=[{"text": _SYSTEM.format(today=_today().isoformat())
                                         + (f"\n\nProcedural memory (a verified path for this kind of request; follow it "
@@ -1853,6 +1856,8 @@ class Run:
             a = out.get("approval") or {}
             self.comp.sections.append(f"That exact change was already approved and done: **{a.get('title') or step.tool}**. "
                                       "Nothing was sent again.")
+        elif out.get("status") == "denied" and out.get("not_connected"):
+            self.comp.sections.append(str(out.get("denied") or out.get("skipped")))   # names the missing access plainly
         elif out.get("status") in ("denied", "error") and str(out.get("error") or "").startswith("Couldn't "):
             self.comp.sections.append(str(out["error"]))                      # GitHub's own reason, in plain words
         elif out.get("status") in ("denied", "error"):

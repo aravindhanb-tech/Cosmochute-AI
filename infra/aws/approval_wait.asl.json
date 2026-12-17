@@ -1,0 +1,35 @@
+{
+  "Comment": "Cosmo durable review wait: pauses (no compute) until the person decides or the review deadline passes. The commit itself always runs in the person's own signed-in request.",
+  "StartAt": "WaitForDecision",
+  "States": {
+    "WaitForDecision": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${ApprovalTokenFunctionArn}",
+        "Payload": {
+          "approval_id.$": "$.approval_id",
+          "task_token.$": "$$.Task.Token"
+        }
+      },
+      "TimeoutSecondsPath": "$.wait_seconds",
+      "ResultPath": "$.decision",
+      "Catch": [
+        { "ErrorEquals": ["States.Timeout"], "ResultPath": "$.timeout", "Next": "ExpireReview" }
+      ],
+      "Next": "Decided"
+    },
+    "ExpireReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ApprovalExpireFunctionArn}",
+        "Payload": { "approval_id.$": "$.approval_id" }
+      },
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 10, "MaxAttempts": 3, "BackoffRate": 2 }],
+      "Next": "Expired"
+    },
+    "Decided": { "Type": "Succeed" },
+    "Expired": { "Type": "Succeed" }
+  }
+}

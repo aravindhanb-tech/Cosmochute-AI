@@ -69,7 +69,26 @@ def record(owner_audit_id: str, pointers: list[dict[str, Any]], acl_groups: list
                       (eid, owner_audit_id, p["kind"], p["source"], p["ref"], p["title"], p["url"], p["required_tool"],
                        json.dumps(sorted(set(acl_groups or []))), 1, now, now, d.vec_param(store.embed(f"{p['kind']} {p['title']}"))))
         n += 1
+    _graph(owner_audit_id, pointers)
     return n
+
+
+def _graph(owner: str, pointers: list[dict[str, Any]]) -> None:
+    """One episode per recorded turn; each item is linked to the app it lives in (pointers only, never bodies)."""
+    if not pointers:
+        return
+    try:
+        from backend.aios.memory import temporal_graph
+
+        g = temporal_graph.graph()
+        ep = g.add_episode(owner, "connected_context", ref=",".join(sorted({p["source"] for p in pointers}))[:200])
+        for p in pointers[:50]:
+            g.assert_fact(owner, f"{p['kind']}:{p['ref']}", "lives_in", p["source"], episode_id=ep, object_entity=True,
+                          subject_kind=p["kind"])
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.memory").exception("temporal graph mirror failed")
 
 
 def resolve(principal: Any, query: str = "", *, kinds: set[str] | None = None, limit: int = 8) -> list[dict[str, Any]]:

@@ -561,6 +561,9 @@ def _propose_fix(ctx: Ctx, title: str, evidence: untrusted.Untrusted, files: lis
         from backend.core.config import get_config
 
         cfg = get_config()
+        from backend.aios.llm_loop import guard_llm_call
+
+        guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
         resp = boto3.client("bedrock-runtime", region_name=cfg.aws_region).converse(
             modelId=route.model_id, messages=[{"role": "user", "content": [{"text": prompt}]}],
             inferenceConfig={"temperature": 0.0, "maxTokens": 1500})

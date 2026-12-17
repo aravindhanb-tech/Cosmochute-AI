@@ -105,6 +105,10 @@ def _bedrock_ready() -> bool:
 
     if _env("COSMO_DISABLE_BEDROCK").lower() in ("1", "true", "yes"):
         return False
+    from backend.aios import llm_loop
+
+    if llm_loop.llm_off():
+        return False
     if _env("CLOUD_BEDROCK_ENABLED").lower() in ("0", "false", "no", "off"):
         return False
     return bool(get_config().cloud_bedrock_enabled and any(_env(v) for v in _TIER_ENV.values()))

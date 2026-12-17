@@ -319,3 +319,29 @@ def _webhook_event(kind: Any, attrs: dict[str, Any], payload: dict[str, Any]) ->
         return {"source": "gitlab", "kind": "issue", "ref": str(attrs.get("iid")), "title": f"Issue #{attrs.get('iid')} {attrs.get('action') or 'updated'}",
                 "detail": attrs.get("title", ""), "url": attrs.get("url"), "prompt": f"Explain GitLab issue #{attrs.get('iid')}"}
     return None
+
+
+def activity() -> dict[str, Any]:
+    """Recent merge requests, issues and pipelines in the connected project, newest first, each with its GitLab link."""
+    if not configured():
+        return {"app": "gitlab", "items": [], "connected": False,
+                "skipped": ["GitLab isn't connected yet. Add your GitLab URL, project and token in the backend settings."]}
+    items: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for label, fn, row in (
+        ("Merge requests", lambda: list_merge_requests("all", 20)["items"],
+         lambda m: {"kind": "Merge request", "title": f"!{m['number']} {m['title']}", "when": m.get("updated_at"),
+                    "url": m.get("html_url"), "where": f"{m.get('state', '')} · {m.get('head_ref') or ''}".strip(" ·")}),
+        ("Issues", lambda: list_issues("all", 20)["items"],
+         lambda i: {"kind": "Issue", "title": f"#{i['number']} {i['title']}", "when": i.get("updated_at"), "url": i.get("html_url"),
+                    "where": i.get("state", "")}),
+        ("Pipelines", lambda: list_pipelines(15)["items"],
+         lambda p: {"kind": "Pipeline", "title": f"Pipeline {p['id']} on {p.get('ref') or ''}".strip(), "when": p.get("updated_at"),
+                    "url": p.get("html_url"), "where": p.get("status", "")}),
+    ):
+        try:
+            items.extend(row(x) for x in fn())
+        except Exception as e:                      # one section failing never hides the others
+            skipped.append(f"{label}: GitLab did not answer ({type(e).__name__}).")
+    items.sort(key=lambda r: str(r.get("when") or ""), reverse=True)
+    return {"app": "gitlab", "items": items, "skipped": skipped, "connected": True, "project": project()}

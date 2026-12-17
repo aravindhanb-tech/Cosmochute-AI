@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 import re
 import tempfile
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.connectors import ms_oauth
+
+log = logging.getLogger("cosmo.m365")
 from backend.connectors.ms_oauth import GraphError, MicrosoftNotConnected, graph, graph_id
 from backend.core import policy_gate
 
@@ -160,6 +163,35 @@ def item_metadata(actor_id: str, drive_id: str, item_id: str) -> dict[str, Any]:
     return row
 
 
+def _docling_ok(payload: bytes) -> bool:
+    """Docling (layout, tables, page + box provenance) for PDFs up to COSMO_DOCLING_MAX_PAGES; bigger ones use the fast reader."""
+    from backend.aios import docparse
+
+    if not docparse.available():
+        return False
+    try:
+        import io
+
+        from pypdf import PdfReader
+
+        return len(PdfReader(io.BytesIO(payload)).pages) <= int(os.getenv("COSMO_DOCLING_MAX_PAGES", "60") or 60)
+    except Exception:
+        return False
+
+
+def _docling_passages(payload: bytes, name: str) -> list[dict[str, Any]]:
+    """Local parse (nothing leaves this process). Section labels carry the page so Sources show it."""
+    from backend.aios import docparse
+
+    parsed = docparse.parse(payload, name)
+    out = []
+    for p in parsed.passages:
+        where = f"p. {p.page}" + (f" · {p.section}" if p.section and p.kind != "heading" else "")
+        out.append({"section": where, "label": p.kind if p.kind in ("table", "formula") else "", "text": p.text,
+                    "page": p.page, "bbox": p.bbox})
+    return out or [{"section": "", "label": "", "text": ""}]
+
+
 def item_text(actor_id: str, drive_id: str, item_id: str) -> list[dict[str, str]]:
     """Read a file's text into passages. Supported: text formats, .docx, .pdf, .xlsx."""
     _authorize(actor_id, f"sharepoint:item:{item_id}")
@@ -174,6 +206,8 @@ def item_text(actor_id: str, drive_id: str, item_id: str) -> list[dict[str, str]
         text = payload.decode("utf-8", errors="replace")
         passages = [{"section": f"Lines {i * 40 + 1}-{i * 40 + len(chunk)}", "label": "", "text": "\n".join(chunk)}
                     for i, chunk in enumerate(_chunks(text.splitlines(), 40))]
+    elif ext == ".pdf" and _docling_ok(payload):
+        passages = _docling_passages(payload, meta.get("name", "document.pdf"))
     elif ext in DOC_EXT:
         from backend.qa.readers import read_document
 
@@ -297,6 +331,99 @@ def upcoming_events(actor_id: str, days: int = 7, top: int = 15) -> list[dict[st
     return [{"subject": e.get("subject"), "start": (e.get("start") or {}).get("dateTime"), "end": (e.get("end") or {}).get("dateTime"),
              "online": bool(e.get("isOnlineMeeting")), "web_url": e.get("webLink")}
             for e in _values(graph(actor_id, "GET", f"/me/calendarView?{q}")) if not e.get("isCancelled")]
+
+
+def my_files(actor_id: str) -> list[dict[str, Any]]:
+    """Everything at the top of the person's OneDrive (folders first), so the app shows all files, not only recent ones."""
+    _authorize(actor_id, "onedrive:root")
+    _need(actor_id, "files")
+    rows = [_item(i) for i in _values(graph(actor_id, "GET", "/me/drive/root/children?$top=200"))]
+    return sorted(rows, key=lambda r: (not r["is_folder"], (r["name"] or "").lower()))
+
+
+def shared_with_me(actor_id: str) -> list[dict[str, Any]]:
+    _authorize(actor_id, "onedrive:shared")
+    _need(actor_id, "files")
+    return [_item(i) for i in _values(graph(actor_id, "GET", "/me/drive/sharedWithMe?$top=100"))]
+
+
+def past_events(actor_id: str, days: int = 30, top: int = 25) -> list[dict[str, Any]]:
+    _authorize(actor_id, "calendar:me")
+    _need(actor_id, "calendar")
+    end = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    start = end - dt.timedelta(days=days)
+    q = urllib.parse.urlencode({
+        "startDateTime": start.isoformat().replace("+00:00", "Z"), "endDateTime": end.isoformat().replace("+00:00", "Z"),
+        "$select": "subject,start,end,isOnlineMeeting,webLink,isCancelled,organizer", "$orderby": "start/dateTime desc",
+        "$top": str(top)})
+    return [{"subject": e.get("subject"), "start": (e.get("start") or {}).get("dateTime"), "online": bool(e.get("isOnlineMeeting")),
+             "web_url": e.get("webLink"), "organizer": ((e.get("organizer") or {}).get("emailAddress") or {}).get("name")}
+            for e in _values(graph(actor_id, "GET", f"/me/calendarView?{q}")) if not e.get("isCancelled")]
+
+
+def recent_chats(actor_id: str, top: int = 20) -> list[dict[str, Any]]:
+    _authorize(actor_id, "teams:chats")
+    _need(actor_id, "chats")
+    q = urllib.parse.urlencode({"$top": str(min(top, 50)), "$orderby": "lastMessagePreview/createdDateTime desc",
+                                "$expand": "lastMessagePreview"})
+    res = graph(actor_id, "GET", f"/me/chats?{q}")
+    out = []
+    for c in _values(res):
+        prev = c.get("lastMessagePreview") or {}
+        out.append({"title": c.get("topic") or {"oneOnOne": "Direct chat", "group": "Group chat", "meeting": "Meeting chat"}.get(
+                        c.get("chatType", ""), "Chat"), "when": prev.get("createdDateTime") or c.get("lastUpdatedDateTime"),
+                    "web_url": c.get("webUrl"), "kind": c.get("chatType") or "chat"})
+    return out
+
+
+def activity(actor_id: str, app: str) -> dict[str, Any]:
+    """This person's own recent activity inside one app, newest first, each item with its link. Sections the sign-in
+    doesn't cover are listed in `skipped` instead of failing."""
+    items: list[dict[str, Any]] = []
+    skipped: list[str] = []
+
+    def add(fn: Callable[[], list[dict[str, Any]]], label: str) -> None:
+        try:
+            sec = _section(fn)
+        except Exception as e:                        # one section failing never blanks the others
+            log.warning("activity section %s failed: %s", label, type(e).__name__)
+            sec = {"items": [], "skipped": None, "error": type(e).__name__}
+        if sec.get("skipped") or sec.get("error"):
+            skipped.append(f"{label}: {sec['skipped'] or 'Microsoft did not answer just now.'}")
+        else:
+            items.extend(sec.get("items") or [])
+
+    if app == "m365":
+        seen: set[str] = set()
+
+        def files(rows: list[dict[str, Any]], kind: str, where: str) -> list[dict[str, Any]]:
+            out = []
+            for f in rows:
+                key = f.get("web_url") or f.get("id") or ""
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"kind": "Folder" if f.get("is_folder") else kind, "title": f.get("name"), "when": f.get("modified"),
+                            "url": f.get("web_url"), "where": where, "cite": f.get("cite")})
+            return out
+
+        add(lambda: files(recent_files(actor_id, 50), "Recent file", "Opened recently"), "Recent files")
+        add(lambda: files(my_files(actor_id), "My file", "Your OneDrive"), "OneDrive")
+        add(lambda: files(shared_with_me(actor_id), "Shared with me", "Shared with you"), "Shared with you")
+        add(lambda: [{"kind": "Site", "title": x.get("name"), "when": x.get("modified"), "url": x.get("web_url"),
+                      "where": (x.get("web_url") or "").replace("https://", "")} for x in list_sites(actor_id)], "Sites")
+    elif app == "teams":
+        add(lambda: [{"kind": "Meeting", "title": e["subject"] or "(no subject)", "when": e["start"], "url": e["web_url"],
+                      "where": (f"Organised by {e['organizer']}" if e.get("organizer") else "Calendar")} for e in past_events(actor_id)],
+            "Meetings")
+        add(lambda: [{"kind": "Upcoming meeting", "title": e["subject"] or "(no subject)", "when": e["start"], "url": e["web_url"],
+                      "where": "Calendar"} for e in upcoming_events(actor_id)], "Upcoming meetings")
+        add(lambda: [{"kind": "Chat", "title": c["title"], "when": c["when"], "url": c["web_url"], "where": "Teams"}
+                     for c in recent_chats(actor_id)], "Chats")
+    else:
+        raise KeyError(app)
+    items.sort(key=lambda r: str(r.get("when") or ""), reverse=True)
+    return {"app": app, "items": items, "skipped": skipped}
 
 
 def overview(actor_id: str) -> dict[str, Any]:
@@ -528,6 +655,9 @@ API_GET: dict[str, Callable[[str, dict[str, str]], Any]] = {
     "/api/m365/item": lambda a, q: item_metadata(a, q["drive_id"], q["item_id"]),
     "/api/m365/search": lambda a, q: search_files(a, q.get("q", "")),
     "/api/m365/recent": lambda a, q: recent_files(a),
+    "/api/m365/myfiles": lambda a, q: my_files(a),
+    "/api/m365/shared": lambda a, q: shared_with_me(a),
+    "/api/m365/activity": lambda a, q: activity(a, q.get("app", "m365")),
     "/api/m365/teams": lambda a, q: list_teams(a),
     "/api/m365/channels": lambda a, q: list_channels(a, q["team_id"]),
     "/api/m365/channel/files": lambda a, q: channel_files(a, q["team_id"], q["channel_id"]),

@@ -13,7 +13,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8010
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# CPU-only PyTorch for Docling (layout / table / OCR models run on CPU; no CUDA download)
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+# Docling models are fetched once into the state volume (or mount a local copy and set COSMO_DOCLING_MODELS)
+ENV HF_HOME=/app/state/hf
 
 COPY app.py synonyms.csv ./
 COPY backend ./backend

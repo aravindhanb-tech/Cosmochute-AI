@@ -99,6 +99,9 @@ def complete(system: str, user: str, *, max_tokens: int = 256, json_mode: bool =
                                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
+            from backend.aios.llm_loop import guard_llm_call
+
+            guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
             res = _post(f"{c['endpoint']}/chat/completions", body, c["timeout"])
             ch = (res.get("choices") or [{}])[0]
             text = (ch.get("message") or {}).get("content") or ""

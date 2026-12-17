@@ -23,15 +23,18 @@ def build(name: str, prefixes: tuple[str, ...], act: Callable[[SharedGraphState]
           code_mode: bool = False) -> Any:
     """`code_mode`: a turn that needs several calls runs them as one sandboxed script (see backend/aios/codemode)."""
 
+    from backend.aios import contracts as C
+
+    @C.node(C.NodeIn, C.PlanOut)
     def plan(s: SharedGraphState) -> dict[str, Any]:
         steps = s.get("planned") or []
         keep = steps if s.get("turn_kind") == "cross" else [p for p in steps if owns(prefixes, p.get("tool", ""))]
         return {"planned": keep, "domain": name}
 
-    def run(s: SharedGraphState) -> dict[str, Any]:
-        turn = runtime.current()
+    @C.node(C.NodeIn, C.ActOut)
+    def run(s: SharedGraphState, engine: Any = C.Depends(C.current_engine)) -> dict[str, Any]:
         steps = s.get("planned") or None
-        res = turn["engine"](steps, code_mode=bool(code_mode and steps and len(steps) >= 2))
+        res = engine(steps, code_mode=bool(code_mode and steps and len(steps) >= 2))
         return {"response": res}
 
     from backend.aios import observability as obs

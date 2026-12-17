@@ -514,6 +514,7 @@ _PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/microsoft/signout", "
 
 for _gh_path in github_client.API_GET:
     ROUTES_GET[_gh_path] = (lambda p: (lambda q: github_client.api_get(q["user"], p, q)))(_gh_path)
+ROUTES_GET["/api/gitlab/activity"] = lambda q: __import__("backend.connectors.gitlab_client", fromlist=["x"]).activity()
 for _ms_path in m365_client.API_GET:
     ROUTES_GET[_ms_path] = (lambda p: (lambda q: m365_client.api_get(q["user"], p, q)))(_ms_path)
 
@@ -573,6 +574,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"service": "cosmochute-backend", "status": "ok"})
         if url.path.startswith("/file/"):
             return self._serve_file(url)
+        if url.path in ("/.well-known/agent-card.json", "/.well-known/agent.json", "/.well-known/jwks.json"):
+            # A2A: the signed Agent Card and the public keys that verify it (public by design, no user data)
+            from backend.aios.protocol import a2a
+
+            try:
+                return self.send(200, a2a.jwks() if url.path.endswith("jwks.json") else a2a.card_json())
+            except Exception as e:
+                return self.send(503, {"error": f"agent card unavailable ({type(e).__name__})"})
         if url.path == "/api/auth/microsoft/login":
             rt = ""
             try:
@@ -623,6 +632,14 @@ class Handler(BaseHTTPRequestHandler):
             from backend.aios import notifications as aios_notifications
 
             return self._run(lambda r: aios_notifications.from_gitlab_webhook(self.headers, r), raw)
+        if path == "/a2a":
+            # A2A JSON-RPC: only peers holding a grant we issued; scoped READ tools only; every call goes through the gate
+            from backend.aios.protocol import a2a
+
+            try:
+                return self.send(200, a2a.handle_jsonrpc(json.loads(raw or b"{}"), dict(self.headers.items())))
+            except ValueError:
+                return self.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
         if path == "/api/teams/invoke":
             # Teams Universal Actions: only Bot Framework-signed requests for our bot; the person is re-checked per change
             from backend.aios.protocol import teams_cards

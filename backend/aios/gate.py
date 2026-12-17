@@ -249,7 +249,20 @@ def _deny(who: str, name: str, why: str) -> GateDenied:
     return GateDenied(why)
 
 
-def _check(actor_id: str, name: str, provenance: str, principal: Principal | None) -> tuple[Tool, Principal]:
+class NotConnected(GateDenied):
+    """The person's own delegated credential doesn't cover this tool's app (a read is skipped, not an error)."""
+
+
+_TIER_MSG = {"READ": "Your Microsoft account isn't set up to read company data through Cosmo.",
+             "DRAFT": "Your Microsoft account isn't set up to prepare drafts through Cosmo.",
+             "WRITE": "Your Microsoft account isn't set up to make changes through Cosmo."}
+
+
+def _check(actor_id: str, name: str, provenance: str, principal: Principal | None, agent: str = "cosmo") -> tuple[Tool, Principal]:
+    """Who may call what is decided by policy (Cedar + relationship check, backend/aios/policy), fail-closed; this
+    function only turns a deny into plain words for the person."""
+    from backend.aios import policy
+
     tool = REGISTRY.get(name)
     if not tool:
         raise _deny(actor_id, name, f"Unknown tool {name}")
@@ -258,14 +271,20 @@ def _check(actor_id: str, name: str, provenance: str, principal: Principal | Non
     except IdentityDenied as e:
         raise _deny(actor_id, name, str(e))
     who = principal.audit_id
-    if tool.tier not in principal.tiers:
-        raise _deny(who, name, {"READ": "Your Microsoft account isn't set up to read company data through Cosmo.",
-                                "DRAFT": "Your Microsoft account isn't set up to prepare drafts through Cosmo.",
-                                "WRITE": "Your Microsoft account isn't set up to make changes through Cosmo."}[tool.tier.value]
-                    + " Your Microsoft admin manages this.")
-    if tool.tier != Tier.READ and provenance != untrusted.USER_INTENT:
-        raise _deny(who, name, "I only prepare or change things when you ask for it directly in your own message.")
-    return tool, principal
+    d = policy.authorize(principal, name, tier=tool.tier.value, actor_id=actor_id, provenance=provenance, agent=agent)
+    if d.allowed:
+        return tool, principal
+    ids = set(d.policy_ids)
+    if ids & {"cosmo.forbid.missing-credential", "cosmo.forbid.no-relationship"} and not ids & {"cosmo.forbid.cross-user"}:
+        from backend.aios.codemode.mcp_credential_proxy import _missing
+
+        raise NotConnected(_missing(name))
+    msg = policy.deny_message(d)
+    if not msg and tool.tier not in principal.tiers:
+        msg = _TIER_MSG[tool.tier.value] + " Your Microsoft admin manages this."
+    if not msg and tool.tier != Tier.READ and provenance != untrusted.USER_INTENT:
+        msg = "I only prepare or change things when you ask for it directly in your own message."
+    raise _deny(who, name, msg or "I couldn't confirm you're allowed to do that, so I stopped.")
 
 
 def invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
@@ -281,10 +300,37 @@ def invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provena
         return out
 
 
+def _permission_note(actor_id: str, name: str) -> str:
+    """For Microsoft tools, name the exact delegated permission that is missing (plain words, no admin jargon)."""
+    try:
+        from backend.aios import m365_tools
+
+        if name not in m365_tools.TOOL_CAPS:
+            return ""
+        ms = m365_tools._ms()
+        scopes = ms.token_scopes(actor_id)["scopes"] if ms.is_connected(actor_id) else None
+        miss = m365_tools.tool_availability(scopes, name).get("missing") or []
+        perms = sorted({m["permission"] for m in miss})
+        return f"Your Microsoft sign-in doesn't include {', '.join(perms)}, so I can't do that yet." if perms else ""
+    except Exception:
+        return ""
+
+
 def _invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
             principal: Principal | None = None) -> dict[str, Any]:
     args = dict(args or {})
-    tool, principal = _check(actor_id, name, provenance, principal)
+    try:
+        tool, principal = _check(actor_id, name, provenance, principal)
+    except NotConnected as e:
+        t = REGISTRY.get(name)
+        if t is None:
+            raise
+        msg = _permission_note(actor_id, name) or str(e)
+        if t.tier == Tier.READ:
+            return {"tool": name, "tier": "READ", "principal": getattr(principal, "label", ""), "status": "skipped", "skipped": msg,
+                    "not_connected": True}
+        return {"tool": name, "tier": t.tier.value, "principal": getattr(principal, "label", ""), "status": "denied", "denied": msg,
+                "skipped": msg, "not_connected": True}
     ctx = Ctx(actor_id, principal, provenance)
     who = principal.audit_id
     base = {"tool": name, "tier": tool.tier.value, "principal": principal.label}
@@ -530,6 +576,23 @@ def pending(actor_id: str) -> list[dict[str, Any]]:
     return [_public(r) for r in rows]
 
 
+def pending_approvals(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """READ tool: this person's staged changes still awaiting review, each paused at its review thread's interrupt()."""
+    from backend.aios.kernel import review
+
+    items = []
+    for a in pending(ctx.actor_id):
+        try:
+            paused = review.waiting(a["approval_id"]) is not None
+        except Exception:
+            paused = False
+        items.append({"approval_id": a["approval_id"], "tool": a.get("tool", ""), "title": a.get("title") or a.get("tool", ""),
+                      "target": a.get("target") or "", "source": (REGISTRY[a["tool"]].source if a.get("tool") in REGISTRY else ""),
+                      "status": a.get("status", ""), "inspected": a.get("status") == "inspected",
+                      "created_at": a.get("created_at"), "expires_in": a.get("expires_in"), "paused_for_review": paused})
+    return {"pending": items, "total": len(items)}
+
+
 def catalog(actor_id: str) -> dict[str, Any]:
     try:
         principal: Principal | None = identity.resolve_principal(actor_id)
@@ -548,20 +611,3 @@ def mcp_tools() -> list[dict[str, Any]]:
     return [{"name": t.name, "description": f"[{t.tier.value}] {t.description}"
              + (" Stages a two-step human approval; does not execute." if t.tier == Tier.WRITE else ""),
              "inputSchema": t.schema or {"type": "object", "properties": {}}} for t in REGISTRY.values()]
-def pending_approvals(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
-    """READ tool: this person's staged changes still awaiting review, each paused at its review thread's interrupt()."""
-    from backend.aios.kernel import review
-
-    items = []
-    for a in pending(ctx.actor_id):
-        try:
-            paused = review.waiting(a["approval_id"]) is not None
-        except Exception:
-            paused = False
-        items.append({"approval_id": a["approval_id"], "tool": a.get("tool", ""), "title": a.get("title") or a.get("tool", ""),
-                      "target": a.get("target") or "", "source": (REGISTRY[a["tool"]].source if a.get("tool") in REGISTRY else ""),
-                      "status": a.get("status", ""), "inspected": a.get("status") == "inspected",
-                      "created_at": a.get("created_at"), "expires_in": a.get("expires_in"), "paused_for_review": paused})
-    return {"pending": items, "total": len(items)}
-
-
