@@ -3,10 +3,19 @@ import { sessionStorageStore, type Session, type TokenStore } from "@cosmo/sdk";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** The Cosmo API: same origin in the browser (dev server proxy or reverse proxy), configured in the desktop build. */
+/** The local Cosmo backend, as started by run.ps1 or docker compose. */
+const LOCAL_BACKEND = "http://127.0.0.1:8010";
+
+/**
+ * The Cosmo API. VITE_COSMO_API_URL when the build sets it. Otherwise: in a browser tab, the same origin (the Vite
+ * dev proxy or a reverse proxy); in the desktop app, the same origin while `tauri dev` serves it from Vite, and the
+ * local backend in a packaged build (whose own origin, tauri.localhost, serves no API).
+ */
 export function apiBase(): string {
   const configured = (import.meta.env.VITE_COSMO_API_URL as string | undefined)?.trim();
   if (configured) return configured.replace(/\/+$/, "");
+  if (isDesktop && !window.location.origin.startsWith("http://127.0.0.1") && !window.location.origin.startsWith("http://localhost"))
+    return LOCAL_BACKEND;
   return window.location.origin;
 }
 

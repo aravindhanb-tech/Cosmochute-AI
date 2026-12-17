@@ -82,3 +82,4 @@ The workspace is another front end for the same Cosmo backend; it doesn't replac
    The Microsoft redirect URI itself doesn't change.
 3. For the browser version, run `npm run dev` here and open http://127.0.0.1:1420. It proxies `/api` to `COSMO_API_URL`, which defaults to `http://127.0.0.1:8010`.
 4. For the desktop version, run `npm run desktop` for the dev window, or `npm run desktop:build` for an installer.
+   A packaged desktop app talks to the local backend at `http://127.0.0.1:8010` unless `VITE_COSMO_API_URL` is set when it is built.
