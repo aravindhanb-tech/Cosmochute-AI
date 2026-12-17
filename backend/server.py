@@ -194,6 +194,13 @@ def _documents_list(q: dict) -> dict:
     return {"documents": [{k: d.get(k) for k in keep} for d in docs]}
 
 
+def _inspect_with_summary(user: str, cite: str) -> dict:
+    """The source viewer's payload plus a plain-code summary of the document (no AI model)."""
+    from backend.aios import doc_summary
+
+    return doc_summary.attach(document_inspector.inspect_source(user, cite))
+
+
 def _live_notifications(q: dict) -> dict:
     from backend.aios import notifications as aios_notifications
 
@@ -303,7 +310,7 @@ ROUTES_GET = {
     },
     "/api/bedrock/status": lambda q: bedrock_reasoner.gateway_status(),
     "/api/parameters": lambda q: store.list_tracked_parameters(store.user(q["user"])["groups"]),
-    "/api/document/inspect": lambda q: document_inspector.inspect_source(q["user"], q["cite"]),
+    "/api/document/inspect": lambda q: _inspect_with_summary(q["user"], q["cite"]),
     "/api/auth/roles": lambda q: auth.public_role_directory(),
     "/api/team/directory": lambda q: auth.public_role_directory(),
     "/api/m365/doc": lambda q: workflow.read_word_content(q["user"], q["doc_id"], q.get("revision", "")),

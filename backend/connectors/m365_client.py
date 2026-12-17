@@ -77,6 +77,9 @@ def _item(i: dict[str, Any]) -> dict[str, Any]:
         "child_count": (src.get("folder") or {}).get("childCount"),
         "mime_type": (src.get("file") or {}).get("mimeType"),
         "cite": f"m365:{parent.get('driveId')}:{src.get('id') or i.get('id')}" if parent.get("driveId") else None,
+        "shared_by": (((remote.get("shared") or {}).get("sharedBy") or (remote.get("shared") or {}).get("owner") or {})
+                      .get("user") or {}).get("displayName") or "",
+        "shared_at": (remote.get("shared") or {}).get("sharedDateTime") or "",
     }
 
 

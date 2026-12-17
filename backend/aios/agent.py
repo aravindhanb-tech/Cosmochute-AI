@@ -504,14 +504,41 @@ _DOC_ASK = re.compile(r"\b(?:share\s*point|one\s*drive|documents?|docs?|files?|p
                       r"reports?|specs?|specifications?|handbook|manual|plans?|conops|policy|policies|librar(?:y|ies))\b", re.I)
 
 
+# Everyday questions no work app can answer. They get a plain "I can't" instead of a document search that
+# would quote unrelated passages containing the same words.
+_OFF_TOPIC = re.compile(r"\b(?:weather|forecast|temperature\s+(?:outside|today|tomorrow)|stock\s+price|share\s+price|bitcoin|"
+                        r"crypto(?:currency)?\s+price|exchange\s+rate|(?:cricket|football|match|game)\s+score|news\s+headlines?|"
+                        r"latest\s+news|horoscope|tell\s+me\s+a\s+joke|recipe|movie\s+(?:times|showtimes)|lyrics)\b", re.I)
+
+
+def off_topic(q: str) -> bool:
+    return bool(_OFF_TOPIC.search(q or "")) and not _DOC_ASK.search(q or "") and not _TEAMS_ASK.search(q or "")
+
+
+OFF_TOPIC_TEXT = ("I can't answer that. I only read your connected work apps: Teams, your calendar, SharePoint and OneDrive, "
+                  "WayPoint and GitLab, and none of them has it.\n\n"
+                  "Try asking about your meetings, messages, documents, change requests or merge requests.")
+
+
+# "What does the Working on the Boundaries document say about …": a document named in the question is read, even
+# when the question also holds words such as "requirements" or "messages" that other apps answer.
+_NAMED_DOC = re.compile(r"\b(?:the|this|that|my|our)\s+(?!(?:latest|last|recent|new)\b)[\w&'’.-]+(?:\s+[\w&'’.-]+){0,7}\s+"
+                        r"(?:document|doc|pdf|file|report|paper|spec(?:ification)?|handbook|thesis|policy)\b"
+                        r"(?=.*\b(?:say|says|said|about|summar\w*|explain\w*|cover\w*|mention\w*|describe\w*|tell)\b)", re.I)
+
+
 def sharepoint_steps(q: str, scope: str = "all") -> list[Step]:
     """Document questions go to SharePoint / OneDrive, never to Teams mentions. Under @Microsoft 365 that is every
     question that isn't about Teams, meetings or people; elsewhere, questions that name SharePoint or OneDrive."""
     from backend.aios import doc_files
 
+    from backend.aios import sharepoint_ask as _spa
+
+    if scope in ("all", "m365", "sharepoint", "documents") and _spa.wants_shared(q):
+        return [Step("sharepoint.ask", {"question": q.strip()[:400], "list": True}, "you asked which files were shared with you")]
     if doc_files.filename_in(q):
         return []                                         # a named file: documents.open_file searches every place
-    names_sp = bool(re.search(r"\b(?:share\s*point|one\s*drive)\b", q, re.I))
+    names_sp = bool(re.search(r"\b(?:share\s*point|one\s*drive)\b", q, re.I)) or _NAMED_DOC.search(q or "") is not None
     if scope == "m365":
         if _TEAMS_ASK.search(q) and not _DOC_ASK.search(q):
             return []
@@ -634,6 +661,11 @@ def file_steps(q: str, state: dict[str, Any] | None = None) -> list[Step]:
             new = [w for w in sharepoint_ask.terms(q)[0] if w not in (lock.get("name") or "").lower()]
             if _DOC_ASK.search(q) and new and not re.search(r"\b(?:it|this|that|the\s+same)\b", q, re.I):
                 return []                                 # names another document: a fresh search, not the open one
+            from backend.aios import arbiter
+
+            named = arbiter.document_name(q)
+            if named and not arbiter.same_document(named, lock.get("name") or ""):
+                return []                                 # "the Rover design thesis" while another file is open
             return [Step("sharepoint.ask", {"cite": lock["ref"], "question": q.strip()[:300]},
                          f"follow-up about {lock.get('name') or 'the open document'}")]
         return [Step("documents.open_file", {"cite": lock["ref"], "filename": lock.get("name", ""), "focus": q.strip()[:300]},
@@ -694,6 +726,12 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
     ns = notify_steps(q, scope)
     if ns:
         return ns, []
+    from backend.aios import work_intents
+
+    today = _today()
+    ws = work_intents.steps(q, scope, Step, today.isoformat(), (today + dt.timedelta(days=1)).isoformat())
+    if ws:
+        return ws, []
     bs = [] if _NAMES_DOCS.search(q or "") else brief_steps(q, scope)
     if bs:
         return bs, []
@@ -750,6 +788,10 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
                                                 **({"visibility": vis.group(1).lower()} if vis else {})},
                           "you asked about GitHub repositories"))
         actions = [a for a in actions if a[0] not in ("list_prs", "list_issues")]
+    if ("meetings" in hits and not subject and re.search(r"\b(?:brief|prep|prepare|ready)\b", q, re.I)
+            and re.search(r"\b(?:next|upcoming|coming)\s+(?:meeting|call|catch\s*-?up|sync)\b", q, re.I)):
+        steps.append(Step("calendar.meeting_detail", {"next": True}, "you asked to prepare for your next meeting"))
+        hits.discard("meetings")
     if "meetings" in hits and subject and re.search(r"\b(brief|prep|prepare\s+me|details?|agenda|attendees|who\s+is\s+coming)\b", q, re.I):
         steps.append(Step("calendar.meeting_detail", {"query": subject}, f"you asked for the details of “{subject}”"))
         hits.discard("meetings")
@@ -872,6 +914,16 @@ def _parse(s: str | None) -> dt.datetime | None:
     return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
+def _parse_iso(ts: Any) -> "dt.datetime | None":
+    if not ts:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
 def _link_label(url: str) -> str:
     import urllib.parse as up
 
@@ -890,6 +942,7 @@ class Composer:
     tz_offset_min: int | None = None   # browser offset (JS getTimezoneOffset); None -> UTC
     me: str = ""                       # signed-in UPN, to leave yourself out of "with ..." lists
     sections: list[str] = field(default_factory=list)
+    empty: list[str] = field(default_factory=list)   # "nothing found" lines: shown only when nothing else answered
     missing: dict[str, dict[str, str]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -965,9 +1018,10 @@ class Composer:
 
     # -- Teams
     def _line(self, m: dict[str, Any], show_where: bool = True) -> str:
-        where = f" in *{m['where']}*" if show_where else ""
+        url = m.get("web_url") or ""
+        where = (f" in [{m['where']}]({url})" if url else f" in {m['where']}") if show_where else ""
         text = m["snippet"] if not m["snippet"].startswith("[") else ""
-        link = f" · [open]({m['web_url']})" if m.get("web_url") else ""
+        link = f" · [Open in Teams]({url})" if url and not show_where else ""
         return f"- **{m['from']}**{where} · {self.when(m['when'])}" + (f" — “{_snip(text)}”" if text else " — (attachment)") + link
 
     def mentions(self, r: dict[str, Any]) -> None:
@@ -975,7 +1029,7 @@ class Composer:
         items = r.get("mentions") or []
         if not items:
             if (r.get("scanned") or {}).get("chats") or not r.get("missing"):
-                self.sections.append(f"Nobody @mentioned you in your Teams chats ({self.span(r['window'])}).")
+                self.empty.append(f"Nobody @mentioned you in your Teams chats ({self.span(r['window'])}).")
             return
         lines = [f"**{len(items)} @mention{'s' if len(items) != 1 else ''}** · {self.span(r['window'])}"]
         lines += [self._line(m) for m in items[:8]]
@@ -1100,11 +1154,43 @@ class Composer:
         if related:
             lines += ["", "**Related context** · found by the meeting's subject or organizer"]
             for x in related[:6]:
-                link = f" · [open]({x['link']})" if x.get("link") else ""
+                link = f" · [Open in {x['source']}]({x['link']})" if x.get("link") else ""
                 lines.append(f"- {x['source']} · **{x.get('from') or 'Unknown'}** · {self.when(x.get('when'))} — “{_snip(x.get('text') or '', 160)}”{link}")
+        prep = self._prep(e, agenda, files, chat, related)
+        if prep:
+            lines += ["", "**To prepare**"] + [f"- {x}" for x in prep]
         if r.get("agenda_flags"):
             self.notes.append("Some invite text looked like instructions to an AI, so I showed it as plain text only.")
         self.sections.append("\n".join(lines))
+
+    def _prep(self, e: dict[str, Any], agenda: list[str], files: list[str], chat: list[Any], related: list[Any]) -> list[str]:
+        """A short checklist built only from what the invite and your apps show; nothing is guessed."""
+        out: list[str] = []
+        start = _parse_iso(e.get("start"))
+        if start and not e.get("cancelled"):
+            mins = int((start - dt.datetime.now(dt.timezone.utc)).total_seconds() // 60)
+            if 0 <= mins < 60:
+                out.append(f"It starts in {mins} min.")
+            elif 0 <= mins < 24 * 60:
+                out.append(f"It starts in about {mins // 60} h {mins % 60} min.")
+        if not e.get("you_organized") and e.get("your_response") in ("no response", "tentative"):
+            org = (e.get("organizer") or {}).get("name") or "the organizer"
+            out.append(f"Reply to the invite: you haven't accepted yet, and {org} can't see whether you're coming.")
+        if files:
+            out.append(f"Read the {len(files)} file{'s' if len(files) != 1 else ''} attached to or linked in the invite.")
+        if not agenda:
+            org = "" if e.get("you_organized") else f" from {(e.get('organizer') or {}).get('name') or 'the organizer'}"
+            out.append(f"There's no agenda in the invite. Ask for one{org}, or bring your own points.")
+        if chat:
+            out.append(f"Catch up on the meeting chat ({len(chat)} message{'s' if len(chat) != 1 else ''}).")
+        if related:
+            out.append(f"Look over the {len(related)} related message{'s' if len(related) != 1 else ''} above.")
+        declined = [x["name"] for x in e.get("attendees") or [] if x.get("response") == "declined"]
+        if declined:
+            out.append("Not coming: " + ", ".join(declined[:5]) + ("…" if len(declined) > 5 else "") + ".")
+        if e.get("join_url") and not e.get("cancelled"):
+            out.append(f"[Join the {'Teams meeting' if e.get('teams_meeting') else 'online meeting'}]({e['join_url']}) when it starts.")
+        return out
 
     def approvals(self, r: dict[str, Any]) -> None:
         items = r.get("pending") or []
@@ -1162,7 +1248,10 @@ class Composer:
             self.sections.append("\n".join(lines))
             return
         if not items:
-            self.sections.append(r.get("error") or f"No open {what}.")
+            if r.get("error"):
+                self.sections.append(r["error"])
+            else:
+                self.empty.append(f"No open {what}.")
             return
         lines = [f"**Open {what}: {len(items)}**"]
         for p in items[:20]:
@@ -1184,6 +1273,24 @@ class Composer:
     def chats(self, r: dict[str, Any]) -> None:
         self.absorb(r)
         cs = r.get("chats") or []
+        if r.get("awaiting"):
+            days = r.get("days") or 7
+            if not cs:
+                if not r.get("missing"):
+                    self.sections.append(f"Nobody is waiting on you in Teams: in every chat with a post in the last {days} days, "
+                                         f"you posted last ({r.get('all_chats', 0)} chats checked).")
+                return
+            lines = [f"**{len(cs)} chat{'s' if len(cs) != 1 else ''} where someone else posted last** (last {days} days, newest first):"]
+            for c in cs[:10]:
+                last = c.get("last") or {}
+                title = f"[{c['name']}]({c['web_url']})" if c.get("web_url") else c["name"]
+                lines.append(f"- **{last.get('from', 'Someone')}** in {title} · {self.when(last.get('when'))}: “{(last.get('snippet') or '')[:140]}”")
+            if len(cs) > 10:
+                lines.append(f"- …and {len(cs) - 10} more")
+            lines.append("\nThese are chats where the newest message isn't yours, so a reply may be expected. I can't tell "
+                         "whether a message needs an answer.")
+            self.sections.append("\n".join(lines))
+            return
         if not cs:
             if not r.get("missing"):
                 what = f" matching “{r['query']}”" if r.get("query") else ""
@@ -1260,6 +1367,23 @@ class Composer:
             else:
                 lines.append(f"- **{x['name']}** is free the whole window")
         slots = r.get("slots") or []
+        if not r.get("people") and not r.get("unresolved"):
+            if r.get("missing"):
+                return
+            busy = [b for b in r.get("me_busy") or [] if b.get("status") != "free"]
+            span = f"{self.when(r['start'])}–{self.when(r['end'], False)}{self.tz_note}"
+            if not busy:
+                head = f"**Yes, you're free** {span}. Nothing is booked."
+            else:
+                spans = "; ".join(f"{self.when(b['start'])}–{self.when(b['end'], False)} ({b['status']})" for b in busy[:6])
+                head = (f"**You have {len(busy)} booking{'s' if len(busy) != 1 else ''}** {span}: {spans}.")
+            if slots:
+                head += (f"\n\n**Open {r['duration']}-min slots:** "
+                         + "; ".join(f"{self.when(x['start'])}–{self.when(x['end'], False)}" for x in slots[:6]))
+            elif busy:
+                head += f"\n\nNo open {r['duration']}-minute slot in working hours in that window."
+            self.sections.append(head)
+            return
         if r.get("people"):
             if slots:
                 lines.append(f"\n**Open {r['duration']}-min slots for everyone**{self.tz_note}: "
@@ -1545,11 +1669,14 @@ class Composer:
             n = r.get("total", len(files))
             lines = ([f"No file is titled{about[4:] if about else ' that'}, but {n} file{'s' if n != 1 else ''} in SharePoint / OneDrive "
                       f"mention it. Which one do you mean?"] if r.get("ambiguous") else
+                     [f"**{n} file{'s' if n != 1 else ''} shared with you**, newest first"] if r.get("shared") else
                      [f"**Your {n} most recent file{'s' if n != 1 else ''}** in SharePoint / OneDrive, newest first"] if r.get("recent") else
                      [f"**{n} file{'s' if n != 1 else ''} in SharePoint / OneDrive**{about}"])
-            lines += [f"- **{link(f)}** · {f.get('location') or 'SharePoint'}" + (f" · {self.when(f['modified'])}" if f.get("modified") else "")
+            lines += [f"- **{link(f)}**" + (f" · shared by {f['shared_by']}" if f.get("shared_by") else "")
+                      + f" · {f.get('location') or 'SharePoint'}"
+                      + (f" · {self.when(f.get('shared_at') or f['modified'])}" if f.get("shared_at") or f.get("modified") else "")
                       for f in files[:10]]
-            lines.append("\nAsk me about any of them and I'll read it.")
+            lines.append("\nAsk me about it and I'll read it." if len(files) == 1 else "\nAsk me about any of them and I'll read it.")
             self.sections.append("\n".join(lines))
             return
         if st == "unreadable":
@@ -1594,10 +1721,16 @@ class Composer:
         self.sections.append("\n".join(lines))
 
     def render(self) -> str:
-        out = "\n\n".join(self.sections)
+        # A combined answer leads with what was found; "nobody mentioned you" / "no open merge requests" and the list
+        # of permissions this sign-in lacks are only said when nothing else answered, or when that was the question.
+        answered = bool(self.sections)
+        asked_access = bool(re.search(r"\b(?:channels?|permissions?|access|scopes?|sign[\s-]?in|can'?t\s+(?:you\s+)?(?:see|read))\b",
+                                      self.q or "", re.I))
+        out = "\n\n".join(self.sections if answered else self.empty)
         if _ss_condense(self.q or "") and out:
             out = condense(out)
-        if self.missing:   # what this sign-in can't read yet, with the exact Microsoft permission it needs
+        single = len(self.sections) + len(self.empty) <= 1    # one lookup answered: what it couldn't read is part of the answer
+        if self.missing and (not answered or single or asked_access):   # what this sign-in can't read, and the permission
             parts = []
             for m in self.missing.values():
                 perm = m["permission"]
@@ -1944,6 +2077,8 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
         return _model_resp(diagnostics.render(rep_), t0, [], None, "conversation", {"planner": "skill", "skill": skill.name,
                            "checks": rep_.get("checks")}, [])
     ask = rest if skill else q
+    if not skill and off_topic(ask):
+        return _model_resp(OFF_TOPIC_TEXT, t0, [], None, "conversation", {"planner": "scope check", "off_topic": True}, [])
     allowed = skill.allowed_tools or None if skill else None
     token = EXPLICIT_TOOLS.set(frozenset(skill.allowed_tools) if skill and not skill.model_invocable else frozenset())
     mem = pm.begin(actor_id, principal, ask, []) if not skill else None
@@ -1973,8 +2108,10 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
     doc_tools = {"index.answer", "sharepoint.brief", "documents.open_file", "sharepoint.ask"}
     route = ("conversation" if not r.steps else "actions" if r.os_action
              else "documents" if all(st["tool"] in doc_tools for st in r.steps) else "live")
-    refused = route == "documents" and not cards and any(t == "index.answer" and isinstance(res_, dict) and not res_.get("ok")
-                                                         for t, _a, res_ in r.calls)
+    answered = any(isinstance(res_, dict) and (res_.get("ok") or res_.get("status") in ("listed", "answered"))
+                   for t, _a, res_ in r.calls if t in doc_tools)
+    refused = route == "documents" and not cards and not answered and any(
+        t == "index.answer" and isinstance(res_, dict) and not res_.get("ok") for t, _a, res_ in r.calls)
     trace = {"planner": "cosmo model" if res.provider == "cosmo" else f"{res.provider} model loop", "model": res.model, "iterations": res.iterations,
              "stop_reasons": res.stop_reasons, "tools": res.tools, "steps": r.steps, "envelopes": r.envelopes,
              "skill": skill.name if skill else None, "followup": bool(r.steps) and session_state.is_followup(ask, state or {})}
@@ -2049,6 +2186,18 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
         steps = ctx_steps
     elif not gh and scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
         steps = file_steps(q, state) or steps
+    arbitration = None
+    if not planned and not actions and scope == "all":
+        from backend.aios import arbiter
+
+        def _from_plan() -> list[Step]:
+            return list(plan(q, scope)[0])
+
+        steps, arbitration = arbiter.choose(q, steps, {
+            "documents": lambda: sharepoint_steps(q, scope) or [Step("sharepoint.ask", {"question": q.strip()[:400]},
+                                                                     "the question names a document")],
+            "gitlab": lambda: github_steps(q, scope, state),
+            "waypoint": _from_plan, "calendar": _from_plan, "teams": _from_plan})
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
     if steps and not actions and state and not planned:
@@ -2147,6 +2296,7 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
             "tokens_used": 0, "tool_calls": len(tool_steps), "chained_plan": [], "tool_steps": tool_steps,
             "intent": "live_apps" if not delegated else "actions", "route": "procedure" if replay else ("actions" if delegated else "live"),
             "agent_trace": {"planner": planner, "steps": r.steps, "memory": memory, "envelopes": r.envelopes,
+                            **({"arbiter": arbitration.trace()} if arbitration else {}),
                             "decision": {k: v for k, v in (decision or {}).items() if k in ("mode", "calls", "confidence", "source")},
                             "followup": followup},
             "_calls": r.calls}

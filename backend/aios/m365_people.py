@@ -65,7 +65,8 @@ def _chat_view(perms: Perms, ch: dict[str, Any], me: str, scanned: list) -> dict
         who = (((prev.get("from") or {}).get("user") or {}).get("displayName")) or "Unknown sender"
         u = untrusted.scan(_ms().html_to_text((prev.get("body") or {}).get("content", "")), "teams:chat")
         scanned.append(u)
-        last = {"from": who, "when": prev.get("createdDateTime"), "snippet": u.text[:300]}
+        last = {"from": who, "when": prev.get("createdDateTime"), "snippet": u.text[:300],
+                "you": bool(me) and (((prev.get("from") or {}).get("user") or {}).get("id") == me)}
     return {"ref": _ref(ch.get("id", "")), "chat_id": ch.get("id", ""), "name": _chat_name(ch, me), "topic": ch.get("topic") or "",
             "kind": {"oneOnOne": "1:1", "group": "group", "meeting": "meeting"}.get(ch.get("chatType") or "", "chat"),
             "members": members, "member_count": len(members), "last": last, "web_url": ch.get("webUrl") or ""}
@@ -88,6 +89,11 @@ def teams_chats(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     if kind in ("group", "1:1", "meeting"):
         chats = [c for c in chats if c["kind"] == kind]
     matched = [c for c in chats if _match_chat(want, c)] if want else chats
+    awaiting = bool(args.get("awaiting"))
+    if awaiting:                                          # someone else posted last, recently: a reply may be expected
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(args.get("days") or 7))).strftime("%Y-%m-%dT%H:%M:%S")
+        matched = [c for c in matched if c["last"] and not c["last"].get("you") and c["last"].get("from") != "Unknown sender"
+                   and str(c["last"].get("when") or "") >= since and (c["last"].get("snippet") or "").strip()]
     matched.sort(key=lambda c: (c["last"] or {}).get("when") or "", reverse=True)
     posts: list[dict[str, Any]] = []
     if args.get("posts") and matched and len(matched) <= 3 and perms.need("chat_messages", "Messages in your chats"):
@@ -103,6 +109,7 @@ def teams_chats(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     for c in matched:
         c.pop("chat_id", None)
     return {"query": want, "kind": kind, "chats": matched[: int(args.get("max") or 30)], "total": len(matched),
+            "awaiting": awaiting, "days": int(args.get("days") or 7) if awaiting else None,
             "groups": sum(1 for c in chats if c["kind"] == "group"), "all_chats": len(chats), "posts": posts,
             "posts_requested": bool(args.get("posts")),
             "quarantine_note": untrusted.quarantine_note(scanned), **perms.report()}
@@ -324,6 +331,10 @@ def _window(args: dict[str, Any], tz: dt.tzinfo) -> tuple[dt.datetime, dt.dateti
     now = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
     day = parse_day(str(args.get("day") or ""), tz)
     if day:
+        part = {"morning": (8, 12), "afternoon": (12, 18), "evening": (17, 21)}.get(str(args.get("part") or "").lower())
+        if part:
+            s = dt.datetime.combine(day, dt.time(part[0]), tz)
+            return max(now, s), dt.datetime.combine(day, dt.time(part[1]), tz)
         s = dt.datetime.combine(day, dt.time(0), tz)
         return max(now, s), s + dt.timedelta(days=1)
     s, e = _ts(args.get("start")), _ts(args.get("end"))

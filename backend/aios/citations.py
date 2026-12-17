@@ -28,7 +28,14 @@ class Citation:
         if self.revision:
             bits.append(f"rev {self.revision}")
         if self.section:
-            bits.append(f"§ {self.section}")
+            import re
+
+            from backend.aios.doc_summary import clean_heading
+
+            parts = [clean_heading(x) for x in re.split(r",\s+(?=s\d+\s)", self.section)]
+            parts = [x for x in parts if x][:2]                # contents-page leaders and chunk ids never reach the label
+            if parts:
+                bits.append("§ " + ", ".join(parts))
         return " · ".join(bits)
 
 

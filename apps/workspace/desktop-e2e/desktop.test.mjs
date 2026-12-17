@@ -152,7 +152,8 @@ before(async () => {
   driverUrl = `http://127.0.0.1:${port}`;
   driver = spawn(path.join(os.homedir(), ".cargo/bin/tauri-driver.exe"), ["--port", String(port), "--native-driver", findDriver()], {
     stdio: "ignore",
-    env: { ...process.env, COSMO_KEYCHAIN_SERVICE: KEYCHAIN }, // the app (launched by the driver) keeps its session here
+    // the app (launched by the driver) keeps its session here, and shows its built-in workspace screens
+    env: { ...process.env, COSMO_KEYCHAIN_SERVICE: KEYCHAIN, COSMO_DESKTOP_UI: "workspace" },
   });
   await until(async () => (await fetch(`${driverUrl}/status`).then((r) => r.ok, () => false)), 20000, "tauri-driver");
   await newSession();

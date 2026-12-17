@@ -282,6 +282,15 @@ def _find_event(perms: Perms, args: dict[str, Any]) -> dict[str, Any] | None:
     if eid:
         q = urllib.parse.urlencode({"$select": EVENT_SELECT})
         return perms.graph(f"/me/events/{_ms().graph_id(eid, 'event id')}?{q}", "Meeting details")
+    if args.get("next"):                       # "prepare me for my next meeting": the one in progress, else the next to start
+        now = dt.datetime.now(dt.timezone.utc)
+        q = urllib.parse.urlencode({"startDateTime": _utc(now - dt.timedelta(hours=4)), "endDateTime": _utc(now + dt.timedelta(days=14)),
+                                    "$top": "50", "$orderby": "start/dateTime", "$select": EVENT_SELECT})
+        evs = [e for e in perms.pages(f"/me/calendarView?{q}", "Meeting details", max_pages=2)
+               if not e.get("isCancelled") and (_ts((e.get("end") or {}).get("dateTime")) or now) > now
+               and ((e.get("responseStatus") or {}).get("response") or "") != "declined"]
+        evs.sort(key=lambda e: (e.get("start") or {}).get("dateTime") or "")
+        return evs[0] if evs else None
     ref, want = str(args.get("ref") or ""), str(args.get("query") or "").strip().lower()
     if not ref and not want:
         raise ValueError("Which meeting? Name it, or ask about one from your meetings list.")

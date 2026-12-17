@@ -162,6 +162,8 @@ if os.environ.get("COSMO_LIVE_AUTO_SIGNIN") == "1":
     # "Sign in with Microsoft" goes through the real /api/auth/microsoft/login route; Microsoft's part is simulated by
     # redirecting straight back to the (allowlisted) app with a fresh one-time code.
     ms_oauth.build_login_redirect = lambda return_to=None: f"{ms_oauth.return_base(return_to)}/?ms_code={new_code()}"
+    _status = ms_oauth.status
+    ms_oauth.status = lambda: {**_status(), "configured": True}  # so sign-in pages offer the (simulated) Microsoft sign-in
 
 from backend import server  # noqa: E402
 

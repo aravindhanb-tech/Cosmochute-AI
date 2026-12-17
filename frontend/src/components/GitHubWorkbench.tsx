@@ -99,8 +99,8 @@ function PrPanel({ userId, number, catalog, run, onAsk, go }: PanelProps & { use
     <div style={{ display: "grid", gap: 10 }}>
       <div>
         <div style={{ fontWeight: 700, fontSize: 15 }}>
-          PR #{d.number} · {d.title}{" "}
-          {d.html_url && <a href={d.html_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>↗</a>}
+          PR #{d.number} ·{" "}
+          {d.html_url ? <a className="text-link" href={d.html_url} target="_blank" rel="noreferrer">{d.title}</a> : d.title}
         </div>
         <div className="muted mono" style={{ fontSize: 12 }}>
           {d.head_ref} → {d.base_ref} · {d.state}{d.draft ? " · draft" : ""} · {d.files.length} file(s)
@@ -209,7 +209,7 @@ function RunPanel({ userId, runId, catalog, run, onAsk, go }: PanelProps & { use
     <div style={{ display: "grid", gap: 10 }}>
       <div>
         <div style={{ fontWeight: 700, fontSize: 15 }}>
-          {label} {d.html_url && <a href={d.html_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>↗</a>}
+          {d.html_url ? <a className="text-link" href={d.html_url} target="_blank" rel="noreferrer">{label}</a> : label}
         </div>
         <div className="muted mono" style={{ fontSize: 12 }}>{d.run.branch} · {d.run.status} · {d.run.conclusion}</div>
       </div>
@@ -228,7 +228,7 @@ function RunPanel({ userId, runId, catalog, run, onAsk, go }: PanelProps & { use
         <div key={j.id} style={section}>
           <div className="between">
             <b style={{ fontSize: 13 }}>{j.name}</b>
-            {j.url && <a href={j.url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>Full log ↗</a>}
+            {j.url && <a className="text-link" href={j.url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>Read the full job log</a>}
           </div>
           <div style={{ fontSize: 12 }}>Failed step(s): {j.failed_steps.map((s) => <span key={s} className="badge bad" style={{ marginRight: 4 }}>{s}</span>)}</div>
           {j.log_error && <div className="muted" style={{ fontSize: 12 }}>{j.log_error}</div>}
@@ -265,7 +265,8 @@ function IssuePanel({ issue, catalog, run, onAsk, go }: PanelProps & { issue: Gi
     <div style={{ display: "grid", gap: 10 }}>
       <div>
         <div style={{ fontWeight: 700, fontSize: 15 }}>
-          #{n} · {issue.title} {issue.html_url && <a href={issue.html_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>↗</a>}
+          #{n} ·{" "}
+          {issue.html_url ? <a className="text-link" href={issue.html_url} target="_blank" rel="noreferrer">{issue.title}</a> : issue.title}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>{issue.state} · {issue.labels.join(", ") || "no labels"} · {issue.comments} comment(s)</div>
       </div>

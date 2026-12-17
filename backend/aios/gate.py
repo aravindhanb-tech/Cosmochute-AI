@@ -71,8 +71,9 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
                       "query": "string", "person": "string", "booked_by_others": "boolean"})),
     Tool("calendar.meeting_detail", Tier.READ, "calendar",
          "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
-         "meeting chat. Use the meeting's event_id or ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
-         schema=_obj({"event_id": "string", "ref": "string", "query": "string", "start": "string"})),
+         "meeting chat. Use the meeting's event_id or ref from an earlier answer, or its subject; next=true for the "
+         "meeting in progress or the next one to start.", M.calendar_meeting_detail,
+         schema=_obj({"event_id": "string", "ref": "string", "query": "string", "start": "string", "next": "boolean"})),
     Tool("calendar.get_meeting_details", Tier.READ, "calendar",
          "The complete record of one meeting by its event_id from an earlier answer: subject, date and time, status, "
          "recurrence, organizer, every attendee with RSVP, join link or location, and the invite's agenda as plain text.",
@@ -88,8 +89,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          schema=_obj({})),
     Tool("teams.chats", Tier.READ, "teams",
          "Your Teams chats and group chats: name, type, every member, member count and the latest post; filter by name or "
-         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours.", MP.teams_chats,
-         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer"})),
+         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours; awaiting=true keeps chats "
+         "where someone else posted last within `days` (who may be waiting on a reply).", MP.teams_chats,
+         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer",
+                     "awaiting": "boolean"})),
     Tool("teams.members", Tier.READ, "teams",
          "Exact member list and member count of a chat, a team or a channel, by name.", MP.teams_members,
          schema=_obj({"name": "string", "chat": "string", "team": "string", "channel": "string"})),
@@ -99,7 +102,8 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
     Tool("calendar.free_busy", Tier.READ, "calendar",
          "When named people (and you) are busy, and the open slots you share, for a day or the next days.",
          MP.calendar_free_busy, schema=_obj({"people": "array", "day": "string", "start": "string", "end": "string",
-                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer"})),
+                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer",
+                                             "part": "string"})),
     Tool("access.scopes", Tier.READ, "microsoft",
          "Microsoft Graph permissions on your live token and which tools they unlock or block.", M.access_scopes, schema=_obj({})),
     Tool("teams.activity", Tier.READ, "teams", "Who messaged or @mentioned you in Teams (chats and channels).",

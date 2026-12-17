@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What the Cosmo Workspace window may do: keychain session, notifications, the Alt+Space shortcut, bringing itself forward.",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "local": true,
   "permissions": [
     "core:default",
@@ -12,6 +14,9 @@
     "notification:default",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered"
+    "global-shortcut:allow-is-registered",
+    "allow-keychain-get",
+    "allow-keychain-set",
+    "allow-keychain-delete"
   ]
 }

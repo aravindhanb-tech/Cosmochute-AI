@@ -1,7 +1,7 @@
 [package]
 name = "cosmo-workspace"
 version = "0.1.0"
-description = "Cosmo Workspace desktop shell"
+description = "Cosmo Assistant desktop app"
 edition = "2021"
 rust-version = "1.77"
 
@@ -19,6 +19,9 @@ tauri-plugin-global-shortcut = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2"
 
 [profile.release]
 lto = true

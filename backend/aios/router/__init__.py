@@ -307,8 +307,11 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
                                                                if isinstance(e, dict)])
             prov = semantic_router.provider(route_choice)
             # the built-in model leaves small talk and explicit actions (drafts, approvals) to the exact handlers
+            from backend.aios import work_intents
+
             explicit_action = prov.kind == "cosmo" and not skill and (bool(agent.plan(clean_q)[1])
-                                                                      or conversation.respond(user, q, scope) is not None)
+                                                                      or conversation.respond(user, q, scope) is not None
+                                                                      or bool(work_intents.which(clean_q)))  # everyday work questions
             if (prov.ready and not explicit_action) or (skill and skill.name == "aios-live-debug"):
                 try:
                     res = agent.run_model(user, clean_q, principal, state=state, history=_history(body), provider=prov, scope=scope,

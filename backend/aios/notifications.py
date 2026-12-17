@@ -2,6 +2,9 @@
 
   meeting   Teams/Outlook meetings starting within COSMO_NOTIFY_MEETING_MINUTES (default 30) or in progress,
             with a one-click brief (attendees, agenda, linked files, meeting chat)
+  invite    meetings someone else booked with you in the last COSMO_NOTIFY_INVITE_HOURS (default 72), still ahead:
+            what, when, who organised it, who is invited, where (Teams / room), the agenda and your response,
+            with one click to prepare for it
   document  SharePoint/OneDrive files released or approved recently that aren't indexed at that revision yet;
             finding one starts a background index sync for this person (released files only)
   mention   Teams @mentions of you in the last day
@@ -13,7 +16,7 @@
   webhook   pushed events (GitHub / GitLab / WayPoint webhooks) stored in aios_notifications
 Each source is read through the same tool gate as chat (so its permissions and audit apply). There is no sample data:
 an app with nothing new gives an empty list, and every app's state (checked / not connected / couldn't be read) is
-returned in `sources`. Results are cached per person for COSMO_NOTIFY_CACHE_SECONDS (60); "Check now" bypasses it.
+returned in `sources`. Results are cached per person for COSMO_NOTIFY_CACHE_SECONDS (30); "Check now" bypasses it.
 """
 
 from __future__ import annotations
@@ -106,9 +109,57 @@ def meetings(actor_id: str, principal: Any) -> list[dict[str, Any]]:
                     "title": e.get("subject") or "Meeting",
                     "detail": "In progress now" if live else ("Starting now" if mins == 0 else f"Starts in {mins} min"),
                     "url": e.get("join_url") or e.get("web_link") or "", "join_url": e.get("join_url") or "",
-                    "prompt": f"Brief me on the meeting {e.get('subject') or ''}".strip(), "at": e.get("start"),
+                    "meeting": _facts(e),
+                    "prompt": f"Prepare me for the meeting \"{e.get('subject') or ''}\" on {_iso(e.get('start'))[:10]}", "at": e.get("start"),
                     "ref": e.get("ref"), "urgent": True})
     return out
+
+
+def _iso(ts: Any) -> str:
+    d = _parse(ts)
+    return d.isoformat().replace("+00:00", "Z") if d else ""
+
+
+def _facts(e: dict[str, Any]) -> dict[str, Any]:
+    """The meeting itself, as fields the notification card shows (the browser formats the times in local time)."""
+    org = (e.get("organizer") or {}).get("name") or ""
+    people = [a.get("name") or a.get("email") or "" for a in e.get("attendees") or []
+              if (a.get("email") or "").lower() != ((e.get("organizer") or {}).get("email") or "").lower()]
+    where = "Teams meeting" if e.get("teams_meeting") else ("Online meeting" if e.get("online") else "")
+    if e.get("location"):
+        where = f"{where} · {e['location']}" if where else e["location"]
+    agenda = (e.get("agenda") or e.get("body_preview") or "").strip()
+    return {"start": _iso(e.get("start")), "end": _iso(e.get("end")), "organizer": org,
+            "attendees": [p for p in people if p][:8], "attendee_count": len([p for p in people if p]),
+            "where": where, "agenda": agenda[:280] + ("…" if len(agenda) > 280 else ""),
+            "your_response": e.get("your_response") or "", "recurrence": e.get("recurrence") or "",
+            "booked_at": _iso(e.get("booked_at")), "join_url": e.get("join_url") or "", "web_link": e.get("web_link") or ""}
+
+
+def invites(actor_id: str, principal: Any) -> list[dict[str, Any]]:
+    """Meetings another person booked with you recently that are still ahead of you."""
+    hours = int(os.environ.get("COSMO_NOTIFY_INVITE_HOURS", "72") or 72)
+    r = _call(actor_id, principal, "calendar.meetings", {"days_back": 0, "days_ahead": 30, "booked_by_others": True, "max_pages": 2})
+    now = _now()
+    out = []
+    for e in (r or {}).get("meetings") or []:
+        booked, start = _parse(e.get("booked_at")), _parse(e.get("start"))
+        if not booked or not start or start <= now or e.get("cancelled") or e.get("your_response") == "declined":
+            continue
+        if booked < now - dt.timedelta(hours=hours):
+            continue
+        f = _facts(e)
+        who = f["organizer"] or "Someone"
+        others = f["attendee_count"] - 1
+        detail = f"{who} invited you" + (f" and {others} other{'s' if others != 1 else ''}" if others > 0 else "")
+        if f["where"]:
+            detail += f" · {f['where']}"
+        out.append({"id": _nid("invite", e.get("event_id") or e.get("ref"), e.get("start")), "kind": "invite", "source": "Calendar",
+                    "title": e.get("subject") or "Meeting", "detail": detail,
+                    "url": f["join_url"] or f["web_link"], "join_url": f["join_url"], "meeting": f,
+                    "prompt": f"Prepare me for the meeting \"{e.get('subject') or ''}\" on {f['start'][:10]}",
+                    "at": f["booked_at"] or e.get("start"), "urgent": start <= now + dt.timedelta(hours=24)})
+    return out[:8]
 
 
 def _indexed_revisions() -> dict[str, str]:
@@ -319,8 +370,8 @@ def _identities() -> set[str]:
     return ids
 
 
-SOURCES = {"meetings": meetings, "documents": documents, "mentions": mentions, "git": git, "issues": issues, "waypoint": waypoint}
-_APP = {"meetings": ("Calendar", "Microsoft 365"), "documents": ("SharePoint", "Microsoft 365"), "mentions": ("Teams", "Microsoft 365"),
+SOURCES = {"meetings": meetings, "invites": invites, "documents": documents, "mentions": mentions, "git": git, "issues": issues, "waypoint": waypoint}
+_APP = {"meetings": ("Calendar", "Microsoft 365"), "invites": ("Meeting invites", "Microsoft 365"), "documents": ("SharePoint", "Microsoft 365"), "mentions": ("Teams", "Microsoft 365"),
         "git": ("GitHub / GitLab", "GitHub"), "issues": ("GitHub issues", "GitHub"), "waypoint": ("WayPoint", "WayPoint")}
 
 
@@ -328,7 +379,7 @@ def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
     from backend.aios import identity
 
     principal = identity.resolve_principal(actor_id)
-    ttl = int(os.environ.get("COSMO_NOTIFY_CACHE_SECONDS", "60") or 60)
+    ttl = int(os.environ.get("COSMO_NOTIFY_CACHE_SECONDS", "30") or 30)
     hit = _CACHE.get(principal.audit_id)
     if hit and not refresh and hit[0] > time.time():
         return {"items": hit[1], "skipped": [x["name"] for x in hit[2] if x["status"] == "error"], "sources": hit[2], "cached": True}
@@ -352,6 +403,9 @@ def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
                             "note": f"couldn't be read just now ({str(e)[:120] or type(e).__name__})"})
     skipped = [x["name"] for x in sources if x["status"] == "error"]
     items += _pushed(_identities())
+    # a just-booked meeting that is also about to start shows once, as the more urgent "starts in N min" card
+    soon = {_iso(it.get("at")) + "|" + it["title"] for it in items if it.get("kind") == "meeting"}
+    items = [it for it in items if not (it.get("kind") == "invite" and (it.get("meeting") or {}).get("start", "") + "|" + it["title"] in soon)]
     seen, uniq = set(), []
     for it in items:
         if it["id"] not in seen:

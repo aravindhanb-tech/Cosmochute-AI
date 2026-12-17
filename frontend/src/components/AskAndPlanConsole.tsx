@@ -52,7 +52,19 @@ function userInitials(name: string): string {
   return name.slice(0, 2).toUpperCase() || "U";
 }
 
-const INLINE = /(\*\*(?:[^*]|\*(?!\*))+\*\*|\[[^\]\n]{1,300}\]\(https:\/\/[^)\s]+\)|`[^`\n]+`|(?<![\w*])_[^_\n]+_(?![\w*]))/g;
+// A link's address may hold spaces and one level of brackets (SharePoint paths such as "Datapack_(PRR)/My file.docx").
+const LINK_SRC = String.raw`\[[^\]\n]{1,300}\]\(https:\/\/(?:[^()\n]|\([^()\n]*\))+\)`;
+const INLINE = new RegExp(String.raw`(\*\*(?:[^*]|\*(?!\*))+\*\*|${LINK_SRC}|` + "`[^`\\n]+`" + String.raw`|(?<![\w*])_[^_\n]+_(?![\w*]))`, "g");
+const LINK_ONE = new RegExp(String.raw`^\[([^\]]+)\]\((https:\/\/(?:[^()\n]|\([^()\n]*\))+)\)$`);
+
+/** A safe href: spaces and other unsafe characters encoded, already-encoded parts left alone. */
+function safeHref(url: string): string {
+  try {
+    return encodeURI(decodeURI(url.trim()));
+  } catch {
+    return encodeURI(url.trim());
+  }
+}
 
 function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
   // Inline markdown only: **bold** (may contain links), [label](https://...), _italic_ and `code`.
@@ -61,10 +73,10 @@ function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={key}>{renderFormattedText(part.slice(2, -2), `${key}-`)}</strong>;
     }
-    const link = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(part);
+    const link = LINK_ONE.exec(part);
     if (link) {
       return (
-        <a key={key} href={link[2]} target="_blank" rel="noopener noreferrer" className="cite-link">
+        <a key={key} href={safeHref(link[2])} target="_blank" rel="noopener noreferrer" className="cite-link text-link">
           {link[1]}
         </a>
       );
@@ -1005,7 +1017,7 @@ export function AskAndPlanConsole({
         {res.special_state === "dont_know" && (
           <div className="card" style={{ marginBottom: 8 }}>
             <div className="badge warn" style={{ marginBottom: 6 }}>I don&apos;t know</div>
-            <div style={{ fontSize: 14, lineHeight: 1.55 }}>{res.answer}</div>
+            <div className="answer-body" style={{ fontSize: 14, lineHeight: 1.55 }}>{renderAnswer(res.answer)}</div>
             {res.topic_owner && (
               <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
                 Suggested owner: <b>{res.topic_owner}</b>

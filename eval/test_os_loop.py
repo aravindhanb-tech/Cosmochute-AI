@@ -413,7 +413,7 @@ notifications.SOURCES["mentions"] = lambda a, p: []
 feed = notifications.live_feed(ACTOR, refresh=True)
 kinds = {(i["kind"], i["source"]) for i in feed["items"]}
 check("notify: imminent meeting with one-click brief", any(i["kind"] == "meeting" and i["title"] == "Launch readiness"
-                                                           and i["prompt"].startswith("Brief me") and i.get("urgent") for i in feed["items"]))
+                                                           and i["prompt"].startswith(("Brief me", "Prepare me for the meeting")) and i.get("urgent") for i in feed["items"]))
 check("notify: past meetings not flagged", not any(i["title"] == "Avionics sync" for i in feed["items"]))
 check("notify: GitLab review request for this user", any(i["source"] == "GitLab" and "MR !7" in i["title"] for i in feed["items"]))
 check("notify: webhook deduplicated", sum(1 for i in feed["items"] if i["source"] == "GitLab" and i["title"].startswith("MR !7 update")) == 1)

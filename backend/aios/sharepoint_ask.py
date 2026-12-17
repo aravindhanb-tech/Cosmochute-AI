@@ -14,6 +14,7 @@ from typing import Any
 
 from backend.aios import citations, untrusted
 from backend.aios.citations import Citation
+from backend.aios.doc_summary import is_noise
 from backend.core.store import append_audit
 from backend.qa.readers import SUSPICIOUS
 
@@ -47,6 +48,15 @@ _RECENT_FILLER = {"work", "worked", "working", "edit", "edited", "opened", "open
                   "week", "today", "last", "few", "days", "day", "weeks", "been", "on"}
 
 
+_SHARED = re.compile(r"\bshared\s+(?:with|to)\s+me\b|\b(?:someone|anyone|others?|people|colleagues?)\s+(?:has\s+|have\s+)?shared\b|"
+                     r"\bsent\s+me\b.*\b(?:files?|documents?|docs)\b", re.I)
+
+
+def wants_shared(q: str) -> bool:
+    """'What files were shared with me?' asks for the files others shared, not for my own recent files."""
+    return bool(_SHARED.search(q or "")) and not _CONTENT.search(q or "")
+
+
 def wants_recent(q: str) -> bool:
     """'What did I work on recently?' asks for my recent files, not a search for the words 'work recently'."""
     if not _RECENT.search(q or "") or _CONTENT.search(q or ""):
@@ -78,7 +88,9 @@ def _location(url: str) -> str:
         return "OneDrive"
     m = re.search(r"sharepoint\.[a-z.]+/sites/([^/]+)/(?:Shared Documents|[^/]+)/(.*)/[^/]+$", u)
     if m:
-        return f"{m.group(1)} site · {m.group(2)[:80]}" if m.group(2) else f"{m.group(1)} site"
+        parts = [x for x in (m.group(2) or "").split("/") if x]
+        folder = "/".join(parts) if len(parts) <= 2 else "…/" + "/".join(parts[-2:])      # whole folder names, never cut mid-word
+        return f"{m.group(1)} site · {folder}" if folder else f"{m.group(1)} site"
     m = re.search(r"sharepoint\.[a-z.]+/sites/([^/]+)", u)
     return f"{m.group(1)} site" if m else "SharePoint"
 
@@ -163,6 +175,8 @@ def _pick(passages: list[dict[str, str]], focus: list[str], n: int = 5) -> list[
             s = "; ".join(dict.fromkeys(x.strip() for x in s.split(";") if x.strip()))
             if SUSPICIOUS.search(s):                               # text that addresses the assistant is never quoted
                 continue
+            if is_noise(s):                                        # contents-page leaders, flattened tables: not quotable
+                continue
             low = s.lower()
             hits = sum(1 for t in focus if t in low)
             if focus and not hits:
@@ -188,6 +202,17 @@ def sharepoint_ask(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     list_mode = bool(args.get("list")) or bool(_LIST.search(q))
     base = {"question": q, "query": " ".join(acr + [w for w in words if w.upper() not in acr]), "list": list_mode}
 
+    if not args.get("cite") and wants_shared(q):
+        m365, _ = _ms()
+        rows = [f for f in m365.shared_with_me(ctx.actor_id) if not f.get("is_folder")]
+        rows.sort(key=lambda f: f.get("shared_at") or f.get("modified") or "", reverse=True)
+        for f in rows:
+            f["location"] = _location(f.get("web_url") or "")
+            f.setdefault("cite", f"m365:{f.get('drive_id')}:{f.get('id')}")
+        shown = [{k: f.get(k) for k in ("name", "web_url", "cite", "location", "modified", "shared_by", "shared_at")} for f in rows[:10]]
+        append_audit(ctx.principal.audit_id, "aios", "read:sharepoint_ask", "onedrive:shared", "ALLOW", f"{len(rows)} shared file(s)")
+        return {**base, "query": "", "shared": True, "status": "listed" if rows else "not_found", "files": shown,
+                "total": len(rows), "searched": [] if rows else ["files shared with you"]}
     if not args.get("cite") and wants_recent(q):
         m365, _ = _ms()
         rows = [f for f in m365.recent_files(ctx.actor_id, top=25) if not f.get("is_folder")]
@@ -221,7 +246,8 @@ def sharepoint_ask(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         return {**base, "status": "listed", "files": shown, "total": len(files)}
 
     # read the best matches now (on demand, whether or not the file was ever synced into the local index)
-    by_name = [f for f in files if name_hits(f, words, acr)]
+    by_name = sorted((f for f in files if name_hits(f, words, acr)),
+                     key=lambda f: -name_hits(f, words, acr))             # the closest name first, then search order
     name_words = {w for w in words for f in by_name[:1] if name_hits(f, [w], [])}
     focus = [w for w in words if w not in name_words and w.upper() not in acr]
     if args.get("focus"):
@@ -232,6 +258,10 @@ def sharepoint_ask(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         append_audit(ctx.principal.audit_id, "aios", "read:sharepoint_ask", "m365:search", "ALLOW", f"{len(files)} candidate(s)")
         return {**base, "status": "listed", "ambiguous": True, "files": shown, "total": len(files)}
     order = by_name + [f for f in files if f not in by_name] if by_name else files
+    # The file the question clearly names answers, even when it doesn't mention the topic words: a closer topic match
+    # in another file must not take over (a specialist beats a generalist).
+    top_hits = [name_hits(f, words, acr) for f in by_name[:2]]
+    clearly_named = by_name[0] if by_name and top_hits[0] >= 2 and (len(top_hits) == 1 or top_hits[0] > top_hits[1]) else None
     unreadable, read = [], None
     for f in [f for f in order if _readable(f.get("name") or "")][:3] or order[:1]:
         try:
@@ -249,6 +279,8 @@ def sharepoint_ask(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         if focus and not picks:
             if named and read is None:
                 read = (f, passages, _pick(passages, []), False)  # the named file, though it doesn't mention the topic
+                if f is clearly_named:
+                    break
             continue
         read = (f, passages, picks, bool(focus))
         break

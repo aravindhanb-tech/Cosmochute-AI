@@ -32,7 +32,7 @@ const box: React.CSSProperties = { border: "1px solid var(--border, #e5e5e5)", b
 const head: React.CSSProperties = { fontWeight: 600, fontSize: 12.5, marginBottom: 6 };
 const row: React.CSSProperties = { fontSize: 12, padding: "3px 0", display: "flex", gap: 6, alignItems: "baseline", minWidth: 0 };
 const linkBtn: React.CSSProperties = { background: "none", border: 0, padding: 0, color: "var(--accent, #2563eb)", cursor: "pointer", fontSize: 12,
-  textAlign: "left", minWidth: 0, flex: "0 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  textDecoration: "underline", textUnderlineOffset: 3, textDecorationThickness: 1, textAlign: "left", minWidth: 0, flex: "0 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const list: React.CSSProperties = { maxHeight: 320, overflowY: "auto", minWidth: 0 };
 const fmt = (d?: string) => (d ? d.slice(0, 16).replace("T", " ") : "");
 
@@ -212,7 +212,11 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
         <button type="button" style={linkBtn} title="Open in source viewer" onClick={() => openSource(f.cite, f.name)}>{f.name}</button>
       )}
       <span className="muted" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>· {fmt(f.modified)}</span>
-      {f.web_url && <a className="muted" href={f.web_url} target="_blank" rel="noreferrer" title="Open in Microsoft 365">↗</a>}
+      {f.web_url && (
+        <a className="text-link text-link-quiet" style={{ flexShrink: 0 }} href={f.web_url} target="_blank" rel="noreferrer">
+          {/-my\.sharepoint\./i.test(f.web_url) ? "Open in OneDrive" : "Open in SharePoint"}
+        </a>
+      )}
     </div>
   );
 
@@ -279,8 +283,11 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 <div key={s.id}>
                   <div style={row}>
                     <button type="button" className="btn" style={{ fontSize: 11.5, padding: "1px 7px" }} onClick={() => toggleSite(s.id)}>{drives[s.id] ? "▾" : "▸"}</button>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{s.name}</span>
-                    {s.web_url && <a className="muted" href={s.web_url} target="_blank" rel="noreferrer">↗</a>}
+                    {s.web_url ? (
+                      <a className="text-link" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }} href={s.web_url} target="_blank" rel="noreferrer">{s.name}</a>
+                    ) : (
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{s.name}</span>
+                    )}
                   </div>
                   {drives[s.id] && (
                     <div style={{ paddingLeft: 26 }}>
@@ -378,8 +385,8 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
           {!data?.events?.skipped && (data?.events?.items || []).length === 0 && <div className="muted" style={{ fontSize: 12 }}>No upcoming events.</div>}
           {(data?.events?.items || []).map((ev, i) => (
             <div key={i} style={row}>
-              <b>{fmt(ev.start)}</b> <span>{ev.subject}</span>
-              {ev.web_url && <a className="muted" href={ev.web_url} target="_blank" rel="noreferrer">↗</a>}
+              <b>{fmt(ev.start)}</b>{" "}
+              {ev.web_url ? <a className="text-link" href={ev.web_url} target="_blank" rel="noreferrer">{ev.subject}</a> : <span>{ev.subject}</span>}
             </div>
           ))}
         </div>

@@ -2574,7 +2574,49 @@ table.data-table th {
 .app-activity-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
   background: var(--surface); min-width: 0; }
 .app-activity-title { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--accent, #2563eb); text-decoration: none; }
-a.app-activity-title:hover { text-decoration: underline; }
+  color: var(--accent, #2563eb); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a.app-activity-title:hover { text-decoration-thickness: 2px; }
 span.app-activity-title { color: inherit; }
 .app-activity-meta { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Descriptive text links: the words themselves are the link, never a bare arrow */
+.text-link { color: var(--accent, #2563eb); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.text-link:hover { text-decoration-thickness: 2px; }
+.text-link:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; border-radius: 2px; }
+.text-link-quiet { font-size: 11.5px; opacity: 0.85; white-space: nowrap; }
+
+/* Meeting details on notification cards and the new-meeting pop-up */
+.meeting-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 4px 0 2px; font-size: 12px; text-align: left; }
+.meeting-facts dt { color: var(--muted, #666); font-weight: 600; }
+.meeting-facts dd { margin: 0; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.meeting-agenda { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.meeting-toasts { position: fixed; top: 64px; right: 20px; z-index: 60; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 40px)); }
+.meeting-toast { background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 6px; animation: toast-in 0.18s ease-out; }
+.meeting-toast-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+.meeting-toast-close { border: 0; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; color: var(--muted, #666); padding: 0 2px; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* Document panel: one view - preview, then summary, then details */
+.doc-pane { display: flex; flex-direction: column; }
+.doc-pane-head { display: flex; flex-wrap: nowrap; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; background: inherit; }
+.doc-pane-title { margin: 2px 0 0; font-size: 16px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-pane-close { flex-shrink: 0; margin-left: auto; }
+.doc-pane-body { display: flex; flex-direction: column; gap: 14px; }
+.doc-pane-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--muted, #666); align-items: center; }
+.doc-pane-preview { width: 100%; height: min(62vh, 560px); border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.doc-pane-section { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--surface, #fff); }
+.doc-pane-section h4 { margin: 0 0 8px; font-size: 13.5px; }
+.doc-summary { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; line-height: 1.55; }
+.doc-quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--accent, #2563eb); background: var(--bg-subtle, #f6f7f9);
+  border-radius: 6px; font-size: 13px; line-height: 1.55; }
+.doc-sections { display: flex; flex-wrap: wrap; gap: 6px; }
+.doc-section-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-subtle, #f6f7f9); }
+.doc-fulltext > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.doc-fulltext[open] > summary { margin-bottom: 8px; }
+
+/* Close buttons always sit at the right edge, even when a long title would otherwise push them onto a new line */
+.between > .icon-btn:last-child, .between > div > .icon-btn:last-child { margin-left: auto; flex-shrink: 0; }
+.drawer-panel > .between:first-child, .notif-drawer > .between:first-child { flex-wrap: nowrap; }
+.drawer-panel > .between:first-child > :first-child { min-width: 0; }

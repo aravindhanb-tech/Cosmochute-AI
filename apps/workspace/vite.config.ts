@@ -23,5 +23,10 @@ export default defineConfig({
     proxy: { "/api": { target: api, changeOrigin: false } },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
-  build: { target: "es2022", sourcemap: true },
+  build: {
+    target: "es2022",
+    sourcemap: true,
+    // index.html: the workspace screens; host.html: the desktop app's start screen while it hosts the full web UI
+    rollupOptions: { input: { main: fileURLToPath(new URL("index.html", import.meta.url)), host: fileURLToPath(new URL("host.html", import.meta.url)) } },
+  },
 });
