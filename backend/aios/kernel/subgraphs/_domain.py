@@ -34,9 +34,11 @@ def build(name: str, prefixes: tuple[str, ...], act: Callable[[SharedGraphState]
         res = turn["engine"](steps, code_mode=bool(code_mode and steps and len(steps) >= 2))
         return {"response": res}
 
+    from backend.aios import observability as obs
+
     g = StateGraph(SharedGraphState)
-    g.add_node("plan", plan)
-    g.add_node("act", act or run)
+    g.add_node("plan", obs.traced(f"agent.{name}.plan", obs.AGENT, agent__name=name)(plan))
+    g.add_node("act", obs.traced(f"agent.{name}.act", obs.AGENT, agent__name=name)(act or run))
     g.add_edge(START, "plan")
     g.add_edge("plan", "act")
     g.add_edge("act", END)

@@ -73,6 +73,12 @@ class CredentialProxy:
 
     def handle(self, tool: str, args: Any) -> Any:
         """Run one script call. Returns the value for the script, raises Halt for a change, ValueError when refused."""
+        from backend.aios import observability as obs
+
+        with obs.span("codemode.tool_call", obs.TOOL, tool__name=tool, **{k.replace(".", "__"): v for k, v in obs.args_digest(args).items()}):
+            return self._handle(tool, args)
+
+    def _handle(self, tool: str, args: Any) -> Any:
         from backend.aios import capabilities, gate
 
         if self.staged is not None:

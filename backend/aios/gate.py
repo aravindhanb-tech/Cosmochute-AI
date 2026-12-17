@@ -263,6 +263,18 @@ def _check(actor_id: str, name: str, provenance: str, principal: Principal | Non
 def invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
            principal: Principal | None = None) -> dict[str, Any]:
     """Single entry point for chat, MCP and HTTP. Default provenance is the least trusted one."""
+    from backend.aios import observability as obs
+
+    tool = REGISTRY.get(name)
+    with obs.span(f"tool.{name}", obs.TOOL, tool__name=name, tool__tier=tool.tier.value if tool else "unknown",
+                  **{k.replace(".", "__"): v for k, v in obs.args_digest(args).items()}) as sp:
+        out = _invoke(actor_id, name, args, provenance, principal)
+        sp.set_attribute("tool.status", str((out or {}).get("status", "")))
+        return out
+
+
+def _invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
+            principal: Principal | None = None) -> dict[str, Any]:
     args = dict(args or {})
     tool, principal = _check(actor_id, name, provenance, principal)
     ctx = Ctx(actor_id, principal, provenance)

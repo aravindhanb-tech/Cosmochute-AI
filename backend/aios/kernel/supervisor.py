@@ -191,11 +191,13 @@ def graph() -> Any:
     with _LOCK:
         if _GRAPH is None:
             g = StateGraph(SharedGraphState)
-            g.add_node("supervise", _supervise)
+            from backend.aios import observability as obs
+
+            g.add_node("supervise", obs.traced("kernel.supervise", obs.CHAIN)(_supervise))
             for name, mod in MODULES.items():
                 g.add_node(name, mod.build())
                 g.add_edge(name, "finish")
-            g.add_node("finish", _finish)
+            g.add_node("finish", obs.traced("kernel.finish", obs.CHAIN)(_finish))
             g.add_edge(START, "supervise")
             g.add_conditional_edges("supervise", _route, list(MODULES))
             g.add_edge("finish", END)
@@ -216,6 +218,18 @@ def thread_for(session_key: str) -> str:
 def run_turn(session_key: str, principal: Any, *, q: str, scope: str, chat_state: dict[str, Any], engine: Any,
              studio_focus: str = "") -> dict[str, Any]:
     """One chat turn through the kernel. `engine(planned_steps | None)` answers with the live tools."""
+    from backend.aios import observability as obs
+
+    with obs.span("kernel.turn", obs.CHAIN, cosmo__scope=scope) as sp:
+        res = _run_turn(session_key, principal, q=q, scope=scope, chat_state=chat_state, engine=engine, studio_focus=studio_focus)
+        k = ((res or {}).get("agent_trace") or {}).get("kernel") or {}
+        sp.set_attribute("cosmo.domain", str(k.get("domain", "")))
+        sp.set_attribute("cosmo.turn_kind", str(k.get("turn", "")))
+        return res
+
+
+def _run_turn(session_key: str, principal: Any, *, q: str, scope: str, chat_state: dict[str, Any], engine: Any,
+              studio_focus: str = "") -> dict[str, Any]:
     from backend.aios.memory import quartermaster
 
     # Quartermaster runs ahead of the supervisor: a small, budgeted context packet for the sub-graph this turn heads to
