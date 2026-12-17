@@ -525,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
     def _cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature, Last-Event-ID")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -574,10 +574,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/file/"):
             return self._serve_file(url)
         if url.path == "/api/auth/microsoft/login":
+            rt = ""
             try:
-                return self._redirect(ms_oauth.build_login_redirect())
+                rt = (parse_qs(url.query).get("return_to") or [""])[0]
+                return self._redirect(ms_oauth.build_login_redirect(rt))
             except PermissionError as e:
-                return self._redirect(ms_oauth.error_redirect(str(e)))
+                return self._redirect(ms_oauth.error_redirect(str(e), ms_oauth.return_base(rt)))
         if url.path == "/api/auth/callback":
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:

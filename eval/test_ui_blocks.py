@@ -311,5 +311,15 @@ check("7. the approval card starts at Inspect Diff, for the owner only", [a.get(
       and acard["refresh"]["userIds"] == [OID])
 check("7. no jargon or audio anywhere", all(map(clean, all_turns)))
 
+# ---------------------------------------------------------------- 8. sign-in returns only to an allowlisted app origin
+from backend.connectors import ms_oauth  # noqa: E402
+
+os.environ["FRONTEND_URL"], os.environ["COSMO_APP_ORIGINS"] = "http://localhost:3000", "http://localhost:1420, http://tauri.localhost"
+check("8. sign-in returns to an allowlisted workspace origin", ms_oauth.return_base("http://localhost:1420/approvals?x=1") == "http://localhost:1420"
+      and ms_oauth.return_base("http://tauri.localhost/") == "http://tauri.localhost")
+check("8. never an open redirect (unknown origin, other scheme, look-alike host -> main UI)",
+      {ms_oauth.return_base(u) for u in ("https://evil.example.test/", "javascript:alert(1)", "http://localhost:1420.evil.test/",
+                                         "//evil.example.test", "", None)} == {"http://localhost:3000"})
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

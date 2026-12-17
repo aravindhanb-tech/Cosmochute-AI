@@ -131,11 +131,20 @@ gate.REGISTRY["gitlab.merge_mr"] = dataclasses.replace(
                             "diff": f"merge !{p.get('number')} (fix/valve-timing) into main"},
     commit=_commit)
 
+# ---------------------------------------------------------------- speech-to-text (an outside engine): a fixed transcript
+from backend.aios.voice import adapters  # noqa: E402
+
+VOICE_TEXT = os.environ.get("COSMO_LIVE_VOICE_TEXT", "what's on my calendar today")
+adapters.config = lambda: {"stt": "faster_whisper"}
+adapters.transcribe = lambda audio_b64, mime="audio/webm": (
+    {"text": VOICE_TEXT, "provider": "live-harness", "confidence": 1.0, "ms": 1.0} if len(audio_b64) > 32
+    else (_ for _ in ()).throw(adapters.VoiceUnavailable("No audio was captured.")))
+
 # ---------------------------------------------------------------- a Microsoft sign-in, as the real callback leaves it
 codes = []
 with ms_oauth._LOCK:
     ms_oauth._LOADED = True
-    for _ in range(3):
+    for _ in range(int(os.environ.get("COSMO_LIVE_SESSIONS", "3"))):
         msid = secrets.token_urlsafe(16)
         ms_oauth._SESSIONS[msid] = {
             "msid": msid, "role_id": ACTOR, "account_fp": "live-harness", "oid": OID, "entra_groups": [], "ms_email": "tester@example.test",
@@ -143,7 +152,8 @@ with ms_oauth._LOCK:
             "expires_at": time.time() + 3600, "signed_in_at": time.time(), "session_expires": time.time() + 3600,
         }
         code = secrets.token_urlsafe(24)
-        ms_oauth._ONE_TIME[code] = {"msid": msid, "created": time.time()}
+        # dated ahead so every code lasts the whole test run (a real code is used within seconds; each still works once)
+        ms_oauth._ONE_TIME[code] = {"msid": msid, "created": time.time() + 3600}
         codes.append(code)
 
 from backend import server  # noqa: E402

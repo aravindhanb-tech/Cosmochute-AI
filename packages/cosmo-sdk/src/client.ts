@@ -294,6 +294,22 @@ export class CosmoClient {
     return { status: String(out["status"] ?? "") };
   }
 
+  // ------------------------------------------------------------ voice (microphone input only; Cosmo never speaks)
+
+  /** How speech is turned into text: "browser" (the browser's own recognition) or a server engine. */
+  async voiceConfig(): Promise<{ stt: "browser" | "faster_whisper" | "openai" | string }> {
+    const c = await this.request<Record<string, unknown>>("GET", "/api/aios/voice/config");
+    return { stt: String(c["stt"] ?? "browser") };
+  }
+
+  /** Transcribe a microphone recording (base64, no data: prefix). Returns the text, or why voice is unavailable. */
+  async transcribe(audioBase64: string, mime = "audio/webm"): Promise<{ available: true; text: string } | { available: false; reason: string }> {
+    const t = await this.request<Record<string, unknown>>("POST", "/api/aios/voice/transcribe", { audio: audioBase64, mime });
+    return t["available"] === true
+      ? { available: true, text: String(t["text"] ?? "").trim() }
+      : { available: false, reason: String(t["reason"] ?? "Voice input isn't set up on this Cosmo server.") };
+  }
+
   /** A fresh idempotency key, for clients that stage their own operations. */
   static idempotencyKey(): string {
     return newIdempotencyKey();

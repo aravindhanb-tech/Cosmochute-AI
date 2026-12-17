@@ -92,6 +92,22 @@ def _ui_base() -> str:
     return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "http://localhost:3000"
 
 
+def app_origins() -> set[str]:
+    """Origins a sign-in may return to: the main UI plus COSMO_APP_ORIGINS (comma-separated, exact scheme://host:port)."""
+    extra = {o.strip().rstrip("/") for o in os.environ.get("COSMO_APP_ORIGINS", "").split(",") if o.strip()}
+    return {_ui_base()} | extra
+
+
+def return_base(return_to: str | None) -> str:
+    """The allowlisted origin of `return_to`, else the main UI (never an open redirect)."""
+    if return_to:
+        u = urllib.parse.urlparse(return_to)
+        origin = f"{u.scheme}://{u.netloc}".rstrip("/") if u.scheme in ("http", "https") and u.netloc else ""
+        if origin and origin in app_origins():
+            return origin
+    return _ui_base()
+
+
 def status() -> dict[str, Any]:
     """Public: what the sign-in page needs. No tenant ids, client ids, accounts or tokens."""
     cfg = get_config()
@@ -192,7 +208,7 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def build_login_redirect() -> str:
+def build_login_redirect(return_to: str | None = None) -> str:
     cfg = get_config()
     if not cfg.microsoft_account_configured:
         raise PermissionError("Microsoft sign-in is not configured (MICROSOFT_TENANT_ID, MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET).")
@@ -202,7 +218,7 @@ def build_login_redirect() -> str:
     state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     with _LOCK:
         _purge()
-        _PENDING[state] = {"verifier": verifier, "nonce": nonce, "created": time.time()}
+        _PENDING[state] = {"verifier": verifier, "nonce": nonce, "created": time.time(), "ui": return_base(return_to)}
     params = {
         "client_id": cfg.microsoft_client_id,
         "response_type": "code",
@@ -218,8 +234,8 @@ def build_login_redirect() -> str:
     return f"{_authority()}/authorize?{urllib.parse.urlencode(params)}"
 
 
-def error_redirect(message: str) -> str:
-    return f"{_ui_base()}/?ms_error={urllib.parse.quote(message[:300])}"
+def error_redirect(message: str, ui: str | None = None) -> str:
+    return f"{ui or _ui_base()}/?ms_error={urllib.parse.quote(message[:300])}"
 
 
 def _token_request(form: dict[str, str]) -> dict[str, Any]:
@@ -284,12 +300,13 @@ def _map_to_role(claims: dict[str, Any]) -> tuple[str, str]:
 
 def handle_callback(query: dict[str, str]) -> str:
     """Exchange the auth code (PKCE) and return the UI URL to send the browser to."""
-    if query.get("error"):
-        return error_redirect(query.get("error_description") or query["error"])
     with _LOCK:
         pending = _PENDING.pop(query.get("state", ""), None)
+    ui = (pending or {}).get("ui") or _ui_base()
+    if query.get("error"):
+        return error_redirect(query.get("error_description") or query["error"], ui)
     if not pending or not query.get("code"):
-        return error_redirect("Microsoft sign-in expired or was started in another window. Please try again.")
+        return error_redirect("Microsoft sign-in expired or was started in another window. Please try again.", ui)
     cfg = get_config()
     tok = _token_request({
         "grant_type": "authorization_code",
@@ -343,7 +360,7 @@ def handle_callback(query: dict[str, str]) -> str:
     append_audit(role_id, "auth", "microsoft_login", "entra_id", "ALLOW",
                  f"Delegated Microsoft sign-in ({fp}) as {role_id} via {role_source}; granted scopes: {' '.join(bundle['scopes'])}")
     emit("audit", f"Microsoft Entra ID sign-in ({fp}) -> {role_id}")
-    return f"{_ui_base()}/?ms_code={urllib.parse.quote(one_time)}"
+    return f"{ui}/?ms_code={urllib.parse.quote(one_time)}"
 
 
 def exchange_one_time_code(ms_code: str) -> dict[str, Any]:

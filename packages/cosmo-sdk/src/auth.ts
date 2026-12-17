@@ -122,6 +122,7 @@ export class CosmoAuth {
   private readonly skew: number;
   private current: Session | null | undefined;
   private refreshing: Promise<Session | null> | null = null;
+  private loading: Promise<Session | null> | null = null;
 
   constructor(opts: AuthOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
@@ -154,7 +155,16 @@ export class CosmoAuth {
   }
 
   async session(): Promise<Session | null> {
-    if (this.current === undefined) this.current = await this.store.get();
+    if (this.current === undefined) {
+      this.loading ??= this.store.get().then((s) => {
+        if (this.current === undefined) {
+          this.current = s;
+          for (const l of this.listeners) l(s); // the first load is a change too (signed in or not)
+        }
+        return this.current ?? null;
+      });
+      return this.loading;
+    }
     return this.current;
   }
 
@@ -183,9 +193,13 @@ export class CosmoAuth {
 
   // ------------------------------------------------------------ backend sign-in (web)
 
-  /** Where to send the browser to sign in with Microsoft through the Cosmo backend. */
-  backendSignInUrl(): string {
-    return `${this.baseUrl}/api/auth/microsoft/login`;
+  /**
+   * Where to send the browser to sign in with Microsoft through the Cosmo backend. `returnTo` (this app's URL) is honoured
+   * only when its origin is on the backend's allowlist (COSMO_APP_ORIGINS); otherwise sign-in returns to the main UI.
+   */
+  backendSignInUrl(returnTo?: string): string {
+    const base = `${this.baseUrl}/api/auth/microsoft/login`;
+    return returnTo ? `${base}?return_to=${encodeURIComponent(returnTo)}` : base;
   }
 
   /** Finish backend sign-in with the one-time `ms_code` (or the whole redirect URL that carries it). */

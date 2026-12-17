@@ -33,3 +33,14 @@ test("SSE: a message without data is ignored, and an incomplete one is held back
   assert.deepEqual(p.push("data: half"), []);
   assert.deepEqual(p.push("\n\n"), [{ event: "message", data: "half", id: undefined }]);
 });
+
+test("the first load of a stored session notifies listeners (signed in or not)", async () => {
+  const { CosmoAuth, memoryStore } = await import("../../dist/index.js");
+  const a = new CosmoAuth({ baseUrl: "http://127.0.0.1:9", store: memoryStore() });
+  const seen = [];
+  a.onChange((s) => seen.push(s));
+  assert.equal(a.snapshot(), undefined);
+  await Promise.all([a.session(), a.session()]);
+  assert.deepEqual(seen, [null], "one notification, even with concurrent loads");
+  assert.equal(a.snapshot(), null);
+});
