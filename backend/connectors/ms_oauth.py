@@ -490,7 +490,14 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     # The signed-in person's own 1:1 / group chats (who messaged or @mentioned you). Read-only.
     "chats": ("Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite"),
     "chat_messages": ("Chat.Read", "Chat.ReadWrite"),
+    # Members of chats / teams / channels, the company directory, and free/busy.
+    "chat_members": ("ChatMember.Read", "ChatMember.ReadWrite", "Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite"),
+    "team_members": ("TeamMember.Read.All", "TeamMember.ReadWrite.All", "Group.Read.All", "Group.ReadWrite.All"),
+    "channel_members": ("ChannelMember.Read.All", "ChannelMember.ReadWrite.All"),
+    "people_search": ("User.ReadBasic.All", "User.Read.All", "Directory.Read.All"),
+    "free_busy": ("Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"),
     # Write capabilities: used only by confirmed, user-initiated actions (backend/core/actions.py).
+    "book_meeting": ("Calendars.ReadWrite",),
     "post_channel_message": ("ChannelMessage.Send",),
     "write_files": ("Files.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All"),
 }
@@ -501,7 +508,9 @@ CAPABILITY_ASK: dict[str, str] = {
     "files": "Files.Read.All", "sites": "Sites.Read.All", "teams": "Team.ReadBasic.All", "channels": "Channel.ReadBasic.All",
     "channel_files": "Files.Read.All", "channel_messages": "ChannelMessage.Read.All", "calendar": "Calendars.Read",
     "chats": "Chat.ReadBasic", "chat_messages": "Chat.Read", "post_channel_message": "ChannelMessage.Send",
-    "write_files": "Files.ReadWrite.All",
+    "write_files": "Files.ReadWrite.All", "chat_members": "ChatMember.Read", "team_members": "TeamMember.Read.All",
+    "channel_members": "ChannelMember.Read.All", "people_search": "User.ReadBasic.All", "free_busy": "Calendars.ReadBasic",
+    "book_meeting": "Calendars.ReadWrite",
 }
 
 
@@ -539,15 +548,16 @@ def write_scopes(scopes: list[str]) -> list[str]:
 # ---------------------------------------------------------------- Graph transport (read-only allow-list)
 
 _FORBIDDEN = re.compile(r"(^|/)(users|mailFolders|contacts|onlineMeetings|communications)(/|$)", re.I)
+_DIRECTORY = re.compile(r"^/users$")           # directory search only (GET /users?$filter=...): never another user's data
 _GET_PREFIXES = ("/me", "/sites", "/drives/", "/teams/", "/search/", "/shares/")
 # The person's own chats: GET only, list + messages. Never other users' chats, never writes.
-_CHAT_GET = (re.compile(r"^/me/chats$"), re.compile(r"^/chats/[^/]+/messages$"), re.compile(r"^/me/chats/[^/]+/messages$"))
-_POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"))
+_CHAT_GET = (re.compile(r"^/me/chats$"), re.compile(r"^/chats/[^/]+/messages$"), re.compile(r"^/me/chats/[^/]+/messages$"),
+             re.compile(r"^/chats/[^/]+/members$"))
+_POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"),
+                 re.compile(r"^/me/calendar/getSchedule$"))     # free/busy: reads availability, changes nothing
 # Writes the app can make, and only from a confirmed action (graph(..., write=True)).
-_WRITE_ALLOWED = (
-    ("POST", re.compile(r"^/teams/[^/]+/channels/[^/]+/messages$")),
-    ("PUT", re.compile(r"^/drives/[^/]+/items/[^/]+:/[^/]+:/content$")),
-)
+# The only Microsoft 365 write: creating a calendar event, and only from a meeting the user reviewed and approved.
+_WRITE_ALLOWED: tuple = (("POST", re.compile(r"^/me/events$")),)
 _ID_RE = re.compile(r"^[A-Za-z0-9!_.,:@=\-]{1,400}$")
 
 
@@ -561,6 +571,8 @@ def graph_id(value: str, what: str = "id") -> str:
 
 def _check_path(method: str, path: str, write: bool = False) -> None:
     bare = path.split("?", 1)[0]
+    if method == "GET" and not write and _DIRECTORY.match(bare):
+        return
     if _FORBIDDEN.search(bare) or bare.lower().startswith("/me/messages"):
         # /chats (1:1 and group DMs), other users, mail and calls are never read.
         raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")

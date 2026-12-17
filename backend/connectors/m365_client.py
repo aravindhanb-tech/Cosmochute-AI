@@ -182,12 +182,49 @@ def item_text(actor_id: str, drive_id: str, item_id: str) -> list[dict[str, str]
             tmp.write(payload)
             tmp.close()
             passages, _dropped = read_document(tmp.name)
+            raw = _plain_passages(tmp.name, ext)
+            # The structured reader keeps numbered sections only; a brief, a slide export or a handbook without
+            # numbered headings would come back empty. Fall back to page / paragraph text so it can still be read.
+            if sum(len(p["text"]) for p in passages) < 0.5 * sum(len(p["text"]) for p in raw):
+                passages = raw
         finally:
             os.unlink(tmp.name)
     else:
         raise ValueError(f"In-app reading supports {', '.join(sorted(TEXT_EXT | DOC_EXT))}; open this file in SharePoint instead.")
     _TEXT_CACHE[key] = (time.time() + 300, passages)
     return passages
+
+
+def _plain_passages(path: str, ext: str) -> list[dict[str, str]]:
+    """Every page (PDF) or ~1,500-character run of paragraphs (Word) as a passage, nothing dropped."""
+    out: list[dict[str, str]] = []
+    try:
+        if ext == ".pdf":
+            from pypdf import PdfReader
+
+            max_pages = int(os.environ.get("COSMO_PDF_MAX_PAGES", "80") or 80)
+            for i, page in enumerate(list(PdfReader(path).pages)[:max_pages], 1):
+                t = (page.extract_text() or "").strip()
+                if t:
+                    out.append({"section": f"Page {i}", "label": "", "text": t})
+        elif ext == ".docx":
+            from docx import Document
+
+            buf, start, n = [], 1, 0
+            for para in Document(path).paragraphs:
+                t = para.text.strip()
+                if not t:
+                    continue
+                n += 1
+                buf.append(t)
+                if sum(len(b) for b in buf) > 1500:
+                    out.append({"section": f"Paragraphs {start}-{n}", "label": "", "text": "\n".join(buf)})
+                    buf, start = [], n + 1
+            if buf:
+                out.append({"section": f"Paragraphs {start}-{n}", "label": "", "text": "\n".join(buf)})
+    except Exception:
+        return []
+    return out
 
 
 def _chunks(seq: list[str], n: int) -> list[list[str]]:

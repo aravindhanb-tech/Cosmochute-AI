@@ -115,7 +115,7 @@ def catalog(actor_id: str) -> dict[str, Any]:
                     gh_reason_cache[s.needs] = f"GitHub check failed: {str(e)[:120]}"
             reason = gh_reason_cache[s.needs]
         else:
-            reason = _ms_gate_reason(name, ms)
+            reason = MS_READ_ONLY if s.tool in MS_READ_ONLY_TOOLS else _ms_gate_reason(name, ms)
         out[name] = {"tool": s.tool, "label": s.label, "allowed": reason is None, "reason": reason}
     return {"actions": out}
 
@@ -124,6 +124,8 @@ def preview(actor_id: str, name: str, params: dict[str, Any]) -> dict[str, Any]:
     spec = SPECS.get(name)
     if not spec:
         raise ValueError(f"Unknown action {name}")
+    if spec.tool in MS_READ_ONLY_TOOLS:
+        return {"action": name, "tool": spec.tool, "blocked": MS_READ_ONLY, "confirm_token": None}
     params = dict(params or {})
     resource = _resource(name, params)
     _authorize(actor_id, name, spec, resource)
@@ -147,6 +149,8 @@ def execute(actor_id: str, token: str) -> dict[str, Any]:
     spec = SPECS.get(name)
     if not spec:
         raise ActionBlocked("Unknown action")
+    if spec.tool in MS_READ_ONLY_TOOLS:
+        raise ActionBlocked(MS_READ_ONLY)
     resource = _resource(name, params)
     _authorize(actor_id, name, spec, resource)  # tool permission may have changed since the preview
     is_new, prior = claim_event_idempotency(f"action:{claims['j']}", spec.tool, name)
@@ -375,6 +379,8 @@ def _repo() -> str:
 
 # ---------------------------------------------------------------- Microsoft 365 (delegated, the person's own access)
 
+MS_READ_ONLY_TOOLS = ("teams", "m365")
+MS_READ_ONLY = "Microsoft 365 is read-only for Cosmo (Teams, Calendar and SharePoint are read with your own access)."
 _MS_NEEDS = {"teams.post_message": "ChannelMessage.Send", "sharepoint.upload_file": "Files.ReadWrite.All"}
 _MS_CAP = {"teams.post_message": "post_channel_message", "sharepoint.upload_file": "write_files"}
 

@@ -348,8 +348,9 @@ check("agent: live calendar data links inline, not as document Sources",
 att = agent.run(ACTOR, "who attended the thermal design review meeting last week")
 check("agent: 'who attended' lists attendees with non-default responses", "Attendee Three (declined)" in att["answer"])
 res2 = agent.run(ACTOR, "who directly mentioned me in Teams?")
-check("agent: mentions answer names the sender and the missing permission",
-      "Sender Alpha" in res2["answer"] and "ChannelMessage.Read.All" in res2["answer"])
+check("agent: mentions answer names the sender and plainly names the missing Microsoft permission (no admin jargon)",
+      "Sender Alpha" in res2["answer"] and "needs the Microsoft permission ChannelMessage.Read.All" in res2["answer"]
+      and "admin can grant" not in res2["answer"] and "gate" not in res2["answer"].lower())
 check("agent: activity trail in plain words (which app, what it returned)",
       res2["tool_steps"][0]["tool"] == "Teams" and res2["tool_steps"][0]["detail"] == "1 mention")
 res3 = agent.run(ACTOR, "who attended the \"Budget offsite\" meeting last month")
@@ -381,12 +382,13 @@ class FakeBedrock:
 
 
 fb = FakeBedrock()
-_orig_route = agent.model_router.route
-agent.model_router.route = lambda dc: model_router.Route(dc, "bedrock", "test-model", "bedrock:test", "test")
-mres = agent.run(ACTOR, "anything I should know about my week?", client=fb)
-agent.model_router.route = _orig_route
+from backend.aios import llm_loop  # noqa: E402
+
+mrun = agent.Run(ACTOR, pr)
+mres = llm_loop.run(ACTOR, "anything I should know about my week?", pr, mrun,
+                    provider=llm_loop.Provider("bedrock", "test-model", "bedrock:test"), client=fb)
 check("model planner: tool chosen by the model ran through the gate",
-      mres and mres["agent_trace"]["planner"] == "bedrock tool use" and mres["agent_trace"]["steps"][0]["tool"] == "calendar.meetings")
+      mres.text == "You had one Teams meeting." and mrun.steps and mrun.steps[0]["tool"] == "calendar.meetings")
 check("model planner: only READ tools offered", fb.tools and not any(n in fb.tools for n in ("github__merge_pr", "github__draft_fix_pr", "waypoint__approve_cr")))
 run_ = agent.Run(ACTOR, pr)
 check("model planner: WRITE requested without the user's words is denied",

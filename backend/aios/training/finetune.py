@@ -1,4 +1,5 @@
-"""Reproducible LoRA / QLoRA SFT and GRPO (RLVR) fine-tuning for the internal SLM. Runs on an external GPU
+"""Reproducible LoRA / QLoRA SFT and GRPO (RLVR) fine-tuning for Cosmo Model (our own small open-weight
+OS-loop model, served afterwards from a local / VPC OpenAI-compatible or vLLM endpoint). Runs on an external GPU
 host; nothing here runs inside the app. Heavy libraries are imported only when training actually starts.
 
     pip install "torch>=2.3" "transformers>=4.44" "peft>=0.12" "trl>=0.12" "datasets>=2.20" bitsandbytes accelerate
@@ -97,18 +98,23 @@ def train_sft(cfg: dict[str, Any], sft: list[dict[str, Any]], out: Path) -> None
     tok.save_pretrained(str(out))
 
 
+def task_system(t: dict[str, Any]) -> str:
+    from backend.aios.slm import cosmo
+
+    if t.get("kind") == "citation":
+        return "Answer only from the passages and cite [n]. If they don't contain the answer, say NOT IN SOURCES."
+    return cosmo.system_prompt((t.get("verifier") or {}).get("allowed_tools"))
+
+
 def train_grpo(cfg: dict[str, Any], rlvr: list[dict[str, Any]], out: Path) -> None:
     from datasets import Dataset  # type: ignore
     from trl import GRPOConfig, GRPOTrainer  # type: ignore
 
-    from backend.aios.slm.tasks import _CORRECT_SYSTEM, _ROUTE_SYSTEM
     from backend.aios.training import rewards
 
     _seed(cfg["seed"])
     model, tok = _model(cfg)
-    systems = {"grammar": _CORRECT_SYSTEM, "routing": _ROUTE_SYSTEM, "handoff": "Write the handoff envelope (JSON) for this step.",
-               "citation": "Answer only from the passages and cite [n]."}
-    rows = [{"prompt": [{"role": "system", "content": systems.get(t["kind"], "")}, {"role": "user", "content": t["prompt"]}],
+    rows = [{"prompt": [{"role": "system", "content": task_system(t)}, {"role": "user", "content": t.get("input") or t["prompt"]}],
              "task": json.dumps(t)} for t in rlvr]
 
     def verifiable_reward(prompts, completions, task, **_):  # one deterministic score per completion

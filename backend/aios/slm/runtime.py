@@ -1,12 +1,12 @@
-"""Internal small-model (SLM, 0.5B-3B) provider adapter.
+"""Cosmo Model serving adapter (our own fine-tuned small open-weight OS-loop model).
 
-Configured only through the environment (nothing is hard-coded):
-  COSMO_SLM_PROVIDER   openai | vllm | ollama | onnx | none          (default none -> deterministic rules)
-  COSMO_SLM_ENDPOINT   base URL of the server (openai/vllm: .../v1 ; ollama: http://host:11434)
-  COSMO_SLM_MODEL      model / checkpoint name (overridden by a promoted checkpoint in state/slm/registry.json)
-  COSMO_SLM_API_KEY    optional bearer for a private endpoint
-  COSMO_SLM_ONNX_PATH  model folder for onnxruntime-genai (provider onnx)
-  COSMO_SLM_TIMEOUT_MS default 2500
+Configured only through the environment (nothing is hard-coded; COSMO_SLM_* names are still accepted):
+  COSMO_MODEL_PROVIDER   openai | vllm | ollama | onnx | none          (default none -> deterministic planner)
+  COSMO_MODEL_ENDPOINT   base URL of the local / VPC server (openai/vllm: .../v1 ; ollama: http://host:11434)
+  COSMO_MODEL_NAME       served model / checkpoint name (a promoted checkpoint in state/slm/registry.json wins)
+  COSMO_MODEL_API_KEY    optional bearer for a private endpoint
+  COSMO_MODEL_ONNX_PATH  model folder for onnxruntime-genai (provider onnx)
+  COSMO_MODEL_TIMEOUT_MS default 4000
 The SLM runs inside our own boundary, so it may see restricted text. Nothing here ever calls a public cloud.
 """
 
@@ -42,6 +42,14 @@ def _registry_path() -> Path:
     return Path(store.STATE_DIR) / "slm" / "registry.json"
 
 
+def env(name: str, default: str = "") -> str:
+    """COSMO_MODEL_* (Cosmo Model) with the older COSMO_SLM_* names still honoured."""
+    v = os.environ.get(f"COSMO_MODEL_{name}")
+    if v is None or not v.strip():
+        v = os.environ.get(f"COSMO_SLM_{name}", default)
+    return (v or default).strip()
+
+
 def active_model() -> str:
     """The promoted checkpoint (eval-gated) wins over COSMO_SLM_MODEL."""
     try:
@@ -50,29 +58,28 @@ def active_model() -> str:
             return str(reg["active"]["model"])
     except (OSError, ValueError):
         pass
-    return os.environ.get("COSMO_SLM_MODEL", "").strip()
+    return env("NAME") or env("MODEL")
 
 
 def config() -> dict[str, Any]:
     from backend.core.config import load_env
 
     load_env()
-    provider = os.environ.get("COSMO_SLM_PROVIDER", "none").strip().lower()
-    return {"provider": provider if provider in PROVIDERS else "none",
-            "endpoint": os.environ.get("COSMO_SLM_ENDPOINT", "").strip().rstrip("/"),
-            "model": active_model(), "timeout": int(os.environ.get("COSMO_SLM_TIMEOUT_MS", "2500") or 2500) / 1000}
+    provider = env("PROVIDER", "none").lower()
+    return {"provider": provider if provider in PROVIDERS else "none", "endpoint": env("ENDPOINT").rstrip("/"),
+            "model": active_model(), "timeout": int(env("TIMEOUT_MS", "4000") or 4000) / 1000}
 
 
 def available() -> bool:
     c = config()
     if c["provider"] == "onnx":
-        return bool(os.environ.get("COSMO_SLM_ONNX_PATH"))
+        return bool(env("ONNX_PATH"))
     return c["provider"] != "none" and bool(c["endpoint"]) and bool(c["model"])
 
 
 def _post(url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
     headers = {"content-type": "application/json"}
-    key = os.environ.get("COSMO_SLM_API_KEY", "").strip()
+    key = env("API_KEY")
     if key:
         headers["authorization"] = f"Bearer {key}"
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
@@ -121,7 +128,7 @@ def _onnx(system: str, user: str, max_tokens: int) -> str:
         import onnxruntime_genai as og  # type: ignore
     except ImportError as e:
         raise SLMUnavailable("onnxruntime-genai is not installed") from e
-    path = os.environ["COSMO_SLM_ONNX_PATH"]
+    path = env("ONNX_PATH")
     if path not in _ONNX:
         model = og.Model(path)
         _ONNX[path] = (model, og.Tokenizer(model))

@@ -16,10 +16,15 @@ const STATUS: Record<string, string> = {
   failed: "Didn't go through",
 };
 
+// short fields first (title, subject), long text after
+const FIELD_ORDER = ["title", "subject", "summary", "description", "body", "message", "comment", "text", "content", "note"];
+const fieldRank = (k: string) => { const i = FIELD_ORDER.indexOf(k); return i < 0 ? FIELD_ORDER.length : i; };
+
 export function ActionReviewCard({ action }: { action: OsAction }) {
   const [approval, setApproval] = useState<GateApproval | null | undefined>(action.approval);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Record<string, string> | null>(null);
 
   const run = async (path: string, body: Record<string, unknown>) => {
     setBusy(true);
@@ -86,20 +91,52 @@ export function ActionReviewCard({ action }: { action: OsAction }) {
         </pre>
       )}
 
+      {editing && (
+        <div style={{ display: "grid", gap: 6, margin: "6px 0" }}>
+          {Object.entries(editing).sort(([a], [b]) => fieldRank(a) - fieldRank(b)).map(([k, v]) => (
+            <label key={k} style={{ display: "grid", gap: 2, fontSize: 12 }}>
+              <span className="muted" style={{ textTransform: "capitalize" }}>{k}</span>
+              {k === "title" || k === "subject" ? (
+                <input value={v} onChange={(e) => setEditing({ ...editing, [k]: e.target.value })} style={{ fontSize: 12.5, padding: "4px 6px" }} />
+              ) : (
+                <textarea rows={5} value={v} onChange={(e) => setEditing({ ...editing, [k]: e.target.value })} style={{ fontSize: 12.5, padding: "4px 6px" }} />
+              )}
+            </label>
+          ))}
+          <div className="muted" style={{ fontSize: 11.5 }}>After saving, review the changes again before approving.</div>
+        </div>
+      )}
+
       <div className="row" style={{ gap: 6, justifyContent: "flex-end", marginTop: 8 }}>
+        {(st === "staged" || st === "inspected") && approval.editable && Object.keys(approval.editable).length > 0 && (
+          editing ? (
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={() => setEditing(null)}>Discard edits</button>
+              <button type="button" className="btn" disabled={busy}
+                onClick={async () => {
+                  await run("/api/aios/approvals/revise", { approval_id: approval.approval_id, edits: editing });
+                  setEditing(null);
+                }}>
+                Save edits
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn" disabled={busy} onClick={() => setEditing({ ...approval.editable })}>Edit</button>
+          )
+        )}
         {(st === "staged" || st === "inspected") && (
           <button type="button" className="btn" disabled={busy}
             onClick={() => run("/api/aios/approvals/reject", { approval_id: approval.approval_id })}>
             Cancel
           </button>
         )}
-        {st === "staged" && (
+        {st === "staged" && !editing && (
           <button type="button" className="btn btn-primary" disabled={busy}
             onClick={() => run("/api/aios/approvals/inspect", { approval_id: approval.approval_id })}>
             Review changes
           </button>
         )}
-        {st === "inspected" && (
+        {st === "inspected" && !editing && (
           <button type="button" className="btn btn-primary" disabled={busy || !approval.diff_hash}
             onClick={() =>
               run("/api/aios/approvals/approve", {

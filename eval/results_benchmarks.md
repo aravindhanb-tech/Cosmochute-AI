@@ -2,8 +2,8 @@
 
 ```json
 {
-  "run_id": "BM-BC89AE",
-  "created_at": "2026-12-16 11:29:34",
+  "run_id": "BM-4F8523",
+  "created_at": "2026-12-16 12:13:54",
   "cold_tokens": 0,
   "warm_tokens": 0,
   "token_savings_pct": 0.0,
@@ -15,7 +15,7 @@
   "rbac_exposure_count": 0,
   "audit_coverage_pct": 100.0,
   "audit_chain_verified": true,
-  "audit_entries": 895,
+  "audit_entries": 1196,
   "details": {
     "recorded_runs": 1,
     "replayed_runs": 1,

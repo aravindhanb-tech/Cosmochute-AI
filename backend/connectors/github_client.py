@@ -19,7 +19,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import datetime as dt
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -107,6 +109,34 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None, params: di
                 continue
             raise GitHubError(0, f"cannot reach {cfg.github_api_url}: {exc.reason}") from exc
     raise GitHubError(0, "retries exhausted")
+
+
+def call_full(method: str, path: str, body: dict[str, Any] | None = None, params: dict[str, Any] | None = None
+              ) -> tuple[int, Any, dict[str, str]]:
+    """One API call with the response headers (for permission diagnostics). `path` is a full API path (no {repo})."""
+    _require()
+    cfg = get_config()
+    url = f"{cfg.github_api_url.rstrip('/')}{path}"
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = _headers()
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw else {}), {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
+        try:
+            return exc.code, (json.loads(raw) if raw else {}), hdrs
+        except json.JSONDecodeError:
+            return exc.code, {"message": raw[:300]}, hdrs
+    except urllib.error.URLError as exc:
+        raise GitHubError(0, f"cannot reach {cfg.github_api_url}: {exc.reason}") from exc
 
 
 def _get(path: str, params: dict[str, Any] | None = None, cache: bool = True) -> Any:
@@ -244,14 +274,98 @@ def status() -> dict[str, Any]:
                 "webhook_secret_set": bool(cfg.github_webhook_secret)}
 
 
+def _paged(path: str, params: dict[str, Any], max_pages: int = 10) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        batch = _get(path, {**params, "per_page": 100, "page": page})
+        if not isinstance(batch, list):
+            break
+        out += batch
+        if len(batch) < 100:
+            break
+    return out
+
+
+def list_repos() -> dict[str, Any]:
+    """Every repository the configured token can see: the token owner's own, collaborator and organization repos,
+    plus the configured repository's owner (org or user). Deduplicated by full name."""
+    _require()
+    seen: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    sources = [("/user/repos", {"affiliation": "owner,collaborator,organization_member", "sort": "updated"})]
+    owner = get_config().github_repo.split("/")[0] if "/" in get_config().github_repo else ""
+    if owner:
+        sources.append((f"/orgs/{urllib.parse.quote(owner)}/repos", {"type": "all", "sort": "updated"}))
+    for path, params in sources:
+        try:
+            rows = _paged(path, params)
+        except GitHubError as e:
+            if path.startswith("/orgs/") and e.status == 404 and owner:      # the owner is a user, not an organization
+                try:
+                    rows = _paged(f"/users/{urllib.parse.quote(owner)}/repos", {"type": "owner", "sort": "updated"})
+                except GitHubError as e2:
+                    errors.append(str(e2))
+                    continue
+            elif path == "/user/repos":
+                raise                                    # the token itself failed: report that, not an empty list
+            else:
+                errors.append(str(e))
+                continue
+        for r in rows:
+            seen.setdefault(r.get("full_name", ""), {
+                "full_name": r.get("full_name", ""), "name": r.get("name", ""), "owner": (r.get("owner") or {}).get("login", ""),
+                "private": bool(r.get("private")), "archived": bool(r.get("archived")), "fork": bool(r.get("fork")),
+                "default_branch": r.get("default_branch", ""), "language": r.get("language") or "",
+                "updated_at": r.get("pushed_at") or r.get("updated_at") or "", "html_url": r.get("html_url", ""),
+                "description": (r.get("description") or "")[:160]})
+    repos = sorted(seen.values(), key=lambda r: r["updated_at"], reverse=True)
+    return {"repos": repos, "total": len(repos), "errors": errors}
+
+
 def list_pulls(state: str = "open", limit: int = 30) -> dict[str, Any]:
     return _envelope(lambda: {"items": [_pr(p) for p in _get("/repos/{repo}/pulls", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"})]})
 
 
-def list_issues(state: str = "open", limit: int = 30) -> dict[str, Any]:
+def list_issues(state: str = "open", limit: int = 30, fresh: bool = False) -> dict[str, Any]:
     def _inner() -> dict[str, Any]:
-        raw = _get("/repos/{repo}/issues", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"})
+        raw = _get("/repos/{repo}/issues", {"state": state, "per_page": min(limit, 100), "sort": "updated", "direction": "desc"},
+                   cache=not fresh)
         return {"items": [_issue(i) for i in raw if "pull_request" not in i]}
+    return _envelope(_inner)
+
+
+def _repo_of(i: dict[str, Any]) -> str:
+    r = (i.get("repository") or {}).get("full_name")
+    if r:
+        return r
+    m = re.search(r"/repos/([^/]+/[^/]+)/issues", i.get("url") or "") or re.search(r"github\.com/([^/]+/[^/]+)/issues", i.get("html_url") or "")
+    return m.group(1) if m else ""
+
+
+def account_issues(days: int = 7, state: str = "all", filter_: str = "all", limit: int = 50) -> dict[str, Any]:
+    """Issues updated in the last `days` across every repository the token's account is involved with (created by,
+    assigned to, mentioning or subscribed: GitHub's /issues), plus the configured repository, read live (never cached)."""
+    def _inner() -> dict[str, Any]:
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max(1, min(days, 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        q = {"state": state, "sort": "updated", "direction": "desc", "since": since, "per_page": min(limit, 100)}
+        rows: dict[str, dict[str, Any]] = {}
+        errors: list[str] = []
+        try:
+            for i in _get("/issues", {**q, "filter": filter_}, cache=False) or []:
+                rows[i.get("html_url") or str(i.get("id"))] = i
+        except GitHubError as e:
+            errors.append(f"your account's issues couldn't be read ({e.status})")
+        if get_config().github_repo:
+            try:
+                for i in _get("/repos/{repo}/issues", q, cache=False) or []:
+                    rows.setdefault(i.get("html_url") or str(i.get("id")), i)
+            except GitHubError as e:
+                errors.append(f"{get_config().github_repo} couldn't be read ({e.status})")
+        if errors and not rows:
+            raise GitHubError(403, "; ".join(errors))
+        items = [{**_issue(i), "repo": _repo_of(i)} for i in rows.values() if "pull_request" not in i]
+        items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+        return {"items": items[:limit], "since": since, "partial": errors}
     return _envelope(_inner)
 
 
@@ -505,6 +619,12 @@ def handle_webhook(headers: dict[str, Any], raw_body: bytes) -> dict[str, Any]:
         ref = f"PR#{pr.get('number')}"
         result["ref"] = ref
         emit("github", f"PR #{pr.get('number')} {action}: {pr.get('title', '')}", url=pr.get("html_url"))
+        if action == "review_requested" and (payload.get("requested_reviewer") or {}).get("login"):
+            from backend.aios import notifications
+
+            notifications.push(f"github:{payload['requested_reviewer']['login']}", "git", "GitHub", f"PR #{pr.get('number')} {pr.get('title', '')}",
+                               "Review requested", pr.get("html_url") or "", f"Show PR #{pr.get('number')} diff",
+                               dedupe=f"github|review|{pr.get('number')}|{payload['requested_reviewer']['login']}|{pr.get('updated_at')}")
         if action in PR_CHECK_ACTIONS and configured():
             try:
                 result["checks"] = run_pr_checks(int(pr["number"]))
@@ -514,6 +634,16 @@ def handle_webhook(headers: dict[str, Any], raw_body: bytes) -> dict[str, Any]:
         iss = payload.get("issue") or {}
         result["ref"] = f"#{iss.get('number')}"
         emit("github", f"Issue #{iss.get('number')} {action}: {iss.get('title', '')}", url=iss.get("html_url"))
+        _invalidate()                                  # the next read sees the change, never a cached copy
+        from backend.aios import notifications
+
+        people = {(iss.get("user") or {}).get("login")} | {a.get("login") for a in iss.get("assignees") or []}
+        repo = (payload.get("repository") or {}).get("full_name") or ""
+        for who in sorted(x for x in people if x):
+            notifications.push(f"github:{who}", "issue", "GitHub", f"Issue #{iss.get('number')} {iss.get('title', '')}",
+                               f"{'Comment' if event == 'issue_comment' else str(action).capitalize()} · {repo}".strip(" ·"),
+                               iss.get("html_url") or "", "Show my recently raised or updated GitHub issues",
+                               dedupe=f"github|issue|{iss.get('html_url')}|{who}|{iss.get('updated_at')}|{action}")
     elif event == "workflow_run":
         run = payload.get("workflow_run") or {}
         result["ref"] = f"run:{run.get('id')}"
@@ -544,6 +674,11 @@ def _notify_pipeline(run: dict[str, Any], action: str) -> dict[str, Any]:
     label = f"{r.get('name')} #{r.get('run_number')} on {r.get('branch')}"
     if action == "completed":
         emit("github", f"Actions: {label} {r.get('conclusion')}", url=r.get("html_url"))
+        if r.get("conclusion") == "failure" and r.get("actor"):
+            from backend.aios import notifications
+
+            notifications.push(f"github:{r['actor']}", "git", "GitHub", f"CI failed: {label}", f"on {r.get('branch')}",
+                               r.get("html_url") or "", f"Diagnose run {r.get('id')}", dedupe=f"github|run|{r.get('id')}")
         if r.get("conclusion") in ("failure", "timed_out", "startup_failure"):
             from backend.connectors import ms_graph
             ms_graph.send_teams_card(

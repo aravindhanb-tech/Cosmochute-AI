@@ -51,9 +51,11 @@ class Principal:
     oid: str
     tenant_id: str
     upn: str = ""
+    mail: str = ""                      # the Microsoft profile's mail address (may differ from the sign-in name)
     display_name: str = ""
     job_title: str = ""
     department: str = ""
+    preferred_language: str = ""      # the Entra profile's preferredLanguage (e.g. de-DE), when set
     app_roles: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
     group_source: str = "none"          # claim | graph | unavailable | none
@@ -120,7 +122,7 @@ def _graph_profile(actor_id: str, session: dict[str, Any]) -> dict[str, Any]:
         return hit[1]
     prof: dict[str, Any] = {}
     try:
-        prof = ms_oauth.graph(actor_id, "GET", "/me?$select=id,userPrincipalName,displayName,jobTitle,department")
+        prof = ms_oauth.graph(actor_id, "GET", "/me?$select=id,userPrincipalName,mail,displayName,jobTitle,department,preferredLanguage")
     except Exception:
         prof = {}
     groups: list[str] = list(session.get("entra_groups") or [])
@@ -143,11 +145,20 @@ def _github_ids() -> tuple[str, ...]:
         from backend.connectors import github_actions, github_client
         from backend.core.config import get_config
 
+        out: tuple[str, ...] = ()
         if github_client.configured() and github_actions.repo_permission():
-            return (f"github:{get_config().github_repo}",)
+            out += (f"github:{get_config().github_repo}",)
+    except Exception:
+        out = ()
+    try:
+        from backend.connectors import gitlab_client
+
+        # GitLab decides: Reporter (20) or more on the project means this connection can read it.
+        if gitlab_client.configured() and gitlab_client.access_level() >= gitlab_client.REPORTER:
+            out += (f"gitlab:{gitlab_client.project()}",)
     except Exception:
         pass
-    return ()
+    return out
 
 
 def principal_from_claims(actor_id: str, *, oid: str, tenant_id: str, upn: str, app_roles: list[str] | None = None,
@@ -163,8 +174,9 @@ def principal_from_claims(actor_id: str, *, oid: str, tenant_id: str, upn: str, 
     tiers, tier_source = tiers_from_app_roles(app_roles or [])
     profile = profile or {}
     return Principal(actor_id=actor_id, oid=oid, tenant_id=tenant_id or "", upn=upn,
+                     mail=str(profile.get("mail") or "").strip().lower(),
                      display_name=str(profile.get("displayName") or ""), job_title=str(profile.get("jobTitle") or ""),
-                     department=str(profile.get("department") or ""), app_roles=tuple(app_roles or ()),
+                     department=str(profile.get("department") or ""), preferred_language=str(profile.get("preferredLanguage") or "")[:20], app_roles=tuple(app_roles or ()),
                      groups=tuple(groups or ()), group_source=group_source, tiers=tiers, tier_source=tier_source,
                      extra_ids=extra_ids)
 

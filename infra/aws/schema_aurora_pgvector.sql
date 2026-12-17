@@ -381,3 +381,24 @@ create table if not exists pm_recalls (
   ms real not null default 0, baseline_ms real, recall_ms real not null default 0
 );
 create table if not exists pm_settings (key text primary key, value text not null, updated_at timestamptz not null default now());
+
+-- ---------------------------------------------------------------- Living Memory + Connected Context (Phase 3)
+-- Separate from procedural memory: nothing here is read or written by the pm_* / procedure_* code paths.
+create extension if not exists vector;
+create table if not exists connected_context_entities (
+  entity_id text primary key, owner_audit_id text not null, kind text not null, source text not null, ref text not null,
+  title text not null default '', url text not null default '', required_tool text not null,
+  acl_groups jsonb not null default '[]', seen_count integer not null default 1,
+  first_seen timestamptz not null, last_seen timestamptz not null, vec vector(256)
+);
+create index if not exists ix_cce_owner on connected_context_entities(owner_audit_id, last_seen);
+create table if not exists living_memory_items (
+  item_id text primary key, scope text not null, owner_audit_id text not null, kind text not null, subject_key text not null,
+  statement text not null, value text not null default '', confidence real not null default 0.6,
+  valid_from timestamptz not null, superseded_by text, evidence_count integer not null default 1,
+  source_turn text not null default '', vec vector(256), created_at timestamptz not null, updated_at timestamptz not null
+);
+create index if not exists ix_lmi_owner on living_memory_items(owner_audit_id, subject_key) where superseded_by is null;
+create table if not exists living_memory_edges (
+  src text not null, dst text not null, rel text not null, created_at timestamptz not null, primary key (src, dst, rel)
+);

@@ -1,23 +1,108 @@
 {
   "_about": "Live golden cases: structural expectations only (route, tool use, Sources), so they hold for any signed-in account. Add your own cases with answer_contains for facts you know to be true in your workspace.",
   "cases": [
-    {"id": "live-hi-teams", "category": "conversation", "message": "Hi", "scope": "teams",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "live-thanks", "category": "conversation", "message": "thanks!", "scope": "all",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "live-about", "category": "conversation", "message": "what can you do?", "scope": "all",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "live-meetings", "category": "live_calendar", "message": "check meetings previously done", "scope": "all",
-     "expect": {"sources": false, "tool_calls_max": 2}},
-    {"id": "live-mentions", "category": "live_teams", "message": "who mentioned me in Teams?", "scope": "all",
-     "expect": {"sources": false}},
-    {"id": "live-who-messaged", "category": "live_teams", "message": "who messaged me this week?", "scope": "all",
-     "expect": {"sources": false}},
-    {"id": "live-topic-none", "category": "live_teams", "message": "what did the board decide about the lander budget?", "scope": "teams",
-     "expect": {"sources": false}},
-    {"id": "live-github-hello", "category": "conversation", "message": "@GitHub hello", "scope": "github",
-     "expect": {"route": "conversation", "tool_calls_max": 0, "sources": false}},
-    {"id": "live-repeat-mentions", "category": "repeat_multistep", "message": "who mentioned me in Teams?", "scope": "all",
-     "expect": {"sources": false}}
+    {
+      "id": "live-hi-teams",
+      "category": "conversation",
+      "message": "Hi",
+      "scope": "teams",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "live-thanks",
+      "category": "conversation",
+      "message": "thanks!",
+      "scope": "all",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "live-about",
+      "category": "conversation",
+      "message": "what can you do?",
+      "scope": "all",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "live-meetings",
+      "category": "live_calendar",
+      "message": "check meetings previously done",
+      "scope": "all",
+      "expect": {
+        "sources": false,
+        "tool_calls_max": 2
+      }
+    },
+    {
+      "id": "live-mentions",
+      "category": "live_teams",
+      "message": "who mentioned me in Teams?",
+      "scope": "all",
+      "expect": {
+        "sources": false
+      }
+    },
+    {
+      "id": "live-who-messaged",
+      "category": "live_teams",
+      "message": "who messaged me this week?",
+      "scope": "all",
+      "expect": {
+        "sources": false
+      }
+    },
+    {
+      "id": "live-topic-none",
+      "category": "live_teams",
+      "message": "what did the board decide about the lander budget?",
+      "scope": "teams",
+      "expect": {
+        "sources": false
+      }
+    },
+    {
+      "id": "live-github-hello",
+      "category": "conversation",
+      "message": "@GitHub hello",
+      "scope": "github",
+      "expect": {
+        "route": "conversation",
+        "tool_calls_max": 0,
+        "sources": false
+      }
+    },
+    {
+      "id": "live-repeat-mentions",
+      "category": "repeat_multistep",
+      "message": "who mentioned me in Teams?",
+      "scope": "all",
+      "expect": {
+        "sources": false
+      }
+    },
+    {
+      "id": "live-followup-meetings",
+      "category": "followup",
+      "setup": [
+        "what were my previous teams meetings?"
+      ],
+      "message": "explain in more detail",
+      "scope": "all",
+      "expect": {
+        "route": "live",
+        "sources": false
+      }
+    }
   ]
 }

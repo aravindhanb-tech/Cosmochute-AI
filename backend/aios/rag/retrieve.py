@@ -28,6 +28,7 @@ PER_DOC = 2
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9_.\-]{1,}")
 ID_RX = re.compile(r"\b[A-Z]{2,8}(?:-[A-Z0-9]{1,10}){1,4}\b")
 _SENT = re.compile(r"(?<=[.!?;])\s+|\n+")
+_ROW = re.compile(r"^[A-Za-z0-9][\w./ -]{0,40}: [^\n]*; [^\n]*$")
 _STOP = set("""the a an and or of to in on for with by is are was were be been what which who how when where why does do did
 this that these those it its as at from about into than then there their our your my me i we you they shall should can could
 would will may might must not no yes any all each per vs versus tell give show list find""".split())
@@ -87,12 +88,24 @@ def _coverage(terms: list[str], text: str) -> float:
 
 def _best_span(terms: list[str], text: str) -> tuple[str, float]:
     """The sentence (or two adjacent) covering most query terms, and a proximity score in [0, 1]."""
-    sents = [s.strip() for s in _SENT.split(text) if len(s.strip()) > 20]
-    if not sents:
+    units: list[str] = []
+    for line in (text or "").split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        if _ROW.match(line):              # a table row is quoted whole, never cut into cells
+            units.append(line)
+        else:
+            units += [u.strip() for u in _SENT.split(line) if u.strip()]
+    keep = [(i, u) for i, u in enumerate(units) if len(u) > 20 or _ROW.match(u)]
+    if not keep:
         return text[:300], _coverage(terms, text)
-    best, best_s = sents[0], -1.0
-    for i, s in enumerate(sents):
-        for cand in (s, f"{s} {sents[i + 1]}" if i + 1 < len(sents) else s):
+    best, best_s = keep[0][1], -1.0
+    for j, (i, s) in enumerate(keep):
+        cands = [s]
+        if j + 1 < len(keep) and keep[j + 1][0] == i + 1 and not _ROW.match(s):   # only truly adjacent sentences
+            cands.append(f"{s} {keep[j + 1][1]}")
+        for cand in cands:
             cov = _coverage(terms, cand)
             score = cov - 0.002 * max(0, len(cand) - 300)     # prefer tight spans
             if score > best_s:

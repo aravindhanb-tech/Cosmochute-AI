@@ -150,14 +150,9 @@ def main() -> None:
     # Microsoft writes: blocked without the scope, and only allow-listed write paths exist.
     t = actions.preview(eng, "teams.post_message", {"team_id": "t1", "channel_id": "c1", "text": "hello"})
     check(t["blocked"] and not t["confirm_token"], "Teams post must be blocked without a Microsoft session/scope")
-    for method, path in (("POST", "/teams/t/channels/c/messages"), ("PUT", "/drives/d/items/p:/f.txt:/content")):
-        ms_oauth._check_path(method, path, write=True)
-        try:
-            ms_oauth._check_path(method, path)
-            raise AssertionError("writes must need write=True")
-        except PermissionError:
-            pass
-    for method, path in (("POST", "/chats/x/messages"), ("DELETE", "/drives/d/items/i"), ("PATCH", "/me"),
+    # Microsoft 365 is read-only for Cosmo: even confirmed writes are refused at the Graph transport.
+    for method, path in (("POST", "/teams/t/channels/c/messages"), ("PUT", "/drives/d/items/p:/f.txt:/content"),
+                         ("POST", "/chats/x/messages"), ("DELETE", "/drives/d/items/i"), ("PATCH", "/me"),
                          ("POST", "/users/u/sendMail")):
         try:
             ms_oauth._check_path(method, path, write=True)

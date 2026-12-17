@@ -53,7 +53,7 @@ def route(data_class: str) -> Route:
 
 # ---------------------------------------------------------------- per-task routing (internal SLM first)
 
-SLM_TASKS = ("grammar", "routing", "handoff", "restricted_qa")
+SLM_TASKS = ("routing", "handoff", "restricted_qa")
 ESCALATABLE = ("routing", "synthesis", "reasoning")   # heavy multi-file synthesis / complex reasoning only
 
 
@@ -75,7 +75,7 @@ def route_task(task: str, data_class: str = "general", confidence: float | None 
         if slm_ok:
             return slm
         return route(dc)          # local endpoint or deterministic; never cloud
-    threshold = float(os.environ.get("COSMO_SLM_ESCALATE_BELOW", "0.6") or 0.6)
+    threshold = float((os.environ.get("COSMO_MODEL_ESCALATE_BELOW") or os.environ.get("COSMO_SLM_ESCALATE_BELOW") or "0.6") or 0.6)
     weak = (not slm_ok) or (confidence is not None and confidence < threshold)
     if task in ESCALATABLE and weak and get_config().cloud_bedrock_enabled:
         cfg = get_config()

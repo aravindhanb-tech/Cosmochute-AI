@@ -217,6 +217,12 @@ def live_verifier(actor_id: str) -> Callable[[dict[str, Any]], bool]:
     def _v(hit: dict[str, Any]) -> bool:
         if hit["source"] == "sharepoint":
             return acl_mod.can_read_sharepoint_live(actor_id, hit["source_ref"])
+        if hit["source"] == "local":       # added in Cosmo: its ACL lives here and was already applied in the query
+            return str(hit.get("acl_source") or "").startswith("document access")
+        if hit["source"] == "waypoint" and str(hit.get("acl_source") or "").startswith("waypoint_document:"):
+            from backend.aios import waypoint_docs        # a WayPoint document: the user must still be able to open it there
+            return bool(set(json.loads(hit["acl"]) if isinstance(hit.get("acl"), str) else hit.get("acl") or [])
+                        & waypoint_docs.visible_ids(actor_id))
         return hit["source"] == "waypoint" and hit.get("acl_source") == "waypoint_members"
     return _v
 

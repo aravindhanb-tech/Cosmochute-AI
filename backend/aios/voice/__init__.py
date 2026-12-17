@@ -1,2 +1,1 @@
-"""Voice layer: speech adapters (adapters.py), what may be spoken aloud (speech_safety.py) and correction
-preview events for training (corrections.py). Grammar correction itself is an SLM task (slm/tasks.py)."""
+"""Voice input: speech-to-text adapters for the chat bar mic (adapters.py). No spoken output."""

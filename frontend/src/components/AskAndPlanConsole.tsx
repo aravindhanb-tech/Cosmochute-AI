@@ -5,6 +5,7 @@ import { githubEmptyText, pullBadge, runBadge } from "@/lib/github";
 import type {
   ApprovalDoc,
   ArtifactSpec,
+  StudioArtifact,
   AskResponse,
   CalendarMeeting,
   ChatAttachment,
@@ -38,14 +39,12 @@ import {
   SplitColumnsIcon,
   SwapIcon,
   ToolAppIcon,
-  ThumbUpIcon,
-  ThumbDownIcon,
 } from "./AppIcons";
 import { ArtifactInspectorPane } from "./ArtifactInspectorPane";
+import { StudioPane } from "./StudioPane";
 import { DocumentInspectorPane } from "./DocumentInspectorPane";
 import { ActionReviewCard } from "./ActionReviewCard";
-import { CorrectionPreview, MicButton, VoiceReplyToggle, speakResponse, usePref, useVoiceInput } from "./VoiceControls";
-import type { Correction } from "./VoiceControls";
+import { MicButton, useVoiceInput } from "./VoiceControls";
 
 function userInitials(name: string): string {
   const words = name.replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/);
@@ -74,6 +73,44 @@ function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
     if (/^_[^_]+_$/.test(part)) return <em key={key} className="muted">{renderFormattedText(part.slice(1, -1), `${key}-`)}</em>;
     return <span key={key}>{part}</span>;
   });
+}
+
+/** Block layout for answers: "- " lines become a real list (wrapped lines keep their indent), ``` fences stay
+ *  preformatted, blank lines separate paragraphs. Nothing is laid out with raw spaces, so narrow screens wrap cleanly. */
+function renderAnswer(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const lines = text.replace(/\r/g, "").split("\n");
+  let i = 0;
+  let k = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^```/.test(ln)) {
+      const body: string[] = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
+      i++;
+      out.push(<pre key={k++} className="answer-pre">{body.join("\n")}</pre>);
+    } else if (/^\s*[-•]\s+/.test(ln)) {
+      const items: string[] = [];
+      while (i < lines.length && (/^\s*[-•]\s+/.test(lines[i]) || (items.length && /^\s{2,}\S/.test(lines[i])))) {
+        if (/^\s*[-•]\s+/.test(lines[i])) items.push(lines[i].replace(/^\s*[-•]\s+/, ""));
+        else items[items.length - 1] += " " + lines[i].trim();
+        i++;
+      }
+      out.push(<ul key={k++} className="answer-list">{items.map((t, j) => <li key={j}>{renderFormattedText(t, `${k}-${j}-`)}</li>)}</ul>);
+    } else if (!ln.trim()) {
+      i++;
+    } else {
+      const para: string[] = [];
+      while (i < lines.length && lines[i].trim() && !/^\s*[-•]\s+/.test(lines[i]) && !/^```/.test(lines[i])) para.push(lines[i++]);
+      out.push(
+        <p key={k++} className="answer-p">
+          {para.map((t, j) => <span key={j}>{j > 0 && <br />}{renderFormattedText(t, `${k}-${j}-`)}</span>)}
+        </p>
+      );
+    }
+  }
+  return out;
 }
 
 const TOOL_SCOPE_META: Record<string, { label: string; short: string; mention: string; hint: string }> = {
@@ -117,6 +154,7 @@ export function AskAndPlanConsole({
   messages,
   sessions = [],
   splitSessionId = null,
+  sessionId = null,
   onSplitSessionChange,
   tools,
   briefing,
@@ -146,6 +184,7 @@ export function AskAndPlanConsole({
   messages: ChatMessage[];
   sessions?: ChatSession[];
   splitSessionId?: string | null;
+  sessionId?: string | null;
   onSplitSessionChange?: (sid: string | null) => void;
   tools: ToolConnection[];
   briefing?: MorningBrief | null;
@@ -179,6 +218,7 @@ export function AskAndPlanConsole({
   const [docData, setDocData] = useState<DocumentInspectResult | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState<ArtifactSpec | null>(null);
+  const [studioArt, setStudioArt] = useState<StudioArtifact | null>(null);
   const [splitToolId, setSplitToolId] = useState<string | null>(null);
   const [splitSecondToolId, setSplitSecondToolId] = useState<string | null>(null);
   const [draggingToolId, setDraggingToolId] = useState<string | null>(null);
@@ -209,41 +249,27 @@ export function AskAndPlanConsole({
   const splitLayoutRef = useRef<HTMLDivElement | null>(null);
   const splitDotsRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const [voiceReply, setVoiceReply] = usePref("voice-reply", false);
-  const [autocorrect] = usePref("autocorrect", true);
-  const [preview, setPreview] = useState<Correction | null>(null);
+  // Recent turns (plain text only) so the model can resolve follow-ups like "explain more" or "the second one".
+  const historyFor = (msgs: ChatMessage[]) =>
+    msgs.slice(-10).map((m) => ({ role: m.who === "me" ? "user" : "assistant", text: m.who === "me" ? m.text || "" : m.res?.answer || "" }))
+      .filter((h) => h.text.trim());
+
+  // One id per conversation, so follow-ups resolve against what this chat is about (shared session state).
+  const [conversationId, setConversationId] = useState(() => `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+  useEffect(() => {
+    // Only a genuinely new chat gets a new id; a draft that is saved keeps its id (the server links the two).
+    if (sessionId === null) setConversationId(`c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+  }, [sessionId]);
+
+  // Mic: interim words show in the box; the final transcript runs straight through the OS loop.
   const voice = useVoiceInput(
     actor.user_id,
     (t) => setInput(t),
-    (c) => {
+    (text) => {
       setInput("");
-      setPreview(c);
+      void ask(text, "voice");
     }
   );
-
-  // Typed text: clean it up first; only a real change shows the preview, otherwise it goes straight out.
-  async function submit() {
-    const raw = input.trim();
-    if (!raw || attachments.length > 0 || !autocorrect || raw.length > 600) return ask();
-    try {
-      const c = await apiPost<Correction>("/api/aios/correct", { user: actor.user_id, text: raw, input_mode: "typed" });
-      if (!c.changed || c.trivial) return ask();
-      setPreview(c);
-    } catch {
-      return ask();
-    }
-  }
-
-  function sendPreview(final: string, action: "accept" | "edit" | "undo") {
-    const c = preview;
-    setPreview(null);
-    if (!c) return;
-    apiPost("/api/aios/correct/feedback", {
-      user: actor.user_id, original: c.original, corrected: c.corrected, final, action, source: c.source, input_mode: c.input,
-    }).catch(() => undefined);
-    setInput("");
-    void ask(final, c.input === "voice" ? "voice" : "text");
-  }
   const splitInputRef = useRef<HTMLTextAreaElement | null>(null);
   const attachRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +489,7 @@ export function AskAndPlanConsole({
           message: clean,
           tool_scope: "all",
           use_llm: true,
+          session_id: sid,
           tz_offset_min: new Date().getTimezoneOffset(),
           attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
         });
@@ -495,6 +522,7 @@ export function AskAndPlanConsole({
         message: clean,
         tool_scope: targetTool,
         use_llm: true,
+        session_id: `${sessionId || conversationId}-${targetTool}`,
         tz_offset_min: new Date().getTimezoneOffset(),
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
       });
@@ -852,6 +880,9 @@ export function AskAndPlanConsole({
         message: clean,
         tool_scope: activeScope,
         use_llm: true,
+        session_id: sessionId || conversationId,
+        conversation_id: conversationId,
+        history: historyFor(prior),
         tz_offset_min: new Date().getTimezoneOffset(),
         attachments: [],
       });
@@ -984,9 +1015,7 @@ export function AskAndPlanConsole({
         )}
 
         {res.special_state !== "access_restricted" && res.special_state !== "dont_know" && (
-          <div style={{ whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.65 }}>
-            {renderFormattedText(res.answer)}
-          </div>
+          <div className="answer-body">{renderAnswer(res.answer)}</div>
         )}
 
         {res.draft && (
@@ -1024,7 +1053,26 @@ export function AskAndPlanConsole({
           </div>
         )}
 
+        {res.translation?.status === "unavailable" && (
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>Translation isn&apos;t available right now, so this is in the original language.</div>
+        )}
+
         {res.os_action && res.os_action.tier !== "READ" && <ActionReviewCard action={res.os_action} />}
+
+        {res.studio_artifact && (
+          <div className="artifact-launch-card">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{res.studio_artifact.title}</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                {({ docs: "Doc", slides: "Slides", dashboard: "Dashboard", web: "Web preview" } as Record<string, string>)[res.studio_artifact.type]}
+                {" · "}version {res.studio_artifact.version}
+              </div>
+            </div>
+            <button type="button" className="btn" style={{ fontSize: 12, flexShrink: 0 }} onClick={() => setStudioArt(res.studio_artifact!)}>
+              Open in Studio
+            </button>
+          </div>
+        )}
 
         {res.artifact && (
           <div className="artifact-launch-card">
@@ -1124,14 +1172,17 @@ export function AskAndPlanConsole({
         use_llm: true,
         tz_offset_min: new Date().getTimezoneOffset(),
         input_mode: inputMode,
-        voice_reply: voiceReply,
+        session_id: sessionId || conversationId,
+        conversation_id: conversationId,
+        history: historyFor(messages),
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
+        studio_artifact: studioArt ? { type: studioArt.type, artifact_id: studioArt.artifact_id } : undefined,
       });
       if (res.data_mode) {
         onDataModeChange(res.data_mode);
       }
+      if (res.studio_artifact) setStudioArt(res.studio_artifact);
       const nextMsgs: ChatMessage[] = [...withUser, { who: "bot", res }];
-      if (voiceReply) void speakResponse(actor.user_id, res);
       await onMessagesChange(nextMsgs);
       onStateChanged();
     } catch (e) {
@@ -1162,28 +1213,6 @@ export function AskAndPlanConsole({
       onStateChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to send for approval");
-    }
-  }
-
-  async function sendFeedback(idx: number, rating: "up" | "down") {
-    const entry = messages[idx];
-    if (!entry?.res || entry.feedback === rating) return;
-    const question = [...messages.slice(0, idx)].reverse().find((m) => m.who === "me")?.text || "";
-    const next = messages.map((m, i) => (i === idx ? { ...m, feedback: rating } : m));
-    await onMessagesChange(next);
-    try {
-      await apiPost("/api/feedback", {
-        user: actor.user_id,
-        question,
-        answer: entry.res.answer || "",
-        rating,
-        sources: docSources(entry.res),
-        data_mode: entry.res.data_mode || "",
-        route: entry.res.route || "",
-        recall_id: entry.res.agent_trace?.memory?.recall_id || "",
-      });
-    } catch {
-      /* feedback is best-effort; the answer stays as it is */
     }
   }
 
@@ -1419,24 +1448,6 @@ export function AskAndPlanConsole({
                     <div className="feedback-row">
                       <button
                         type="button"
-                        className={`feedback-btn ${entry.feedback === "up" ? "active-up" : ""}`}
-                        aria-label="Helpful"
-                        title="Helpful"
-                        onClick={() => sendFeedback(idx, "up")}
-                      >
-                        <ThumbUpIcon size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`feedback-btn ${entry.feedback === "down" ? "active-down" : ""}`}
-                        aria-label="Not helpful"
-                        title="Not helpful"
-                        onClick={() => sendFeedback(idx, "down")}
-                      >
-                        <ThumbDownIcon size={13} />
-                      </button>
-                      <button
-                        type="button"
                         className={`feedback-btn ${copiedIdx === idx ? "active-up" : ""}`}
                         aria-label="Copy answer"
                         title={copiedIdx === idx ? "Copied" : "Copy answer"}
@@ -1600,9 +1611,6 @@ export function AskAndPlanConsole({
             </div>
           )}
 
-          {preview && (
-            <CorrectionPreview key={preview.corrected} c={preview} onSend={sendPreview} onCancel={() => setPreview(null)} />
-          )}
           {voice.error && <div className="muted" style={{ fontSize: 11.5, padding: "2px 12px" }}>{voice.error}</div>}
           <div className="claude-input-row">
             <textarea
@@ -1621,7 +1629,7 @@ export function AskAndPlanConsole({
                   setAtMenuOpen(false);
                 } else if (e.key === "Enter" && !e.shiftKey && !atMenuOpen) {
                   e.preventDefault();
-                  void submit();
+                  ask();
                 }
               }}
             />
@@ -1773,7 +1781,6 @@ export function AskAndPlanConsole({
             </div>
 
             <div className="row" style={{ gap: 8 }}>
-              <VoiceReplyToggle on={voiceReply} onChange={setVoiceReply} />
               {voice.supported && (
                 <MicButton listening={voice.listening} disabled={loading} onStart={() => void voice.start()} onStop={voice.stop} />
               )}
@@ -1781,7 +1788,7 @@ export function AskAndPlanConsole({
                 type="button"
                 className="send-circle-btn"
                 disabled={loading || (!input.trim() && attachments.length === 0)}
-                onClick={() => void submit()}
+                onClick={() => ask()}
                 aria-label="Send"
                 title="Send"
               >
@@ -2217,6 +2224,9 @@ export function AskAndPlanConsole({
             setDocData(null);
           }}
         />
+      )}
+      {studioArt && (
+        <StudioPane userId={actor.user_id} artifact={studioArt} onChange={setStudioArt} onClose={() => setStudioArt(null)} />
       )}
       {activeArtifact && (
         <ArtifactInspectorPane

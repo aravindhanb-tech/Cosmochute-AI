@@ -27,7 +27,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from backend.aios import identity, m365_tools as M, untrusted, workflows
+from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, waypoint_tools as WP, workflows
+from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
+from backend.aios import sharepoint_ask as SPA
+from backend.aios import github_write as GW
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -66,6 +69,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "with their response, join link.", M.calendar_meetings,
          schema=_obj({"when": "string", "start": "string", "end": "string", "days_back": "integer", "days_ahead": "integer",
                       "query": "string", "person": "string", "booked_by_others": "boolean"})),
+    Tool("calendar.meeting_detail", Tier.READ, "calendar",
+         "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
+         "meeting chat. Use the meeting's ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
+         schema=_obj({"ref": "string", "query": "string", "start": "string"})),
     Tool("teams.mentions", Tier.READ, "teams",
          "Who @mentioned you (matched on your Entra id) in Teams chats, meeting chats and channels: sender, where, when, snippet.",
          M.teams_mentions, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string", "channel": "string"})),
@@ -75,26 +82,78 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
                                          "channel": "string", "chat": "string"})),
     Tool("teams.directory", Tier.READ, "teams", "Teams you belong to and their channels.", M.teams_directory,
          schema=_obj({})),
+    Tool("teams.chats", Tier.READ, "teams",
+         "Your Teams chats and group chats: name, type, every member, member count and the latest post; filter by name or "
+         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours.", MP.teams_chats,
+         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer"})),
+    Tool("teams.members", Tier.READ, "teams",
+         "Exact member list and member count of a chat, a team or a channel, by name.", MP.teams_members,
+         schema=_obj({"name": "string", "chat": "string", "team": "string", "channel": "string"})),
+    Tool("people.find", Tier.READ, "microsoft",
+         "Find a colleague by name or email (company directory when permitted, else people you share chats and meetings with).",
+         MP.people_find, schema=_obj({"name": "string"}, ["name"])),
+    Tool("calendar.free_busy", Tier.READ, "calendar",
+         "When named people (and you) are busy, and the open slots you share, for a day or the next days.",
+         MP.calendar_free_busy, schema=_obj({"people": "array", "day": "string", "start": "string", "end": "string",
+                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer"})),
     Tool("access.scopes", Tier.READ, "microsoft",
          "Microsoft Graph permissions on your live token and which tools they unlock or block.", M.access_scopes, schema=_obj({})),
     Tool("teams.activity", Tier.READ, "teams", "Who messaged or @mentioned you in Teams (chats and channels).",
          W.teams_activity, schema=_obj({"days": "integer"})),
     Tool("calendar.bookings", Tier.READ, "calendar", "Meetings other people booked on your calendar.",
          W.calendar_bookings, schema=_obj({"days": "integer"})),
+    Tool("sharepoint.ask", Tier.READ, "sharepoint",
+         "Answer a question about documents in SharePoint / OneDrive (PDF, Word, Excel): searches your sites and OneDrive live, "
+         "reads the best matching file now and quotes the passages that answer it, with citations. list=true lists matching files.",
+         SPA.sharepoint_ask, schema=_obj({"question": "string", "cite": "string", "list": "boolean", "focus": "string"})),
     Tool("sharepoint.brief", Tier.READ, "sharepoint", "Short brief of a SharePoint document with revision and section citations.",
          W.sharepoint_brief, schema=_obj({"cite": "string", "url": "string", "query": "string", "focus": "string"})),
+    Tool("documents.open_file", Tier.READ, "index",
+         "Find a file by its name (e.g. report.pdf) in SharePoint/OneDrive, WayPoint and Cosmo's document library, and give a "
+         "short cited overview; with cite + focus, read a section or answer a question about the open file.", DF.open_file,
+         schema=_obj({"filename": "string", "cite": "string", "focus": "string"})),
     Tool("index.answer", Tier.READ, "index", "Answer only from released, permitted, indexed sources (refuses otherwise).",
          W.released_answer, schema=_obj({"question": "string"}, ["question"])),
+    Tool("github.list_repos", Tier.READ, "github",
+         "Repositories the connected GitHub token can access (count, names, visibility, last push); optional name/owner/visibility filter.",
+         W.github_list_repos, schema=_obj({"name": "string", "owner": "string", "visibility": "string", "limit": "integer"})),
     Tool("github.list_prs", Tier.READ, "github", "Open pull requests with linked requirement ids.",
          W.github_list_prs, schema=_obj({"state": "string"})),
-    Tool("github.list_issues", Tier.READ, "github", "Open issues with linked requirement ids.",
-         W.github_list_issues, schema=_obj({"state": "string"})),
+    Tool("github.list_issues", Tier.READ, "github",
+         "Open issues of the repository, or with recent/mine/days: issues raised or updated lately across your GitHub "
+         "account's repositories (read live), with linked requirement ids.",
+         W.github_list_issues, schema=_obj({"state": "string", "days": "integer", "mine": "boolean", "recent": "boolean"})),
+    Tool("notifications.check", Tier.READ, "cosmo",
+         "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
+         "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
+         W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
+    Tool("github.issue", Tier.READ, "github", "One GitHub issue with its description, state, labels and latest comments.",
+         GW.issue_read, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
+    Tool("github.pr_reviews", Tier.READ, "github", "Reviews on a GitHub pull request and who is still asked to review it.",
+         GW.pr_reviews, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
     Tool("github.pr_inspect", Tier.READ, "github", "PR diff, checks and WayPoint/spec cross-check.",
          W.github_pr_inspect, schema=_obj({"number": "integer"}, ["number"])),
     Tool("github.diagnose", Tier.READ, "github", "Diagnose an issue, a PR's failing checks or a failed run.",
          W.github_diagnose, schema=_obj({"number": "integer", "run_id": "integer", "kind": "string"})),
+    Tool("gitlab.list_mrs", Tier.READ, "gitlab", "Open GitLab merge requests with pipeline status and linked requirement ids.",
+         G.gitlab_list_mrs, schema=_obj({"state": "string"})),
+    Tool("gitlab.list_issues", Tier.READ, "gitlab", "Open GitLab issues, or one issue by number.",
+         G.gitlab_list_issues, schema=_obj({"state": "string", "number": "integer"})),
+    Tool("gitlab.mr_inspect", Tier.READ, "gitlab", "A GitLab merge request's diff, pipelines and WayPoint/spec cross-check.",
+         G.gitlab_mr_inspect, schema=_obj({"number": "integer"}, ["number"])),
+    Tool("gitlab.pipelines", Tier.READ, "gitlab", "Recent GitLab CI/CD pipelines, or one pipeline's jobs and failing logs.",
+         G.gitlab_pipelines, schema=_obj({"ref": "string", "pipeline_id": "integer"})),
+    Tool("git.changes", Tier.READ, "git", "Open pull requests and merge requests across GitHub and GitLab.",
+         G.git_changes, schema=_obj({})),
     Tool("waypoint.requirement", Tier.READ, "waypoint", "A WayPoint requirement with its digital-thread impact.",
          W.waypoint_requirement, schema=_obj({"req_id": "string"}, ["req_id"])),
+    Tool("waypoint.projects", Tier.READ, "waypoint", "The WayPoint projects you are a member of, with requirement and verification counts.",
+         WP.waypoint_projects, schema=_obj({})),
+    Tool("waypoint.search", Tier.READ, "waypoint",
+         "Search requirements in your WayPoint projects by words or ID (title, shall statement, rationale); "
+         "optional project name, verification status filter, or unverified=true for requirements not yet verified.",
+         WP.waypoint_search, schema=_obj({"query": "string", "project": "string", "verification_status": "string",
+                                          "unverified": "boolean", "recent": "boolean"})),
     Tool("ontology.impact", Tier.READ, "ontology", "Objects linked to an ontology object (impact analysis).",
          W.ontology_impact, schema=_obj({"obj_id": "string", "depth": "integer"}, ["obj_id"])),
     # ---------------- DRAFT (sandboxed)
@@ -102,25 +161,56 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          W.github_draft_fix_pr, sandbox=W.sandbox_fix_pr,
          schema=_obj({"ref_number": "integer", "base": "string", "branch": "string", "title": "string", "body": "string",
                       "edits": "array"}, ["edits"])),
+    Tool("gitlab.draft_fix_mr", Tier.DRAFT, "gitlab", "Create a cosmo-fix/* branch, commit the fix and open a Draft merge request.",
+         G.gitlab_draft_fix_mr, sandbox=G.sandbox_fix_mr,
+         schema=_obj({"ref_number": "integer", "base": "string", "branch": "string", "title": "string", "body": "string",
+                      "edits": "array"}, ["edits"])),
     Tool("waypoint.draft_cr", Tier.DRAFT, "waypoint", "Draft a WayPoint change request inside Cosmo (not sent).",
          W.waypoint_draft_cr, sandbox=W.sandbox_local,
          schema=_obj({"req_id": "string", "title": "string", "reason": "string", "proposed": "string"}, ["req_id"])),
-    Tool("teams.prepare_card", Tier.DRAFT, "teams", "Prepare a Teams summary card (not posted).",
-         W.teams_prepare_card, sandbox=W.sandbox_local, schema=_obj({"title": "string", "lines": "array"})),
     # ---------------- WRITE (two-step human approval)
+    Tool("github.create_issue", Tier.WRITE, "github",
+         "Open a new GitHub issue (title, optional body, labels, assignees; repo as owner/name, default repository otherwise). "
+         "Staged for your review; nothing is created until you approve.",
+         preview=GW.create_issue_preview, commit=GW.create_issue_commit,
+         schema=_obj({"title": "string", "body": "string", "labels": "array", "assignees": "array", "repo": "string"}, ["title"])),
+    Tool("github.update_issue", Tier.WRITE, "github",
+         "Edit, close (completed / not planned) or reopen a GitHub issue, change labels or assignees, optionally with a comment. "
+         "Staged for your review.", preview=GW.update_issue_preview, commit=GW.update_issue_commit,
+         schema=_obj({"number": "integer", "repo": "string", "title": "string", "body": "string", "state": "string",
+                      "state_reason": "string", "add_labels": "array", "remove_labels": "array", "assignees": "array",
+                      "comment": "string"}, ["number"])),
+    Tool("github.comment", Tier.WRITE, "github", "Add a comment to a GitHub issue or pull request. Staged for your review.",
+         preview=GW.comment_preview, commit=GW.comment_commit,
+         schema=_obj({"number": "integer", "body": "string", "repo": "string"}, ["number", "body"])),
+    Tool("github.review_pr", Tier.WRITE, "github",
+         "Submit a pull-request review: COMMENT, APPROVE or REQUEST_CHANGES, with text. Pinned to the commit you reviewed; "
+         "staged for your review.", preview=GW.review_preview, commit=GW.review_commit,
+         schema=_obj({"number": "integer", "event": "string", "body": "string", "repo": "string"}, ["number", "event"])),
     Tool("github.merge_pr", Tier.WRITE, "github", "Merge a pull request into its base branch.",
          preview=W.write_github_merge_preview, commit=W.write_github_merge_commit,
          schema=_obj({"number": "integer", "method": "string"}, ["number"])),
-    Tool("sharepoint.publish_revision", Tier.WRITE, "sharepoint", "Publish (overwrite) a SharePoint document revision.",
-         preview=W.write_sharepoint_publish_preview, commit=W.write_sharepoint_publish_commit,
-         schema=_obj({"drive_id": "string", "parent_id": "string", "filename": "string", "content_b64": "string"},
-                     ["drive_id", "filename", "content_b64"])),
+    Tool("gitlab.merge_mr", Tier.WRITE, "gitlab", "Merge a GitLab merge request into its target branch.",
+         preview=G.write_gitlab_merge_preview, commit=G.write_gitlab_merge_commit,
+         schema=_obj({"number": "integer", "method": "string"}, ["number"])),
+    Tool("calendar.book_meeting", Tier.WRITE, "calendar",
+         "Book a meeting on your Outlook calendar and invite people (optionally as a Teams meeting). Staged for your review; "
+         "nothing is sent until you approve.", preview=MP.book_preview, commit=MP.book_commit,
+         schema=_obj({"subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
+                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer"}, ["attendees"])),
+    Tool("waypoint.change_requests", Tier.READ, "waypoint",
+         "Change requests (deviations / waivers) in your WayPoint projects, newest first; optional project.",
+         WP.waypoint_change_requests, schema=_obj({"project": "string", "limit": "integer"})),
+    Tool("waypoint.recent", Tier.READ, "waypoint",
+         "What changed lately in WayPoint: recently updated requirements and the newest change requests.",
+         WP.waypoint_recent, schema=_obj({"project": "string", "limit": "integer"})),
+    Tool("waypoint.add_document", Tier.WRITE, "waypoint",
+         "Add PDF / Word / Excel files the user attached in chat to a WayPoint project (stored in WayPoint only).",
+         preview=WD.preview, commit=WD.commit,
+         schema=_obj({"files": "array", "project": "string"}, ["files"])),
     Tool("waypoint.approve_cr", Tier.WRITE, "waypoint", "Approve a WayPoint change request.",
          preview=W.write_waypoint_approve_preview, commit=W.write_waypoint_approve_commit,
          schema=_obj({"cr_id": "string", "comment": "string"}, ["cr_id"])),
-    Tool("teams.post_channel_update", Tier.WRITE, "teams", "Post an official update to a Teams channel.",
-         preview=W.write_teams_post_preview, commit=W.write_teams_post_commit,
-         schema=_obj({"team_id": "string", "channel_id": "string", "text": "string"}, ["team_id", "channel_id", "text"])),
 ]}
 
 
@@ -237,7 +327,9 @@ def _public(r, with_diff: bool = False) -> dict[str, Any]:
     out = {"approval_id": r["approval_id"], "tool": r["tool"], "tier": "WRITE", "status": r["status"],
            "idem_key": r["idem_key"], "title": prev.get("title"), "target": prev.get("target"),
            "summary": prev.get("summary", []), "warnings": prev.get("warnings", []), "blocked": prev.get("blocked"),
-           "expires_in": max(0, int(r["expires_at"] - time.time())), "created_at": r["created_at"]}
+           "expires_in": max(0, int(r["expires_at"] - time.time())), "created_at": r["created_at"],
+           "editable": {k: v for k, v in json.loads(r["params_json"]).items() if k in EDITABLE and isinstance(v, str)}
+           if r["status"] in ("staged", "inspected") else {}}
     if with_diff:
         out.update(diff=prev.get("diff") or prev.get("body_preview") or "", diff_hash=r["diff_hash"],
                    cross_check=prev.get("cross_check"), impact=prev.get("impact"))
@@ -346,7 +438,57 @@ def approve_and_commit(actor_id: str, approval_id: str, idem_key: str, diff_hash
     append_audit(principal.audit_id, "aios", f"commit:{r['tool']}", approval_id, "ALLOW",
                  f"approved after inspection; diff {r['diff_hash'][:16]}; idem {r['idem_key'][:16]}")
     emit("aios", f"{r['tool']} committed after two-step approval", approval_id=approval_id)
+    try:
+        from backend.aios.improvement import trajectory_exporter
+
+        trajectory_exporter.record_approved_change(principal, _row(approval_id))
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.improvement").exception("could not record the approved change")
     return {**_public(_row(approval_id)), "result": result}
+
+
+EDITABLE = ("title", "body", "comment", "message", "text", "description", "subject", "content", "summary", "note")
+
+
+def revise(actor_id: str, approval_id: str, edits: dict[str, Any]) -> dict[str, Any]:
+    """The person edits the wording of a staged change before approving it. Only text fields can change; the change is
+    previewed again and must be inspected again (a new diff and hash), so approval always matches what was reviewed."""
+    r = _row(approval_id)
+    principal = _owned(actor_id, r)
+    if r["status"] not in ("staged", "inspected"):
+        raise _deny(principal.audit_id, r["tool"], f"This request is already {r['status']}.")
+    params = json.loads(r["params_json"])
+    edits = {k: v for k, v in (edits or {}).items() if k in EDITABLE and k in params and isinstance(v, str)}
+    if not edits:
+        raise _deny(principal.audit_id, r["tool"], "Only the wording (such as the title or text) can be edited here.")
+    if any(len(v) > 60_000 for v in edits.values()):
+        raise _deny(principal.audit_id, r["tool"], "That text is too long.")
+    before = {k: params[k] for k in edits}
+    new = {**params, **edits}
+    if new == params:
+        return _public(r, with_diff=True)
+    tool = REGISTRY[r["tool"]]
+    ctx = Ctx(actor_id, principal, untrusted.USER_INTENT)
+    preview = tool.preview(ctx, dict(new))
+    with LOCK, conn() as c:
+        c.execute("update aios_approvals set params_json = ?, preview_json = ?, diff_hash = ?, idem_key = ?, status = ?, "
+                  "inspected_at = null, inspected_hash = null where approval_id = ?",
+                  (_canon(new), json.dumps(preview, default=str), _sha([new, preview.get("diff"), preview.get("summary")]),
+                   _sha([tool.name, actor_id, new]), "blocked" if preview.get("blocked") else "staged", approval_id))
+        c.commit()
+    append_audit(principal.audit_id, "aios", f"revise:{r['tool']}", approval_id, "ALLOW", "edited before approval: " + ", ".join(sorted(edits)))
+    try:
+        from backend.aios.improvement import fast_loop
+
+        fast_loop.capture("diff_edit", principal, {"tool": r["tool"], "approval_id": approval_id, "before": before,
+                                                   "after": {k: new[k] for k in edits}})
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.improvement").exception("could not record the edit")
+    return _public(_row(approval_id), with_diff=True)
 
 
 def reject(actor_id: str, approval_id: str) -> dict[str, Any]:

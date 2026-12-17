@@ -24,6 +24,7 @@ import type {
 } from "@/lib/types";
 import { ToolAppIcon } from "./AppIcons";
 import { MicrosoftLivePanel } from "./MicrosoftLivePanel";
+import { WaypointSignIn } from "./WaypointSignIn";
 import { stateBadge } from "./LiveToolsPanel";
 import type { LiveToolsStatus } from "@/lib/types";
 import { useGitHubWorkbench } from "./GitHubWorkbench";
@@ -623,6 +624,7 @@ export function ConnectedAppsView({
       </div>
 
       {(toolId === "m365" || toolId === "teams") && <MicrosoftLivePanel actor={actor} focus={toolId} />}
+      {toolId === "waypoint" && <WaypointSignIn userId={actor.user_id} />}
 
       {/* ================== MICROSOFT 365 SPACE (UNIFIED FULL-WIDTH) ================== */}
       {toolId === "m365" && (
