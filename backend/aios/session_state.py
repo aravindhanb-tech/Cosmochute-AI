@@ -86,11 +86,11 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
     if not isinstance(result, dict):
         return []
     out: list[dict[str, Any]] = []
-    if tool in ("calendar.meetings", "calendar.bookings", "calendar.meeting_detail"):
+    if tool in ("calendar.meetings", "calendar.bookings", "calendar.meeting_detail", "calendar.get_meeting_details"):
         ms = result.get("meetings") or ([result["meeting"]] if result.get("meeting") else [])
         for m in ms[:10]:
             out.append(_ent("meeting", m.get("ref", ""), m.get("subject", ""), start=m.get("start"), end=m.get("end"),
-                            organizer=(m.get("organizer") or {}).get("name"), teams=bool(m.get("teams_meeting")),
+                            event_id=m.get("event_id"), organizer=(m.get("organizer") or {}).get("name"), teams=bool(m.get("teams_meeting")),
                             attendees=[a.get("name") for a in (m.get("attendees") or [])][:12]))
     elif tool in ("teams.mentions", "teams.messages", "teams.activity"):
         seen = set()
@@ -98,7 +98,8 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
             where = m.get("where") or m.get("channel") or ""
             if where and where not in seen:
                 seen.add(where)
-                out.append(_ent("thread", m.get("ref") or where, where, kind_of=m.get("kind"), last_from=m.get("from")))
+                out.append(_ent("thread", m.get("ref") or where, where, kind_of=m.get("kind"), last_from=m.get("from"),
+                                chat_id=m.get("chat_id")))
     elif tool in ("teams.chats", "teams.members"):
         for c in (result.get("chats") or result.get("groups") or [])[:10]:
             name = c.get("name") or c.get("where") or ""
@@ -366,7 +367,10 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
     steps = []
     for e in items[:3]:
         k = e["kind"]
-        if k == "meeting":
+        if k == "meeting" and e.get("event_id"):
+            steps.append(step_cls("calendar.get_meeting_details", {"event_id": e["event_id"]},
+                                  f"follow-up about the meeting “{e.get('title', '')}”"))
+        elif k == "meeting":
             steps.append(step_cls("calendar.meeting_detail", {"ref": e["ref"], "start": e.get("start") or "", "query": e.get("title", "")},
                                   f"follow-up about the meeting “{e.get('title', '')}”"))
         elif k == "pr" and e.get("provider") == "github":

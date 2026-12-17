@@ -221,10 +221,31 @@ def _subtasks(res: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _synthesize(res: dict[str, Any]) -> None:
+    """Typed ui_blocks, the tool-run strip and document Sources, built deterministically from this turn's tool results."""
+    calls = res.pop("_ui_calls", None) or []
+    try:
+        from backend.aios.response import synthesizer
+
+        out = synthesizer.synthesize(res, calls)
+        res["ui_blocks"] = [b.model_dump(mode="json") for b in out["ui_blocks"]]
+        res["tool_run"] = out["tool_run"].model_dump(mode="json")
+        res["document_sources"] = [d.model_dump(mode="json") for d in out["sources"]]
+        if not str(res.get("answer") or "").strip() and out["answer_markdown"]:
+            res["answer"] = out["answer_markdown"]
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.protocol").exception("could not build ui_blocks")
+        res.setdefault("ui_blocks", [])
+        res.setdefault("document_sources", [])
+
+
 def respond(res: dict[str, Any], env: Envelope | None) -> dict[str, Any]:
     """Attach the response envelope. Strips any audio field; Sources stay exactly what the answer cited."""
     for k in AUDIO_KEYS:
         res.pop(k, None)
+    _synthesize(res)
     act = res.get("os_action") or {}
     appr = act.get("approval") or {}
     pending = None

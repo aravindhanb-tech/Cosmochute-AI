@@ -113,6 +113,15 @@ def classify(q: str, scope: str, chat: dict[str, Any], graph_state: SharedGraphS
     if not chat.get("last") and graph_state.get("last_tool_payload"):
         chat = {**chat, "last": graph_state["last_tool_payload"]}       # the checkpoint remembers what the session forgot
     named = named_sources(q)
+    # the daily brief and the approval queue: today's calendar + Cosmo's own approvals, never a document search
+    brief = agent.brief_steps(q, scope) if "documents" not in named else []
+    if brief:
+        return {"turn_kind": "cross", "domain": "m365_teams", "planned": _steps_out(brief), "reason": "daily brief and approvals"}
+    # "what about the meeting, explain": the meeting the last answer returned, read in full by its event id
+    ref = agent.meeting_ref_steps(q, chat, graph_state.get("active_entities") or [])
+    if ref:
+        return {"turn_kind": "continue", "domain": "m365_teams", "planned": _steps_out(ref),
+                "reason": "follow-up about the meeting in the last answer"}
     cross = [n for n in named if n in _CROSS]
     # several apps of one agent ("my teams meetings": Teams + Calendar) stay one question for that agent
     if len({FAMILY_DOMAIN.get(n, n) for n in cross}) >= 2 and not session_state.is_condense(q):
@@ -120,6 +129,16 @@ def classify(q: str, scope: str, chat: dict[str, Any], graph_state: SharedGraphS
         steps = [st for n in cross for st in _CROSS[n](q, scope, chat)]
         return {"turn_kind": "cross", "domain": FAMILY_DOMAIN.get(cross[0], "sharepoint_rag"), "planned": steps,
                 "reason": "across " + " and ".join(cross)}
+    held = session_state.focus(chat) or []
+    # the app named is the one the item in view came from, so naming it is not a new target ("explain that MR in GitLab")
+    if (named and held and not agent.time_args(q) and session_state.refers_back(q, chat) and session_state._FOLLOW.search(q)
+            and set(named) <= {e.get("src", "") for e in held}):
+        steps = session_state.followup_steps(q, chat, agent.Step)
+        if steps:
+            from backend.aios.kernel.subgraphs import domain_of_tool
+
+            return {"turn_kind": "continue", "domain": domain_of_tool(steps[0].tool) or FAMILY_DOMAIN.get(named[0], "sharepoint_rag"),
+                    "planned": _steps_out(steps), "reason": f"follow-up about the {named[0]} item in the last answer"}
     if named and not session_state.is_condense(q):
         target = named[0]
         switching = bool(active) and FAMILY_DOMAIN.get(target) != FAMILY_DOMAIN.get(active)
@@ -169,11 +188,31 @@ def _finish(s: SharedGraphState) -> dict[str, Any]:
             for c in res.get("source_cards") or []]
     pending = turn.get("pending") or {}
     focus = session_state.focus(chat) or []
-    ids = [str(e.get("id") or e.get("number") or e.get("name") or "") for e in (focus if isinstance(focus, list) else [focus])]
+    focus = focus if isinstance(focus, list) else [focus]
+    ents = [{k: e[k] for k in ("kind", "ref", "event_id", "chat_id", "provider", "src", "title", "start", "organizer") if e.get(k)}
+            for e in focus if e.get("ref") or e.get("event_id")][:10]
+    # organizer emails come from this turn's own results (session state keeps references only, never addresses)
+    org_mail = {str(m.get("event_id")): str((m.get("organizer") or {}).get("email") or "")
+                for _t, _a, r in (turn.get("calls") or []) if isinstance(r, dict)
+                for m in (r.get("meetings") or ([r["meeting"]] if r.get("meeting") else [])) if m.get("event_id")}
+    for e in ents:
+        if org_mail.get(str(e.get("event_id") or "")):
+            e["organizer_email"] = org_mail[str(e["event_id"])]
+    ids = [f"{e.get('kind', 'item')}:{e.get('event_id') or e.get('ref')}" for e in ents]
+    refs = dict(s.get("active_refs") or {}) if not (ents or tools) else {}
+    for e in reversed(ents):                         # the first (newest) item of each kind wins
+        key, val = _REF_KEY.get((e.get("kind"), e.get("provider", "")), _REF_KEY.get((e.get("kind"), ""), ("", "")))
+        if key:
+            refs[key] = str(e.get(val) or e.get("ref") or "")
+    if (pending or {}).get("approval_id"):
+        refs["approval_id"] = str(pending["approval_id"])
     out: dict[str, Any] = {"active_source": chat.get("active_source") or s.get("active_source") or "",
+                           "active_refs": {k: v for k, v in refs.items() if v},
                            "last_tool_payload": [{"tool": x["tool"], "args": x["args"]} for x in chat.get("last") or []]
                            or s.get("last_tool_payload") or [],
-                           "active_entity_ids": [i for i in ids if i][:10],
+                           # a turn that read something replaces them; a turn that read nothing keeps them
+                           "active_entity_ids": ids if (ents or tools) else (s.get("active_entity_ids") or []),
+                           "active_entities": ents if (ents or tools) else (s.get("active_entities") or []),
                            "retrieved_documents": docs,          # only documents this turn actually read and cited
                            "pending_action": pending or s.get("pending_action") or {},
                            "planned": []}
@@ -181,6 +220,11 @@ def _finish(s: SharedGraphState) -> dict[str, Any]:
         out["domain"] = used
     return out
 
+
+# which typed reference each kind of item fills in SharedGraphState.active_refs: (kind, provider) -> (name, entity field)
+_REF_KEY = {("meeting", ""): ("event_id", "event_id"), ("thread", ""): ("chat_id", "chat_id"), ("group", ""): ("chat_id", "ref"),
+            ("mr", ""): ("mr_iid", "ref"), ("issue", "gitlab"): ("issue_iid", "ref"), ("pipeline", ""): ("pipeline_id", "ref"),
+            ("document", ""): ("doc_id", "ref"), ("waypoint", ""): ("waypoint_task_id", "ref"), ("cr", ""): ("waypoint_task_id", "ref")}
 
 _GRAPH: Any = None
 _LOCK = threading.Lock()

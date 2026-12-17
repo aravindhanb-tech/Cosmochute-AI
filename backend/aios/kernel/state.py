@@ -20,7 +20,9 @@ class SharedGraphState(TypedDict, total=False):
     domain: str                            # the sub-graph that answered this turn
     # what the conversation is about
     last_tool_payload: list[dict[str, Any]]   # the last turn's lookups: [{"tool", "args"}]
-    active_entity_ids: list[str]
+    active_entity_ids: list[str]           # "<kind>:<id>" of what the last answer was about (meeting:<Graph event id>, mr:12, ...)
+    active_entities: list[dict[str, Any]]  # the same items with what a follow-up needs: kind, ref, event_id, title, organizer_email
+    active_refs: dict[str, str]            # newest id per kind: event_id, chat_id, mr_iid, issue_iid, doc_id, waypoint_task_id, approval_id
     retrieved_documents: list[dict[str, Any]]  # documents actually read and cited (feeds Sources)
     studio_artifact_id: str
     pending_action: PendingAction
@@ -35,5 +37,5 @@ class SharedGraphState(TypedDict, total=False):
 
 
 def empty() -> SharedGraphState:
-    return SharedGraphState(user_identity={}, active_source="", domain="", last_tool_payload=[], active_entity_ids=[],
+    return SharedGraphState(user_identity={}, active_source="", domain="", last_tool_payload=[], active_entity_ids=[], active_entities=[], active_refs={},
                             retrieved_documents=[], studio_artifact_id="", pending_action={}, planned=[])

@@ -229,6 +229,22 @@ def _bus_dispatch(b: dict) -> dict:
     return rep
 
 
+def _announce_decision(user: str, out: dict) -> dict:
+    """approval_committed on the person's live stream once Approve & Commit (or Dismiss) has finished."""
+    try:
+        from backend.aios.protocol import events, ui_blocks
+
+        aid = str(out.get("approval_id") or (out.get("approval") or {}).get("approval_id") or "")
+        st = str(out.get("status") or "")
+        if aid and st in ("committed", "rejected", "failed"):
+            events.publish(user, ui_blocks.ApprovalCommittedEvent(approval_id=aid, status=st, title=str(out.get("title") or "")))
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.api").exception("could not announce the approval decision")
+    return out
+
+
 def _legacy_chat(body: dict, q: str, scope: str) -> dict:
     return planner_harness.run_ask_mode(body["user"], q, use_llm=body.get("use_llm", True),
                                         attachments=body.get("attachments"), tool_scope=scope)
@@ -411,6 +427,7 @@ ROUTES_POST = {
         b.get("access_group", "general"),
     ),
     "/api/chat": _handle_chat,
+    "/api/turn": lambda b: __import__("backend.aios.protocol.turn", fromlist=["x"]).handle(b, _handle_chat),
     "/api/upload": _handle_upload,
     "/api/approvals/inspect": lambda b: workflow.inspect_approval_diff(b["user"], b["id"]),
     "/api/decide": lambda b: workflow.decide(b["user"], b["id"], b["action"], b.get("comment", "")),
@@ -469,9 +486,9 @@ ROUTES_POST = {
     # ---- Company AI OS: READ/DRAFT/WRITE gate, two-step approvals, ontology, index, skills
     "/api/aios/invoke": lambda b: aios_gate.invoke(b["user"], str(b.get("tool", "")), b.get("args") or {}, provenance="user_intent"),
     "/api/aios/approvals/inspect": lambda b: aios_gate.inspect(b["user"], _screen(b, "approval_id")),
-    "/api/aios/approvals/approve": lambda b: aios_kernel.approve(
-        b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", ""))),
-    "/api/aios/approvals/reject": lambda b: aios_kernel.reject(b["user"], str(b.get("approval_id", ""))),
+    "/api/aios/approvals/approve": lambda b: _announce_decision(b["user"], aios_kernel.approve(
+        b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", "")))),
+    "/api/aios/approvals/reject": lambda b: _announce_decision(b["user"], aios_kernel.reject(b["user"], str(b.get("approval_id", "")))),
     "/api/aios/approvals/card": lambda b: _approval_card(b),
     "/api/aios/approvals/revise": lambda b: aios_gate.revise(b["user"], _screen(b, "approval_id"), dict(b.get("edits") or {})),
     "/api/studio/list": lambda b: _studio(b, "list"),
@@ -567,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect(ms_oauth.handle_callback(q))
             except Exception as e:
                 return self._redirect(ms_oauth.error_redirect(str(e)))
+        if url.path == "/api/stream":
+            return self._stream(url)
         if url.path in ROUTES_GET:
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
@@ -628,6 +647,31 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError as e:
             return self.send(403, {"error": str(e).strip("'")})
         self._run(ROUTES_POST[path], body)
+
+    def _stream(self, url) -> None:
+        """GET /api/stream: Server-Sent Events for the signed-in person (approvals, alerts, turn progress)."""
+        from backend.aios.protocol import events
+
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            user = auth_policy.resolve_actor_from_request(self.headers, q.get("user"))
+        except PermissionError as e:
+            return self.send(403, {"error": str(e).strip("'")})
+        self.send_response(200)
+        self._cors_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for chunk in events.stream(user, self.headers.get("Last-Event-ID") or q.get("last_event_id"),
+                                       alerts=q.get("alerts", "1") != "0"):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass                                            # the client went away
 
     def _run(self, fn, arg) -> None:
         try:

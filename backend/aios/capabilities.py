@@ -16,7 +16,7 @@ from typing import Any
 
 _CACHE: dict[str, tuple[float, set[str]]] = {}
 _TTL = 120
-ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "ontology.impact", "git.changes"}
+ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "approvals.pending", "ontology.impact", "git.changes"}
 
 
 def _microsoft(actor_id: str) -> set[str]:
@@ -34,7 +34,7 @@ def _microsoft(actor_id: str) -> set[str]:
         if any(caps.get(cap) for cap, _ in needs):
             out.add(tool)
     if caps.get("calendar"):
-        out |= {"calendar.meetings", "calendar.bookings", "calendar.meeting_detail"}
+        out |= {"calendar.meetings", "calendar.bookings", "calendar.meeting_detail", "calendar.get_meeting_details"}
     return out
 
 

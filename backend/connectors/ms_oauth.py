@@ -496,6 +496,8 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "channel_members": ("ChannelMember.Read.All", "ChannelMember.ReadWrite.All"),
     "people_search": ("User.ReadBasic.All", "User.Read.All", "Directory.Read.All"),
     "free_busy": ("Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"),
+    # The person's own mailbox, read only when already granted (meeting context for an invite with no agenda).
+    "mail": ("Mail.Read", "Mail.ReadBasic", "Mail.ReadWrite"),
     # Write capabilities: used only by confirmed, user-initiated actions (backend/core/actions.py).
     "book_meeting": ("Calendars.ReadWrite",),
     "post_channel_message": ("ChannelMessage.Send",),

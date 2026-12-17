@@ -152,6 +152,19 @@ Tests: `eval/test_living_memory.py`.
 
 Tests: `eval/test_studio_protocol.py`.
 
+### Server-driven UI blocks (one contract for every client)
+
+| Part | Where | What it does |
+|---|---|---|
+| Contract | `backend/aios/protocol/ui_blocks.py` → `schemas/ui_blocks.schema.json` | Strict Pydantic v2 models: `DailyBriefBlock`, `MeetingDetailBlock`, `TeamsSummaryBlock`, `GitLabMRStatusBlock`, `WayPointMilestoneBlock`, `DoclingExcerptBlock`, `ApprovalDiffBlock` (discriminated on `type`), plus `ToolRunStrip`, `DocumentSource`, `TurnResponse` and the stream events. Regenerate the schema with `python -m backend.aios.protocol.ui_blocks`; clients generate their types from that file. |
+| Synthesizer | `backend/aios/response/synthesizer.py` | Builds the blocks, the tool-run strip (server, latency, exact missing Microsoft permission) and Sources from the turn's tool results. No model calls. Sources only when a document was actually read. |
+| `POST /api/turn` | `backend/aios/protocol/turn.py` | Same path as `/api/chat` (identity, kernel, policy, approvals); returns `TurnResponse` (`turn_id`, `thread_id`, `trace_id`, `active_source`, `answer_markdown`, `tool_run`, `ui_blocks`, `sources`, `pending_approval`). `/api/chat` responses also carry `ui_blocks`, `tool_run` and `document_sources`. |
+| `GET /api/stream` | `backend/aios/protocol/events.py` | Server-Sent Events per signed-in person: `workflow_alert`, `approval_pending`, `approval_committed`, `turn_progress`; `Last-Event-ID` catch-up; heartbeats. `COSMO_STREAM_ALERT_SECONDS` sets how often the notification feed is checked. |
+| Teams | `backend/aios/protocol/teams_adapter.py` | The same blocks as Adaptive Cards 1.5; approvals reuse the per-person two-step card. |
+| Follow-ups | `kernel/supervisor.py`, `SharedGraphState.active_refs` | The newest `event_id`, `chat_id`, `mr_iid`, `issue_iid`, `doc_id`, `waypoint_task_id` and `approval_id` are kept per conversation; "explain the meeting" / "explain that MR" resolve to them. "Today's brief and pending approvals" reads today's calendar and the durable approval queue only. |
+
+Tests: `eval/test_ui_blocks.py`, `eval/test_meeting_brief.py`.
+
 ## 9. Phase 5: self-improving loop
 
 | Part | Where | What it does |

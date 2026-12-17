@@ -89,7 +89,9 @@ def handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict, 
     try:
         principal = identity.resolve_principal(body["user"])
     except identity.IdentityDenied:
-        return _handle(body, present, legacy)            # the normal path explains the missing sign-in
+        res = _handle(body, present, legacy)             # the normal path explains the missing sign-in
+        res.pop("_ui_calls", None)
+        return res
     try:
         env = envelope.parse(body, principal)
     except envelope.EnvelopeError as e:
@@ -106,7 +108,17 @@ def handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict, 
         res = personalize.apply(res, principal, env.target_language)
     except Exception:
         logging.getLogger("cosmo.protocol").exception("personalization failed")
-    return envelope.respond(res, env)
+    res = envelope.respond(res, env)
+    pending = (res.get("envelope") or {}).get("pending_approval")
+    if pending:
+        try:
+            from backend.aios.protocol import events, ui_blocks
+
+            events.publish(body["user"], ui_blocks.ApprovalPendingEvent(approval_id=pending["approval_id"], title=pending.get("title") or "",
+                                                                        tool=pending.get("tool") or "", thread_id=env.thread_id or ""))
+        except Exception:
+            logging.getLogger("cosmo.protocol").exception("could not announce the pending approval")
+    return res
 
 
 def _studio_edit(env, principal) -> dict:
@@ -194,6 +206,7 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
         if upload_action and not res.get("os_action"):
             res["os_action"] = upload_action
         calls = res.pop("_calls", None) or []
+        res["_ui_calls"] = list(calls)                  # for the response synthesizer (ui_blocks); removed before sending
         try:
             from backend.aios.kernel import runtime as _rt
 

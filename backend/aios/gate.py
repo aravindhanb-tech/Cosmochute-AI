@@ -71,8 +71,12 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
                       "query": "string", "person": "string", "booked_by_others": "boolean"})),
     Tool("calendar.meeting_detail", Tier.READ, "calendar",
          "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
-         "meeting chat. Use the meeting's ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
-         schema=_obj({"ref": "string", "query": "string", "start": "string"})),
+         "meeting chat. Use the meeting's event_id or ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
+         schema=_obj({"event_id": "string", "ref": "string", "query": "string", "start": "string"})),
+    Tool("calendar.get_meeting_details", Tier.READ, "calendar",
+         "The complete record of one meeting by its event_id from an earlier answer: subject, date and time, status, "
+         "recurrence, organizer, every attendee with RSVP, join link or location, and the invite's agenda as plain text.",
+         M.calendar_get_meeting_details, schema=_obj({"event_id": "string"}, ["event_id"])),
     Tool("teams.mentions", Tier.READ, "teams",
          "Who @mentioned you (matched on your Entra id) in Teams chats, meeting chats and channels: sender, where, when, snippet.",
          M.teams_mentions, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string", "channel": "string"})),
@@ -127,6 +131,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
          "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
          W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
+    Tool("approvals.pending", Tier.READ, "cosmo",
+         "Changes you asked for that are waiting for your review (Inspect Diff, then Approve & Commit): what, which app, "
+         "when it expires. Read from Cosmo's own approval queue.",
+         lambda ctx, a: pending_approvals(ctx, a), schema=_obj({})),
     Tool("github.issue", Tier.READ, "github", "One GitHub issue with its description, state, labels and latest comments.",
          GW.issue_read, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
     Tool("github.pr_reviews", Tier.READ, "github", "Reviews on a GitHub pull request and who is still asked to review it.",
@@ -540,3 +548,20 @@ def mcp_tools() -> list[dict[str, Any]]:
     return [{"name": t.name, "description": f"[{t.tier.value}] {t.description}"
              + (" Stages a two-step human approval; does not execute." if t.tier == Tier.WRITE else ""),
              "inputSchema": t.schema or {"type": "object", "properties": {}}} for t in REGISTRY.values()]
+def pending_approvals(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """READ tool: this person's staged changes still awaiting review, each paused at its review thread's interrupt()."""
+    from backend.aios.kernel import review
+
+    items = []
+    for a in pending(ctx.actor_id):
+        try:
+            paused = review.waiting(a["approval_id"]) is not None
+        except Exception:
+            paused = False
+        items.append({"approval_id": a["approval_id"], "tool": a.get("tool", ""), "title": a.get("title") or a.get("tool", ""),
+                      "target": a.get("target") or "", "source": (REGISTRY[a["tool"]].source if a.get("tool") in REGISTRY else ""),
+                      "status": a.get("status", ""), "inspected": a.get("status") == "inspected",
+                      "created_at": a.get("created_at"), "expires_in": a.get("expires_in"), "paused_for_review": paused})
+    return {"pending": items, "total": len(items)}
+
+

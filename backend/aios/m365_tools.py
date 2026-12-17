@@ -157,49 +157,113 @@ _RESP = {"accepted": "accepted", "tentativelyAccepted": "tentative", "declined":
          "notResponded": "no response", "none": "no response"}
 
 
+# every event field Cosmo shows; calendarView and /me/events/{id} both ask for exactly these
+EVENT_SELECT = ("id,subject,start,end,organizer,isOrganizer,attendees,isOnlineMeeting,onlineMeetingProvider,onlineMeeting,"
+                "webLink,isCancelled,createdDateTime,responseStatus,location,type,bodyPreview,body,recurrence,showAs,"
+                "importance,hasAttachments")
+_SHOW_AS = {"free": "Free", "tentative": "Tentative", "busy": "Busy", "oof": "Out of office", "workingElsewhere": "Working elsewhere",
+            "unknown": ""}
+_DAYS = {"monday": "Mon", "tuesday": "Tue", "wednesday": "Wed", "thursday": "Thu", "friday": "Fri", "saturday": "Sat", "sunday": "Sun"}
+
+
+def clean_body(content: str, content_type: str = "html") -> str:
+    """Invite body as plain text: no markup, styles, scripts, comments or the Teams join boiler-plate."""
+    raw = content or ""
+    if (content_type or "html").lower() == "html" or re.search(r"<[a-z!/][^>]*>", raw, re.I):
+        raw = re.sub(r"(?is)<(head|style|script|title)\b.*?</\1\s*>|<!--.*?-->", "", raw)
+        raw = re.sub(r"(?i)<li\b[^>]*>", "\n- ", raw)
+        raw = re.sub(r"(?i)<(br|/p|/div|/li|/tr|/h[1-6])\s*/?>", "\n", raw)
+        raw = re.sub(r"<[^>]+>", "", raw)
+        import html as _html
+
+        raw = _html.unescape(raw)
+    raw = raw.replace("\xa0", " ").replace("\r", "")
+    raw = re.sub(r"_{6,}.*", "", raw, flags=re.S)                      # the Teams join block starts with a long rule
+    raw = re.sub(r"(?im)^.*(microsoft teams|join the meeting|join on your computer|meeting id|passcode|need help\?|dial[\s-]in|"
+                 r"for organi[sz]ers|meeting options|learn more|privacy and security).*$", "", raw)
+    raw = re.sub(r"[ \t]+", " ", raw)
+    raw = "\n".join(ln.strip() for ln in raw.splitlines())
+    return re.sub(r"\n{3,}", "\n\n", raw).strip()
+
+
+def _recurrence(r: dict[str, Any] | None) -> str:
+    """'Weekly on Mon, Wed (every 2 weeks) until 2026-12-31' from Graph's recurrence object; '' for a one-off."""
+    if not r or not r.get("pattern"):
+        return ""
+    p, rng = r.get("pattern") or {}, r.get("range") or {}
+    kind, n = str(p.get("type") or ""), int(p.get("interval") or 1)
+    unit = {"daily": "day", "weekly": "week", "absoluteMonthly": "month", "relativeMonthly": "month",
+            "absoluteYearly": "year", "relativeYearly": "year"}.get(kind, "")
+    days = ", ".join(_DAYS.get(str(d).lower(), str(d)) for d in p.get("daysOfWeek") or [])
+    text = {"day": "Daily", "week": "Weekly", "month": "Monthly", "year": "Yearly"}.get(unit, "Recurring")
+    if days and unit in ("week", "month"):
+        text += f" on {days}"
+    if n > 1 and unit:
+        text += f" (every {n} {unit}s)"
+    if rng.get("type") == "endDate" and rng.get("endDate"):
+        text += f" until {rng['endDate']}"
+    elif rng.get("type") == "numbered" and rng.get("numberOfOccurrences"):
+        text += f", {rng['numberOfOccurrences']} times"
+    return text
+
+
+def _attendees(e: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"name": (a.get("emailAddress") or {}).get("name") or (a.get("emailAddress") or {}).get("address") or "Unknown",
+             "email": (a.get("emailAddress") or {}).get("address") or "", "type": a.get("type") or "",
+             "response": _RESP.get((a.get("status") or {}).get("response") or "none", "no response")}
+            for a in e.get("attendees") or []]
+
+
+def event_record(e: dict[str, Any]) -> dict[str, Any]:
+    """One Graph event, every field Cosmo shows. `event_id` is Microsoft's own id, so a follow-up reads this exact
+    event again (GET /me/events/{id}) instead of searching a date window for it."""
+    org = (e.get("organizer") or {}).get("emailAddress") or {}
+    om = e.get("onlineMeeting") or {}
+    body = e.get("body") or {}
+    agenda = clean_body(body.get("content") or "", body.get("contentType") or "html") or clean_body(e.get("bodyPreview") or "", "text")
+    return {
+        "ref": _ref(e.get("id", "")), "event_id": e.get("id") or "", "subject": e.get("subject") or "(no subject)",
+        "start": (e.get("start") or {}).get("dateTime"), "end": (e.get("end") or {}).get("dateTime"),
+        "tz": (e.get("start") or {}).get("timeZone") or "UTC",
+        "teams_meeting": bool(e.get("isOnlineMeeting")) and (e.get("onlineMeetingProvider") or "").lower().startswith("teams"),
+        "online": bool(e.get("isOnlineMeeting")), "provider": e.get("onlineMeetingProvider") or "",
+        "organizer": {"name": org.get("name") or org.get("address") or "Unknown", "email": org.get("address") or ""},
+        "you_organized": bool(e.get("isOrganizer")),
+        "your_response": _RESP.get((e.get("responseStatus") or {}).get("response") or "none", "no response"),
+        "attendees": _attendees(e), "join_url": om.get("joinUrl") or "", "web_link": e.get("webLink") or "",
+        "location": (e.get("location") or {}).get("displayName") or "", "booked_at": e.get("createdDateTime"),
+        "cancelled": bool(e.get("isCancelled")), "body_preview": clean_body(e.get("bodyPreview") or "", "text")[:400],
+        "agenda": agenda[:2500], "recurrence": _recurrence(e.get("recurrence")),
+        "show_as": _SHOW_AS.get(str(e.get("showAs") or "unknown"), str(e.get("showAs") or "")),
+        "importance": str(e.get("importance") or ""), "has_attachments": bool(e.get("hasAttachments")),
+    }
+
+
 def calendar_meetings(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     """Past and/or upcoming meetings from /me/calendarView with organizer, attendees and their responses."""
     perms = Perms.load(ctx.actor_id)
     start, end, label = window(args, default=str(args.get("when") or "past"))
     out: list[dict[str, Any]] = []
     if perms.need("calendar", "Meetings and attendees"):
-        q = urllib.parse.urlencode({
-            "startDateTime": _utc(start), "endDateTime": _utc(end), "$top": "100", "$orderby": "start/dateTime desc",
-            "$select": "id,subject,start,end,organizer,isOrganizer,attendees,isOnlineMeeting,onlineMeetingProvider,"
-                       "onlineMeeting,webLink,isCancelled,createdDateTime,responseStatus,location,type",
-        })
+        q = urllib.parse.urlencode({"startDateTime": _utc(start), "endDateTime": _utc(end), "$top": "100",
+                                    "$orderby": "start/dateTime desc", "$select": EVENT_SELECT})
         events = perms.pages(f"/me/calendarView?{q}", "Meetings and attendees", max_pages=int(args.get("max_pages", 5)))
         subject = str(args.get("query") or "").strip()
         person = str(args.get("person") or "").strip()
         for e in events:
             if e.get("isCancelled") and not args.get("include_cancelled"):
                 continue
-            org = (e.get("organizer") or {}).get("emailAddress") or {}
             if args.get("booked_by_others") and e.get("isOrganizer"):
                 continue
-            attendees = [{"name": (a.get("emailAddress") or {}).get("name") or (a.get("emailAddress") or {}).get("address") or "Unknown",
-                          "email": (a.get("emailAddress") or {}).get("address") or "",
-                          "type": a.get("type") or "", "response": _RESP.get((a.get("status") or {}).get("response") or "none", "no response")}
-                         for a in e.get("attendees") or []]
-            if subject and subject.lower() not in (e.get("subject") or "").lower():
+            rec = event_record(e)
+            if subject and subject.lower() not in rec["subject"].lower():
                 continue
-            if person and not _name_match(person, org.get("name", ""), org.get("address", ""),
-                                          *[a["name"] for a in attendees], *[a["email"] for a in attendees]):
+            if person and not _name_match(person, rec["organizer"]["name"], rec["organizer"]["email"],
+                                          *[a["name"] for a in rec["attendees"]], *[a["email"] for a in rec["attendees"]]):
                 continue
-            om = e.get("onlineMeeting") or {}
-            teams = bool(e.get("isOnlineMeeting")) and (e.get("onlineMeetingProvider") or "").lower().startswith("teams")
-            out.append({
-                "ref": _ref(e.get("id", "")), "subject": e.get("subject") or "(no subject)",
-                "start": (e.get("start") or {}).get("dateTime"), "end": (e.get("end") or {}).get("dateTime"),
-                "tz": (e.get("start") or {}).get("timeZone") or "UTC",
-                "teams_meeting": teams, "online": bool(e.get("isOnlineMeeting")), "provider": e.get("onlineMeetingProvider") or "",
-                "organizer": {"name": org.get("name") or org.get("address") or "Unknown", "email": org.get("address") or ""},
-                "you_organized": bool(e.get("isOrganizer")), "your_response": _RESP.get((e.get("responseStatus") or {}).get("response") or "none"),
-                "attendees": attendees, "join_url": om.get("joinUrl") or "", "web_link": e.get("webLink") or "",
-                "location": (e.get("location") or {}).get("displayName") or "", "booked_at": e.get("createdDateTime"),
-                "cancelled": bool(e.get("isCancelled")),
-            })
-        out.sort(key=lambda m: m["start"] or "", reverse=(str(args.get("when") or "past") != "upcoming"))
+            rec["agenda"] = rec["agenda"][:600]          # the list keeps a short agenda; the detail view reads it in full
+            out.append(rec)
+        out.sort(key=lambda m: m["start"] or "", reverse=(str(args.get("when") or "past") not in ("upcoming", "today")))
     # Who actually joined lives in attendance reports (OnlineMeetingArtifact.Read.All), which this app does not read.
     attendance_note = ("Attendees are the people invited and how they responded. Actual join and leave times come from "
                        "Teams attendance reports, which need the OnlineMeetingArtifact.Read.All permission. That permission isn't on your token "
@@ -212,72 +276,106 @@ def calendar_meetings(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 _LINK = re.compile(r"https://[^\s\"'<>)]+")
 
 
-def calendar_meeting_detail(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
-    """One meeting in full: times, organizer, every attendee and response, location / join link, the invite's
-    agenda text, attached and linked files, and the meeting's Teams chat (when the token can read chats).
-    Found by its reference from an earlier answer (ref), or by subject (query) around a date (start)."""
-    perms = Perms.load(ctx.actor_id)
+def _find_event(perms: Perms, args: dict[str, Any]) -> dict[str, Any] | None:
+    """The Graph event: by Microsoft's event id when known (exact), else by an earlier ref or subject around a date."""
+    eid = str(args.get("event_id") or "").strip()
+    if eid:
+        q = urllib.parse.urlencode({"$select": EVENT_SELECT})
+        return perms.graph(f"/me/events/{_ms().graph_id(eid, 'event id')}?{q}", "Meeting details")
     ref, want = str(args.get("ref") or ""), str(args.get("query") or "").strip().lower()
     if not ref and not want:
         raise ValueError("Which meeting? Name it, or ask about one from your meetings list.")
-    around = _ts(str(args.get("start") or "")) if args.get("start") else None
-    if around and not around.tzinfo:
-        around = around.replace(tzinfo=dt.timezone.utc)
     now = dt.datetime.now(dt.timezone.utc)
+    around = _ts(str(args.get("start") or "")) if args.get("start") else None
     start, end = ((around - dt.timedelta(days=1), around + dt.timedelta(days=1)) if around
                   else (now - dt.timedelta(days=30), now + dt.timedelta(days=14)))
-    if not perms.need("calendar", "Meeting details"):
-        return {"meeting": None, **perms.report()}
-    q = urllib.parse.urlencode({"startDateTime": _utc(start), "endDateTime": _utc(end), "$top": "100",
-                                "$select": "id,subject,start,end,organizer,isOrganizer,attendees,isOnlineMeeting,onlineMeetingProvider,"
-                                           "onlineMeeting,webLink,isCancelled,responseStatus,location,body,hasAttachments"})
+    q = urllib.parse.urlencode({"startDateTime": _utc(start), "endDateTime": _utc(end), "$top": "100", "$select": EVENT_SELECT})
     events = perms.pages(f"/me/calendarView?{q}", "Meeting details", max_pages=3)
     hit = next((e for e in events if ref and _ref(e.get("id", "")) == ref), None)
     if hit is None and want:
         cands = [e for e in events if want in (e.get("subject") or "").lower()]
-        cands.sort(key=lambda e: abs(((_ts((e.get("start") or {}).get("dateTime")) or now).replace(tzinfo=dt.timezone.utc) - now).total_seconds()))
+        cands.sort(key=lambda e: abs(((_ts((e.get("start") or {}).get("dateTime")) or now) - now).total_seconds()))
         hit = cands[0] if cands else None
-    if hit is None:
-        return {"meeting": None, "query": want, **perms.report()}
+    return hit
+
+
+def _related(perms: Perms, rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """An invite with no agenda: recent Teams messages and emails about the same meeting, each labelled with where it
+    came from. Only parts the live token already allows are read; nothing is requested and nothing is guessed."""
+    subj = re.sub(r"\s+", " ", rec["subject"]).strip()
+    org = (rec["organizer"].get("email") or "").lower()
+    if not subj or subj == "(no subject)":
+        return []
+    out: list[dict[str, Any]] = []
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=14)
+    if perms.has("chats") and perms.has("chat_messages"):
+        scanned: list[untrusted.Untrusted] = []
+        for ch in _list_chats(perms, since, 30):
+            if subj.lower() not in (ch.get("topic") or "").lower():
+                continue
+            for m in _chat_messages(perms, ch["id"], since)[:5]:
+                it = _item(m, ch.get("topic") or "Teams chat", "chat", ch.get("webUrl") or "", scanned)
+                out.append({"source": "Teams", "from": it["from"], "when": it["when"], "text": it["snippet"], "link": it.get("web_url") or ""})
+            break
+    if perms.has("mail"):
+        safe = subj.replace('"', " ").replace("\\", " ")[:120]
+        q = urllib.parse.urlencode({"$search": f'"{safe}"', "$top": "10",
+                                    "$select": "subject,from,receivedDateTime,bodyPreview,webLink"})
+        for m in (perms.graph(f"/me/messages?{q}", "Related emails") or {}).get("value", []):
+            sender = ((m.get("from") or {}).get("emailAddress") or {})
+            if subj.lower() not in (m.get("subject") or "").lower() and (sender.get("address") or "").lower() != org:
+                continue
+            text = untrusted.scan(clean_body(m.get("bodyPreview") or "", "text"), "mail:preview")
+            out.append({"source": "Outlook email", "from": sender.get("name") or sender.get("address") or "",
+                        "when": m.get("receivedDateTime") or "", "text": (m.get("subject") or "") + (f": {text.text[:200]}" if text.text else ""),
+                        "link": m.get("webLink") or ""})
+            if sum(1 for x in out if x["source"] == "Outlook email") >= 3:
+                break
+    return out[:8]
+
+
+def calendar_meeting_detail(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """One meeting in full: times, status, recurrence, organizer, every attendee and response, location / join link,
+    the invite's agenda as plain text, attached and linked files, and the meeting's Teams chat (when the token can read
+    chats). Found by Microsoft's event id (exact), its ref from an earlier answer, or its subject around a date."""
+    perms = Perms.load(ctx.actor_id)
+    if not perms.need("calendar", "Meeting details"):
+        return {"meeting": None, **perms.report()}
+    hit = _find_event(perms, args)
+    if not hit:
+        return {"meeting": None, "query": str(args.get("query") or ""), **perms.report()}
     ms = _ms()
-    org = (hit.get("organizer") or {}).get("emailAddress") or {}
-    attendees = [{"name": (a.get("emailAddress") or {}).get("name") or (a.get("emailAddress") or {}).get("address") or "Unknown",
-                  "email": (a.get("emailAddress") or {}).get("address") or "", "type": a.get("type") or "",
-                  "response": _RESP.get((a.get("status") or {}).get("response") or "none", "no response")}
-                 for a in hit.get("attendees") or []]
-    raw = ms.html_to_text((hit.get("body") or {}).get("content", "")) if (hit.get("body") or {}).get("content") else ""
-    raw = re.sub(r"_{6,}.*", "", raw, flags=re.S)                      # drop the Teams join boiler-plate block
-    raw = re.sub(r"(?im)^.*(microsoft teams|join the meeting|meeting id|passcode|need help\?|dial in|for organi[sz]ers).*$", "", raw)
-    agenda = untrusted.scan(re.sub(r"\n{3,}", "\n\n", raw).strip(), "calendar:invite")
-    links = sorted({u.rstrip(".,") for u in _LINK.findall((hit.get("body") or {}).get("content", ""))
-                    if re.search(r"sharepoint\.com|onedrive|1drv\.ms|github\.com|gitlab", u, re.I)})[:10]
+    rec = event_record(hit)
+    agenda = untrusted.scan(rec.pop("agenda"), "calendar:invite")
+    body_html = (hit.get("body") or {}).get("content", "")
+    links = sorted({u.rstrip(".,") for u in _LINK.findall(body_html)
+                    if re.search(r"sharepoint\.com|onedrive|1drv\.ms|gitlab", u, re.I)})[:10]
     files: list[dict[str, Any]] = []
     if hit.get("hasAttachments"):
         eid = ms.graph_id(hit["id"], "event id")
         files = [{"name": a.get("name") or "attachment", "type": (a.get("contentType") or "").split("/")[-1], "size": a.get("size")}
                  for a in (perms.graph(f"/me/events/{eid}/attachments?$select=name,contentType,size", "Meeting attachments") or {}).get("value", [])]
     chat: list[dict[str, Any]] = []
-    om = hit.get("onlineMeeting") or {}
-    teams = bool(hit.get("isOnlineMeeting")) and (hit.get("onlineMeetingProvider") or "").lower().startswith("teams")
-    if teams and perms.has("chats") and perms.has("chat_messages"):
-        subj = (hit.get("subject") or "").strip().lower()
-        since = ((_ts((hit.get("start") or {}).get("dateTime")) or now).replace(tzinfo=dt.timezone.utc) - dt.timedelta(days=2))
+    if rec["teams_meeting"] and perms.has("chats") and perms.has("chat_messages"):
+        subj = rec["subject"].strip().lower()
+        since = ((_ts(rec["start"]) or dt.datetime.now(dt.timezone.utc)) - dt.timedelta(days=2))
         for ch in _list_chats(perms, since, 40):
             if ch.get("chatType") == "meeting" and (ch.get("topic") or "").strip().lower() == subj:
                 scanned: list[untrusted.Untrusted] = []
                 chat = [_item(m, ch.get("topic") or "Meeting chat", "meeting", ch.get("webUrl") or "", scanned)
                         for m in _chat_messages(perms, ch["id"], since)][:15]
                 break
-    meeting = {"ref": _ref(hit.get("id", "")), "subject": hit.get("subject") or "(no subject)",
-               "start": (hit.get("start") or {}).get("dateTime"), "end": (hit.get("end") or {}).get("dateTime"),
-               "teams_meeting": teams, "online": bool(hit.get("isOnlineMeeting")),
-               "organizer": {"name": org.get("name") or org.get("address") or "Unknown", "email": org.get("address") or ""},
-               "you_organized": bool(hit.get("isOrganizer")),
-               "your_response": _RESP.get((hit.get("responseStatus") or {}).get("response") or "none"),
-               "attendees": attendees, "join_url": om.get("joinUrl") or "", "web_link": hit.get("webLink") or "",
-               "location": (hit.get("location") or {}).get("displayName") or "", "cancelled": bool(hit.get("isCancelled"))}
-    return {"meeting": meeting, "agenda": agenda.text[:2500], "agenda_flags": agenda.flags, "attachments": files, "links": links,
-            "chat": chat, **perms.report()}
+    related = _related(perms, rec) if not agenda.text and not chat else []
+    return {"meeting": rec, "agenda": agenda.text[:2500], "agenda_flags": agenda.flags, "attachments": files, "links": links,
+            "chat": chat, "related": related, **perms.report()}
+
+
+def calendar_get_meeting_details(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """The complete record of one meeting, read by Microsoft's event id (GET /me/events/{event_id})."""
+    eid = str(args.get("event_id") or "").strip()
+    if not eid:
+        raise ValueError("Which meeting? Ask about one from your meetings list first.")
+    return calendar_meeting_detail(ctx, {"event_id": eid})
 
 
 # ---------------------------------------------------------------- Teams: chats, channels, messages, mentions
@@ -335,7 +433,7 @@ def _item(m: dict[str, Any], where: str, kind: str, link: str, scanned: list[unt
         text = f"[{', '.join(x for x in atts if x) or 'attachment'}]" if atts else "[no text: image, reaction or card]"
     u = untrusted.scan(text, f"teams:{kind}")
     scanned.append(u)
-    return {"ref": _ref(m.get("id", ""), where), "from": who, "from_id": who_id, "where": where, "kind": kind,
+    return {"ref": _ref(m.get("id", ""), where), "chat_id": m.get("chatId") or "", "from": who, "from_id": who_id, "where": where, "kind": kind,
             "when": m.get("createdDateTime"), "snippet": u.text[:400], "flags": u.flags,
             "web_url": m.get("webUrl") or link, "importance": m.get("importance") or "normal"}
 
@@ -469,6 +567,7 @@ TOOL_CAPS: dict[str, list[tuple[str, str]]] = {
     "calendar.meetings": [("calendar", "Meetings and attendees")],
     "calendar.bookings": [("calendar", "Meetings booked with you")],
     "calendar.meeting_detail": [("calendar", "Meeting details")],
+    "calendar.get_meeting_details": [("calendar", "Meeting details")],
     "teams.mentions": [("chats", "Chat list"), ("chat_messages", "@mentions in chats"), ("channel_messages", "@mentions in channels")],
     "teams.messages": [("chats", "Chat list"), ("chat_messages", "Chat messages"), ("channel_messages", "Channel messages")],
     "teams.activity": [("chats", "Chat list"), ("chat_messages", "Chat messages"), ("channel_messages", "Channel messages")],
