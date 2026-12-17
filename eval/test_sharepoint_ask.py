@@ -183,5 +183,11 @@ d = policy.decide("what does the COS document say about power?", session_state.e
 check("Cosmo model path routes the same question to SharePoint", d["calls"] and d["calls"][0][0] == "sharepoint.ask")
 check("searches ran against SharePoint / OneDrive files", any("COS" in s for s in SEARCHES))
 
+from backend.aios import sharepoint_ask as _spa  # noqa: E402
+check("recent work lists my recent files, not a search for 'work recently'",
+      _spa.wants_recent("What documents did I work on recently in SharePoint?") and _spa.wants_recent("which files did I edit this week"))
+check("a topic question with 'latest' still searches", not _spa.wants_recent("what does the latest ICD say about power")
+      and not _spa.wants_recent("recent PDFs about thermal"))
+
 print(f"\n{len(PASS)}/{len(PASS) + len(FAIL)} passed")
 sys.exit(1 if FAIL else 0)

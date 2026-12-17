@@ -370,6 +370,7 @@ export interface GateApproval {
   expires_in: number;
   diff?: string;
   diff_hash?: string;
+  editable?: Record<string, string>;
   result?: Record<string, unknown>;
 }
 
@@ -381,6 +382,40 @@ export interface OsAction {
   summary: string;
   approval?: GateApproval | null;
   draft?: Record<string, unknown> | null;
+}
+
+export type StudioType = "docs" | "slides" | "dashboard" | "web";
+
+export interface StudioSpec {
+  title: string;
+  sections?: { heading: string; body: string }[];
+  slides?: { title: string; bullets: string[] }[];
+  tiles?: { label: string; value: string | number }[];
+  table?: { columns: string[]; rows: (string | number)[][] };
+  blocks?: { kind: "heading" | "text" | "list" | "table"; text?: string; items?: string[] }[];
+}
+
+export interface StudioArtifact {
+  artifact_id: string;
+  type: StudioType;
+  title: string;
+  version: number;
+  current_version: number;
+  spec: StudioSpec;
+  changes: { op: string; path: string; value?: unknown }[];
+  author: string;
+  note: string;
+  versions: { version: number; author: string; note: string; created_at: string }[];
+  updated_at: string;
+}
+
+export interface TurnEnvelopeOut {
+  thread_id?: string;
+  modalities_in: string[];
+  target_language?: string;
+  studio_artifact?: { type: StudioType; artifact_id: string; version: number; title: string } | null;
+  delegated_subtasks: { agent: string; task: string; status: string }[];
+  pending_approval?: { approval_id: string; tool: string; title: string; steps: string[] } | null;
 }
 
 export interface AskResponse {
@@ -398,6 +433,9 @@ export interface AskResponse {
   sources: string[];
   source_cards?: SourceCardRef[];
   artifact?: ArtifactSpec | null;
+  studio_artifact?: StudioArtifact | null;
+  envelope?: TurnEnvelopeOut;
+  translation?: { language: string; status: "translated" | "unavailable" | "not_needed"; from?: string };
   draft?: DraftActionCard;
   workflow?: WorkflowRecord;
   mode: string;

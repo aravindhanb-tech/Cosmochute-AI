@@ -22,7 +22,7 @@
  Next.js (Amplify) ── /api/chat ──► API (local: server.py · AWS: API Gateway → Lambda api_handler)
                                      │
              ┌───────────────────────┴───────────────────────────┐
-             │ 1. Intent router (aios/router.py)                 │
+             │ 1. Intent router (aios/router/__init__.py)                 │
              │    small talk → reply, 0 tools                    │
              │    document question → Hybrid RAG                 │
              │    live lookup / action → agent + live tools      │
@@ -73,7 +73,7 @@
 
 | Layer | Files | Tests |
 |---|---|---|
-| Intent-first router | `backend/aios/router.py` (used by `server._handle_chat`), `conversation.py`, Teams topic search in `agent.py` / `m365_tools.py` | `eval/test_aios.py` |
+| Intent-first router | `backend/aios/router/__init__.py` (used by `server._handle_chat`), `conversation.py`, Teams topic search in `agent.py` / `m365_tools.py` | `eval/test_aios.py` |
 | Hybrid RAG | `backend/aios/rag/chunker.py`, `retrieve.py`, `answer.py`; `index.upsert_document` and `index.search` use them | `eval/test_rag.py` |
 | Procedural memory | `backend/aios/procedural_memory/` (`traces`, `synth`, `graph`, `recall`, `ops`, `targets`, `scrub`, `store`); hooked into `agent.run` via `Run.recorder` | `eval/test_memory.py` |
 | Digital thread | `ontology.change_feed`, `ontology.background_check`, `aios_change_events`; a "Heads-up" line in chat answers; `/api/aios/impact/feed`, `/api/aios/impact/check`; the EventBridge critic with `detail.check = "digital_thread"` | `eval/test_aios.py` |
@@ -101,3 +101,63 @@ For the live golden set, set `COSMO_EVAL_TOKEN` and run `python eval/run_golden.
 - `COSMO_PROCEDURE_TTL_DAYS`: default 90.
 - `COSMO_RERANK_MODEL`: a Bedrock rerank model ARN, used for general-class data only.
 - `COSMO_PDF_MAX_PAGES`: default 80.
+
+## 5. Phase 1: LangGraph kernel and semantic model router
+
+| Part | Where | What it does |
+|---|---|---|
+| Shared state | `backend/aios/kernel/state.py` | `SharedGraphState`: active source, user identity (label only), last tool payload, active entity ids, retrieved documents, studio artifact id, pending action |
+| Checkpoints | `backend/aios/kernel/checkpointer.py` | Postgres (`AURORA_PG_DSN` / `COSMO_CHECKPOINT_DSN`) when reachable, else `state/kernel_checkpoints.db` (SQLite) |
+| Supervisor | `backend/aios/kernel/supervisor.py` | Per turn: **continue** (short follow-up stays on the active source and re-reads `last_tool_payload`), **switch** (a named app or document takes over at once), **fresh** |
+| Sub-graphs | `backend/aios/kernel/subgraphs/` | `m365_teams`, `sharepoint_rag`, `git_engineering`, `waypoint_ops`, `studio_builder` (Phase 4 stub) |
+| Human review | `backend/aios/kernel/review.py` | Every staged external change pauses at `interrupt()` (thread `review:<approval id>`); Approve & Commit resumes it only after Inspect Diff, with the idempotency key and reviewed diff hash |
+| Policy classifier | `backend/aios/router/policy_classifier.py` | Public / Internal / Confidential / Restricted from document classes, export-control markers and pasted credentials; unknown = Restricted |
+| Semantic router | `backend/aios/router/semantic_router.py` | Restricted -> self-hosted model on our network only (never cloud); general -> Bedrock light / standard / heavy by complexity, latency budget and cost cap |
+
+Chat (`router.handle`) runs every signed-in turn through the supervisor; `COSMO_KERNEL=off` answers without it.
+Tests: `eval/test_kernel.py`.
+
+## 6. Phase 2: Code Mode over MCP, host-side credential proxy
+
+| Part | Where | What it does |
+|---|---|---|
+| Typed SDK | `backend/aios/codemode/sdk_generator.py` | Compiles the connected tools (the registry the MCP server lists) into one-line TypeScript stubs per tool, grouped by connector (`ms.teams`, `docs.sharepoint`, `git.github`, `git.gitlab`, `waypoint`, and any new prefix such as `siemens`); only tools the person can use, only the sub-agent's own connectors |
+| Sandbox | `backend/aios/codemode/sandbox_runner.py` | Node (one V8 isolate per run) with `--permission` and no `--allow-*` flags: no files, processes, workers or network; empty environment; script compiled in a `vm` context with no `process`/`require`/`fetch` and string code generation off; heap cap, timeout, call and output caps; Linux CPU/file limits |
+| Credential proxy | `backend/aios/codemode/mcp_credential_proxy.py` | Runs every call on the host with the person's delegated access (fail closed, missing access named); READ/DRAFT return to the script with credential-looking fields removed; WRITE is staged only, the script is stopped, and the change pauses at the review `interrupt()` |
+| Wiring | `kernel/subgraphs/_domain.py`, `kernel/supervisor.py`, `router` | `git_engineering`, `sharepoint_rag`, `waypoint_ops` run turns with 2+ calls as one script; a question naming several sources ("cross") reads them all in one turn. Answers and Sources are rendered from the host's record of what was actually read |
+
+Settings: `COSMO_CODEMODE=on|off`, `COSMO_NODE_PATH` (default: `node` on PATH; Node 25+ required). Tests: `eval/test_codemode.py`.
+
+## 7. Phase 3: Connected Context + dual-engine memory
+
+| Part | Where | What it does |
+|---|---|---|
+| Store | `backend/aios/memory/store.py` | Aurora PostgreSQL + pgvector (`vector(256)`, cosine) when `COSMO_MEMORY_DSN` / `AURORA_PG_DSN` is reachable, else `state/living_memory.db`; a separate database from procedural memory |
+| Connected Context | `memory/connected_context.py` | Pointers (no content) to people, chats, meetings, documents, issues/PRs, WayPoint items, recorded from the person's own reads; visible to the owner or explicitly shared groups, and only while they can still use the tool that read it |
+| Living Memory | `memory/living_memory.py` | Preferences, style, relationships, facts per person or team; one current value per slot, older ones `superseded_by` with a `supersedes` edge; repeats raise confidence |
+| Consolidator | `memory/consolidator.py` | After each turn, off the request path (in-process queue in dev; SQS / EventBridge + `lambda_handler` in production); learns only from the person's words; never writes procedural memory |
+| Quartermaster | `memory/quartermaster.py` | Before the supervisor: a token-budgeted packet (verified procedure for the sub-graph, current facts, visible pointers) for the model prompt and trace; never Sources |
+
+Tests: `eval/test_living_memory.py`.
+
+## 8. Phase 4: turn protocol, Studio, Teams cards, personalization
+
+| Part | Where | What it does |
+|---|---|---|
+| Turn envelope | `backend/aios/protocol/envelope.py` | One request/response shape: Entra identity, modalities (text, mic transcript, images, files), `target_language`, `studio_artifact` (type, id, versioned patch), `delegated_subtasks`, `pending_approval`. Audio in or out is refused; agents may post only for the signed-in person. Legacy chat bodies still work. |
+| Studio | `backend/aios/studio/`, `kernel/subgraphs/studio_builder.py` | Docs, Slides, Dashboards and Web previews built only from live tool results (or what the conversation already read), edited by chat or in the pane as JSON-Patch versions with diffs; export MD / HTML / CSV / JSON; owner-only. |
+| Studio pane | `frontend/src/components/StudioPane.tsx` | Side-by-side workspace: preview, version picker, changes, inline edit, export. Nothing added to the sidebar. |
+| Teams cards | `backend/aios/protocol/teams_cards.py`, `teams/manifest.template.json`, `scripts/package_teams_app.py` | Adaptive Cards 1.5 (Universal Actions) for approvals (Inspect Diff, then Approve & Commit), Studio summaries and notifications. `refresh.userIds` = the requester only; every invoke re-checks the caller's Entra object id; `/api/teams/invoke` accepts only Bot Framework-signed requests. |
+| Personalization | `backend/aios/protocol/personalize.py` | Language from this message, then Living Memory ("reply in German"), then the Entra profile's preferredLanguage; translation on the router's light tier (Restricted text only on our own model); citations must survive or the original is kept. |
+
+Tests: `eval/test_studio_protocol.py`.
+
+## 9. Phase 5: self-improving loop
+
+| Part | Where | What it does |
+|---|---|---|
+| Edit before approving | `gate.revise`, `/api/aios/approvals/revise`, review card "Edit" | The requester edits the wording (title, body, …) of a staged change; it is previewed again and must be reviewed again. |
+| Fast loop | `backend/aios/improvement/fast_loop.py` | Captures edits to staged changes, Studio edits, and Code Mode recoveries (async queue; SQS / EventBridge in production). Style and format go to the person's Living Memory via `consolidator.learn`; recovery patterns become `pending_review` candidate skills that only `promote(..., confirm=True)` turns into a team skill. Procedural memory is never written. |
+| Deep loop | `backend/aios/improvement/trajectory_exporter.py` | Records verified routing decisions, agent handoffs, successful Code Mode scripts and approved changes; exports SFT + RLVR JSONL after deterministic scrubbing (`improvement/scrub.py`) and drops any trajectory a leak detector still flags. People are pseudonymized per export. |
+
+Tests: `eval/test_improvement.py`.

@@ -141,5 +141,37 @@ d = policy.decide("tell me about the second one", state(), ["waypoint.requiremen
 check("Cosmo model path: 'the second one' opens the item from the current app",
       d["calls"] and d["calls"][0][0] == "waypoint.requirement")
 
+# ---------------------------------------------------------------- short follow-ups stay on the app in use
+capabilities._microsoft = lambda a: {"teams.chats", "teams.messages", "teams.mentions", "calendar.meetings", "sharepoint.ask",
+                                     "sharepoint.brief"}
+capabilities._CACHE.clear()
+stub("sharepoint.ask", lambda a: {"question": a.get("question", ""), "query": "cos power", "list": False, "status": "answered",
+                                  "document": {"name": "EX-COS-001 Concept of Operations.pdf", "web_url": "", "cite": "m365:d:i1",
+                                               "location": "Example site", "type": "PDF"}, "matched": True, "focus": ["power"],
+                                  "points": [{"n": 1, "text": "The lander runs on solar power by day.", "section": "Page 1"}],
+                                  "citations": [], "files": [], "unreadable": []})
+stub("index.answer", lambda a: {"ok": False, "answer": "", "citations": [], "dropped": [], "context_tokens": 0, "hits": []})
+stub("sharepoint.brief", lambda a: {"document": {}, "points": [], "citations": []})
+DOCS = ("sharepoint.ask", "sharepoint.brief", "index.answer", "documents.open_file")
+SID = "conv-brief"
+b1, k1 = chat("who messaged me in teams?")
+check("brief turn 1: Teams answer", k1 and all(t == "teams.messages" for t, _ in k1) and "Riley Example" in b1["answer"])
+for word in ("briefly", "summarize", "give me a short summary", "in short?", "tl;dr"):
+    b2, k2 = chat(word)
+    check(f"brief turn 2 '{word}': stays on Teams, no SharePoint or document lookup",
+          [t for t, _ in k2] == ["teams.messages"] and not any(t in DOCS for t, _ in k2) and "Riley Example" in b2["answer"]
+          and b2["answer"].startswith("**In short:**") and not b2.get("sources") and "gate" not in b2["answer"].lower()
+          and "Which one do you mean" not in b2["answer"] and state().get("active_source") == "teams")
+d = policy.decide("briefly", state(), ["teams.messages", "sharepoint.ask", "index.answer"], "all")
+check("brief, Cosmo model path: stays on Teams", [c[0] for c in d["calls"]] == ["teams.messages"])
+b3, k3 = chat("what does the COS pdf in SharePoint say about power?")
+check("brief turn 3: naming SharePoint switches cleanly to the document", [t for t, _ in k3] == ["sharepoint.ask"]
+      and "solar power" in b3["answer"] and "Riley" not in b3["answer"] and state().get("active_source") == "documents")
+b4, k4 = chat("what about in waypoint?")
+check("brief turn 4: naming WayPoint switches cleanly", [t for t, _ in k4] == ["waypoint.recent"] and "Riley" not in b4["answer"])
+b5, k5 = chat("briefly")
+check("brief turn 5: 'briefly' now stays on WayPoint", [t for t, _ in k5] == ["waypoint.recent"] and b5["answer"].startswith("**In short:**")
+      and "EX-PWR-004" in b5["answer"])
+
 print(f"\n{len(PASS)}/{len(PASS) + len(FAIL)} passed")
 sys.exit(1 if FAIL else 0)

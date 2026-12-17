@@ -55,6 +55,7 @@ class Principal:
     display_name: str = ""
     job_title: str = ""
     department: str = ""
+    preferred_language: str = ""      # the Entra profile's preferredLanguage (e.g. de-DE), when set
     app_roles: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
     group_source: str = "none"          # claim | graph | unavailable | none
@@ -121,7 +122,7 @@ def _graph_profile(actor_id: str, session: dict[str, Any]) -> dict[str, Any]:
         return hit[1]
     prof: dict[str, Any] = {}
     try:
-        prof = ms_oauth.graph(actor_id, "GET", "/me?$select=id,userPrincipalName,mail,displayName,jobTitle,department")
+        prof = ms_oauth.graph(actor_id, "GET", "/me?$select=id,userPrincipalName,mail,displayName,jobTitle,department,preferredLanguage")
     except Exception:
         prof = {}
     groups: list[str] = list(session.get("entra_groups") or [])
@@ -175,7 +176,7 @@ def principal_from_claims(actor_id: str, *, oid: str, tenant_id: str, upn: str, 
     return Principal(actor_id=actor_id, oid=oid, tenant_id=tenant_id or "", upn=upn,
                      mail=str(profile.get("mail") or "").strip().lower(),
                      display_name=str(profile.get("displayName") or ""), job_title=str(profile.get("jobTitle") or ""),
-                     department=str(profile.get("department") or ""), app_roles=tuple(app_roles or ()),
+                     department=str(profile.get("department") or ""), preferred_language=str(profile.get("preferredLanguage") or "")[:20], app_roles=tuple(app_roles or ()),
                      groups=tuple(groups or ()), group_source=group_source, tiers=tiers, tier_source=tier_source,
                      extra_ids=extra_ids)
 

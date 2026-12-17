@@ -196,7 +196,10 @@ _SCOPE = {"teams": ("teams.", "calendar."), "calendar": ("calendar.",), "github"
 def decide(q: str, state: dict[str, Any] | None, usable: list[str], scope: str = "all") -> dict[str, Any]:
     from backend.aios import agent
 
-    ns = agent.github_steps(q, scope, state) or agent.notify_steps(q, scope) or agent.context_steps(q, state, scope) or (
+    from backend.aios import session_state as _ss
+
+    cond = agent.context_steps(q, state, scope) if state and _ss.is_condense(q) else []
+    ns = cond or agent.github_steps(q, scope, state) or agent.notify_steps(q, scope) or agent.context_steps(q, state, scope) or (
         [] if agent.file_steps(q, state) else agent.sharepoint_steps(q, scope))
     if ns:
         return {"calls": [(st.tool, st.args) for st in ns if st.tool in usable], "chosen": [st.tool for st in ns],
@@ -225,6 +228,13 @@ def decide(q: str, state: dict[str, Any] | None, usable: list[str], scope: str =
         steps = [st for st in agent.plan(q, scope)[0] if st.tool in usable]
         if steps:
             return {"calls": [(st.tool, st.args) for st in steps][:6], "chosen": [st.tool for st in steps], "unavailable": [],
+                    "probs": {k: round(v, 3) for k, v in sorted(probs.items(), key=lambda kv: -kv[1])[:4]}, "planner_assist": True}
+    if chosen != ["none"]:
+        # same app, different tool (e.g. "who messaged me" -> mentions instead of messages): the exact planner wins
+        planned = [st for st in agent.plan(q, scope)[0] if st.tool in usable]
+        fam_of = lambda t: t.split(".")[0]  # noqa: E731
+        if planned and {fam_of(c) for c in chosen} == {fam_of(st.tool) for st in planned} and set(chosen) != {st.tool for st in planned}:
+            return {"calls": [(st.tool, st.args) for st in planned][:6], "chosen": [st.tool for st in planned], "unavailable": [],
                     "probs": {k: round(v, 3) for k, v in sorted(probs.items(), key=lambda kv: -kv[1])[:4]}, "planner_assist": True}
     calls, unavailable = [], []
     follow_tools = {"calendar.meeting_detail", "github.pr_inspect", "github.diagnose", "waypoint.requirement", "gitlab.mr_inspect"}

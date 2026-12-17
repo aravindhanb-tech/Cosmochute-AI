@@ -8,7 +8,8 @@ from backend.connectors import github_client, m365_client, mcp_server, ms_graph,
 from backend.core import actions, auth, auth_policy, automations, bedrock_reasoner, benchmarks, briefing, chats, document_inspector, dual_memory, memorable_engine, planner_harness, policy_gate, store, tools
 from backend.core.config import DOCS_DIR, ROOT_DIR, get_config
 from backend.aios import chat as aios_chat
-from backend.aios import gate as aios_gate, index as aios_index, ontology as aios_ontology, identity as aios_identity, skills as aios_skills, agent as aios_agent, status as aios_status
+from backend.aios import gate as aios_gate
+from backend.aios import kernel as aios_kernel, index as aios_index, ontology as aios_ontology, identity as aios_identity, skills as aios_skills, agent as aios_agent, status as aios_status
 
 
 def _aios_sync(body: dict) -> dict:
@@ -125,6 +126,49 @@ def _waypoint_signin(b: dict) -> dict:
         return {"ok": True, **waypoint_session.sign_in(b["user"], str(b.get("email") or ""), str(b.get("password") or ""))}
     except (ValueError, PermissionError, ConnectionError) as e:
         return {"ok": False, "connected": False, "error": str(e)}
+
+
+def _studio(b: dict, op: str) -> dict:
+    """Studio artifacts of the signed-in person only."""
+    import base64 as _b64
+
+    from backend.aios import studio
+
+    p = aios_identity.resolve_principal(b["user"])
+    aid = str(b.get("artifact_id") or "")
+    try:
+        if op == "list":
+            return {"artifacts": studio.mine(p)}
+        if op == "get":
+            return studio.get(p, aid, int(b["version"]) if b.get("version") else None)
+        if op == "diff":
+            return {"changes": studio.version_diff(p, aid, int(b["from"]), int(b["to"]))}
+        if op == "patch":
+            return studio.patch(p, aid, list(b.get("patch") or []), base_version=int(b.get("base_version") or 0) or None,
+                                author="human", note=str(b.get("note") or "Edited in Studio")[:120])
+        if op == "export":
+            name, mime, data = studio.export(p, aid, str(b.get("format") or "md"), int(b["version"]) if b.get("version") else None)
+            return {"filename": name, "mime": mime, "data": _b64.b64encode(data).decode()}
+        if op == "card":
+            from backend.aios.protocol import teams_cards
+
+            return {"card": teams_cards.studio_card(studio.get(p, aid))}
+    except (studio.StudioError, ValueError, KeyError) as e:
+        return {"error": str(e).strip("'")}
+    return {"error": "unknown studio request"}
+
+
+def _approval_card(b: dict) -> dict:
+    """The Teams card for one of the signed-in person's staged changes."""
+    from backend.aios import gate as _g
+    from backend.aios.protocol import teams_cards
+
+    p = aios_identity.resolve_principal(b["user"])
+    row = _g._row(str(b.get("approval_id") or ""))
+    if row["principal_oid"] != p.oid:
+        raise PermissionError("That change belongs to someone else.")
+    return {"card": teams_cards.approval_card(_g._public(row), p.oid, stage="review" if row["status"] == "staged" else "inspected"
+                                              if row["status"] == "inspected" else "done", result=row["status"].title())}
 
 
 def _documents_upload(b: dict) -> dict:
@@ -425,9 +469,17 @@ ROUTES_POST = {
     # ---- Company AI OS: READ/DRAFT/WRITE gate, two-step approvals, ontology, index, skills
     "/api/aios/invoke": lambda b: aios_gate.invoke(b["user"], str(b.get("tool", "")), b.get("args") or {}, provenance="user_intent"),
     "/api/aios/approvals/inspect": lambda b: aios_gate.inspect(b["user"], _screen(b, "approval_id")),
-    "/api/aios/approvals/approve": lambda b: aios_gate.approve_and_commit(
+    "/api/aios/approvals/approve": lambda b: aios_kernel.approve(
         b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", ""))),
-    "/api/aios/approvals/reject": lambda b: aios_gate.reject(b["user"], str(b.get("approval_id", ""))),
+    "/api/aios/approvals/reject": lambda b: aios_kernel.reject(b["user"], str(b.get("approval_id", ""))),
+    "/api/aios/approvals/card": lambda b: _approval_card(b),
+    "/api/aios/approvals/revise": lambda b: aios_gate.revise(b["user"], _screen(b, "approval_id"), dict(b.get("edits") or {})),
+    "/api/studio/list": lambda b: _studio(b, "list"),
+    "/api/studio/get": lambda b: _studio(b, "get"),
+    "/api/studio/diff": lambda b: _studio(b, "diff"),
+    "/api/studio/patch": lambda b: _studio(b, "patch"),
+    "/api/studio/export": lambda b: _studio(b, "export"),
+    "/api/studio/card": lambda b: _studio(b, "card"),
     "/api/aios/memory/consent": lambda b: _memory_consent(b["user"], str(b.get("mode", ""))),
     "/api/aios/voice/transcribe": lambda b: _transcribe(b),
     "/api/aios/bus/dispatch": lambda b: _bus_dispatch(b),
@@ -550,6 +602,17 @@ class Handler(BaseHTTPRequestHandler):
             from backend.aios import notifications as aios_notifications
 
             return self._run(lambda r: aios_notifications.from_gitlab_webhook(self.headers, r), raw)
+        if path == "/api/teams/invoke":
+            # Teams Universal Actions: only Bot Framework-signed requests for our bot; the person is re-checked per change
+            from backend.aios.protocol import teams_cards
+
+            try:
+                teams_cards.verify_bot_request(self.headers.get("Authorization", ""))
+            except PermissionError as e:
+                return self.send(401, {"error": str(e)})
+            activity = json.loads(raw or b"{}")
+            oid = str(((activity.get("from") or {}).get("aadObjectId")) or "")
+            return self._run(lambda a: teams_cards.handle_invoke(a, oid), activity)
         if path == "/webhooks/teams/actions":
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)

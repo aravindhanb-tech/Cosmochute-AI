@@ -5,6 +5,7 @@ import { githubEmptyText, pullBadge, runBadge } from "@/lib/github";
 import type {
   ApprovalDoc,
   ArtifactSpec,
+  StudioArtifact,
   AskResponse,
   CalendarMeeting,
   ChatAttachment,
@@ -40,6 +41,7 @@ import {
   ToolAppIcon,
 } from "./AppIcons";
 import { ArtifactInspectorPane } from "./ArtifactInspectorPane";
+import { StudioPane } from "./StudioPane";
 import { DocumentInspectorPane } from "./DocumentInspectorPane";
 import { ActionReviewCard } from "./ActionReviewCard";
 import { MicButton, useVoiceInput } from "./VoiceControls";
@@ -216,6 +218,7 @@ export function AskAndPlanConsole({
   const [docData, setDocData] = useState<DocumentInspectResult | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState<ArtifactSpec | null>(null);
+  const [studioArt, setStudioArt] = useState<StudioArtifact | null>(null);
   const [splitToolId, setSplitToolId] = useState<string | null>(null);
   const [splitSecondToolId, setSplitSecondToolId] = useState<string | null>(null);
   const [draggingToolId, setDraggingToolId] = useState<string | null>(null);
@@ -1050,7 +1053,26 @@ export function AskAndPlanConsole({
           </div>
         )}
 
+        {res.translation?.status === "unavailable" && (
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>Translation isn&apos;t available right now, so this is in the original language.</div>
+        )}
+
         {res.os_action && res.os_action.tier !== "READ" && <ActionReviewCard action={res.os_action} />}
+
+        {res.studio_artifact && (
+          <div className="artifact-launch-card">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{res.studio_artifact.title}</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                {({ docs: "Doc", slides: "Slides", dashboard: "Dashboard", web: "Web preview" } as Record<string, string>)[res.studio_artifact.type]}
+                {" · "}version {res.studio_artifact.version}
+              </div>
+            </div>
+            <button type="button" className="btn" style={{ fontSize: 12, flexShrink: 0 }} onClick={() => setStudioArt(res.studio_artifact!)}>
+              Open in Studio
+            </button>
+          </div>
+        )}
 
         {res.artifact && (
           <div className="artifact-launch-card">
@@ -1154,10 +1176,12 @@ export function AskAndPlanConsole({
         conversation_id: conversationId,
         history: historyFor(messages),
         attachments: activeAtts.map((a) => ({ name: a.name, mime: a.mime, size: a.size, data: a.data })),
+        studio_artifact: studioArt ? { type: studioArt.type, artifact_id: studioArt.artifact_id } : undefined,
       });
       if (res.data_mode) {
         onDataModeChange(res.data_mode);
       }
+      if (res.studio_artifact) setStudioArt(res.studio_artifact);
       const nextMsgs: ChatMessage[] = [...withUser, { who: "bot", res }];
       await onMessagesChange(nextMsgs);
       onStateChanged();
@@ -2200,6 +2224,9 @@ export function AskAndPlanConsole({
             setDocData(null);
           }}
         />
+      )}
+      {studioArt && (
+        <StudioPane userId={actor.user_id} artifact={studioArt} onChange={setStudioArt} onClose={() => setStudioArt(null)} />
       )}
       {activeArtifact && (
         <ArtifactInspectorPane

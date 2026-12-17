@@ -1,0 +1,33 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "${TEAMS_APP_VERSION}",
+  "id": "${TEAMS_APP_ID}",
+  "developer": {
+    "name": "${TEAMS_DEVELOPER_NAME}",
+    "websiteUrl": "${PUBLIC_APP_URL}",
+    "privacyUrl": "${PUBLIC_APP_URL}/privacy",
+    "termsOfUseUrl": "${PUBLIC_APP_URL}/terms"
+  },
+  "name": { "short": "Cosmo", "full": "Cosmo AI assistant" },
+  "description": {
+    "short": "Your company assistant across Teams, documents, code and WayPoint.",
+    "full": "Ask about your meetings, chats, documents, GitHub and GitLab work and WayPoint items, build Studio docs, slides and dashboards, and review staged changes with Inspect Diff and Approve & Commit."
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "accentColor": "#3B5BDB",
+  "bots": [
+    {
+      "botId": "${TEAMS_BOT_APP_ID}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false
+    }
+  ],
+  "staticTabs": [
+    { "entityId": "cosmo", "name": "Cosmo", "contentUrl": "${PUBLIC_APP_URL}/", "websiteUrl": "${PUBLIC_APP_URL}/", "scopes": ["personal"] }
+  ],
+  "permissions": ["identity"],
+  "validDomains": ["${PUBLIC_APP_HOST}"],
+  "webApplicationInfo": { "id": "${MICROSOFT_CLIENT_ID}", "resource": "api://${PUBLIC_APP_HOST}/${MICROSOFT_CLIENT_ID}" }
+}

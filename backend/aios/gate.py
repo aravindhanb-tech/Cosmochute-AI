@@ -327,7 +327,9 @@ def _public(r, with_diff: bool = False) -> dict[str, Any]:
     out = {"approval_id": r["approval_id"], "tool": r["tool"], "tier": "WRITE", "status": r["status"],
            "idem_key": r["idem_key"], "title": prev.get("title"), "target": prev.get("target"),
            "summary": prev.get("summary", []), "warnings": prev.get("warnings", []), "blocked": prev.get("blocked"),
-           "expires_in": max(0, int(r["expires_at"] - time.time())), "created_at": r["created_at"]}
+           "expires_in": max(0, int(r["expires_at"] - time.time())), "created_at": r["created_at"],
+           "editable": {k: v for k, v in json.loads(r["params_json"]).items() if k in EDITABLE and isinstance(v, str)}
+           if r["status"] in ("staged", "inspected") else {}}
     if with_diff:
         out.update(diff=prev.get("diff") or prev.get("body_preview") or "", diff_hash=r["diff_hash"],
                    cross_check=prev.get("cross_check"), impact=prev.get("impact"))
@@ -436,7 +438,57 @@ def approve_and_commit(actor_id: str, approval_id: str, idem_key: str, diff_hash
     append_audit(principal.audit_id, "aios", f"commit:{r['tool']}", approval_id, "ALLOW",
                  f"approved after inspection; diff {r['diff_hash'][:16]}; idem {r['idem_key'][:16]}")
     emit("aios", f"{r['tool']} committed after two-step approval", approval_id=approval_id)
+    try:
+        from backend.aios.improvement import trajectory_exporter
+
+        trajectory_exporter.record_approved_change(principal, _row(approval_id))
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.improvement").exception("could not record the approved change")
     return {**_public(_row(approval_id)), "result": result}
+
+
+EDITABLE = ("title", "body", "comment", "message", "text", "description", "subject", "content", "summary", "note")
+
+
+def revise(actor_id: str, approval_id: str, edits: dict[str, Any]) -> dict[str, Any]:
+    """The person edits the wording of a staged change before approving it. Only text fields can change; the change is
+    previewed again and must be inspected again (a new diff and hash), so approval always matches what was reviewed."""
+    r = _row(approval_id)
+    principal = _owned(actor_id, r)
+    if r["status"] not in ("staged", "inspected"):
+        raise _deny(principal.audit_id, r["tool"], f"This request is already {r['status']}.")
+    params = json.loads(r["params_json"])
+    edits = {k: v for k, v in (edits or {}).items() if k in EDITABLE and k in params and isinstance(v, str)}
+    if not edits:
+        raise _deny(principal.audit_id, r["tool"], "Only the wording (such as the title or text) can be edited here.")
+    if any(len(v) > 60_000 for v in edits.values()):
+        raise _deny(principal.audit_id, r["tool"], "That text is too long.")
+    before = {k: params[k] for k in edits}
+    new = {**params, **edits}
+    if new == params:
+        return _public(r, with_diff=True)
+    tool = REGISTRY[r["tool"]]
+    ctx = Ctx(actor_id, principal, untrusted.USER_INTENT)
+    preview = tool.preview(ctx, dict(new))
+    with LOCK, conn() as c:
+        c.execute("update aios_approvals set params_json = ?, preview_json = ?, diff_hash = ?, idem_key = ?, status = ?, "
+                  "inspected_at = null, inspected_hash = null where approval_id = ?",
+                  (_canon(new), json.dumps(preview, default=str), _sha([new, preview.get("diff"), preview.get("summary")]),
+                   _sha([tool.name, actor_id, new]), "blocked" if preview.get("blocked") else "staged", approval_id))
+        c.commit()
+    append_audit(principal.audit_id, "aios", f"revise:{r['tool']}", approval_id, "ALLOW", "edited before approval: " + ", ".join(sorted(edits)))
+    try:
+        from backend.aios.improvement import fast_loop
+
+        fast_loop.capture("diff_edit", principal, {"tool": r["tool"], "approval_id": approval_id, "before": before,
+                                                   "after": {k: new[k] for k in edits}})
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.improvement").exception("could not record the edit")
+    return _public(_row(approval_id), with_diff=True)
 
 
 def reject(actor_id: str, approval_id: str) -> dict[str, Any]:

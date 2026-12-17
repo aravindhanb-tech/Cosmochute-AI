@@ -31,7 +31,7 @@ the focused items. It never falls through to the document search.
 |---|---|
 | Session state + follow-ups | `backend/aios/session_state.py` |
 | Cosmo Model decision + validator | `backend/aios/slm/cosmo.py`, runtime `backend/aios/slm/runtime.py` |
-| Loop wiring | `backend/aios/router.py` (load/save state), `backend/aios/agent.py` (`_decide`, renderers) |
+| Loop wiring | `backend/aios/router/__init__.py` (load/save state), `backend/aios/agent.py` (`_decide`, renderers) |
 | Meeting details (body, agenda, attendees, files, meeting chat) | `m365_tools.calendar_meeting_detail` |
 | Usable tools from live credentials | `backend/aios/capabilities.py` |
 | GitLab connector | `backend/connectors/gitlab_client.py` |

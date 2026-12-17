@@ -322,10 +322,23 @@ def context_steps(q: str, state: dict[str, Any] | None, scope: str = "all", focu
     or "the second one" / "that one" about an item the current app just returned."""
     from backend.aios import session_state
 
+    st = state or {}
+    if session_state.is_condense(q):
+        # "briefly" / "summarize" names no app: stay on the app this conversation is on and re-read the same lookup
+        if st.get("last"):
+            per_tool = {x["tool"]: dict(x["args"]) for x in reversed(st["last"])}   # one each; the widest window wins
+            for x in st["last"]:
+                if x["tool"] in per_tool and int(x["args"].get("days") or 0) > int(per_tool[x["tool"]].get("days") or 0):
+                    per_tool[x["tool"]] = dict(x["args"])
+            return [Step(t, a, f"follow-up: the same {st.get('active_source') or 'lookup'}, in short", retry_of=t)
+                    for t, a in per_tool.items()][:3]
+        lock = session_state.doc_lock(st)
+        if lock:
+            return file_steps("summarize it", st) or []
+        return session_state.followup_steps(q, st, Step) if session_state.focus(st) else []
     sw = switch_steps(q, state, scope)
     if sw:
         return sw
-    st = state or {}
     names_app = any(re.search(rx, q or "", re.I) for rx in _SRC.values())
     if (st.get("last") and session_state._LATEST.search(q or "") and not names_app and len(re.findall(r"[\w'-]+", q)) <= 8):
         return session_state.followup_steps(q, st, Step)
@@ -467,6 +480,12 @@ def github_steps(q: str, scope: str = "all", state: dict[str, Any] | None = None
     if kind == "issue" and _GH_ISSUE_R.search(q) and not re.search(r"\b(?:diagnose|debug|investigate|why)\b", q, re.I):
         return [Step("github.issue", {"number": number, **r}, f"you asked about issue #{number}")]
     return []
+
+
+def _ss_condense(q: str) -> bool:
+    from backend.aios import session_state
+
+    return session_state.is_condense(q)
 
 
 def _focus(state: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -1416,6 +1435,7 @@ class Composer:
             n = r.get("total", len(files))
             lines = ([f"No file is titled{about[4:] if about else ' that'}, but {n} file{'s' if n != 1 else ''} in SharePoint / OneDrive "
                       f"mention it. Which one do you mean?"] if r.get("ambiguous") else
+                     [f"**Your {n} most recent file{'s' if n != 1 else ''}** in SharePoint / OneDrive, newest first"] if r.get("recent") else
                      [f"**{n} file{'s' if n != 1 else ''} in SharePoint / OneDrive**{about}"])
             lines += [f"- **{link(f)}** · {f.get('location') or 'SharePoint'}" + (f" · {self.when(f['modified'])}" if f.get("modified") else "")
                       for f in files[:10]]
@@ -1465,6 +1485,8 @@ class Composer:
 
     def render(self) -> str:
         out = "\n\n".join(self.sections)
+        if _ss_condense(self.q or "") and out:
+            out = condense(out)
         if self.missing:   # what this sign-in can't read yet, with the exact Microsoft permission it needs
             parts = []
             for m in self.missing.values():
@@ -1477,6 +1499,37 @@ class Composer:
         if self.notes:
             out += "\n\n" + "\n".join(f"_{n}_" for n in dict.fromkeys(self.notes))
         return out.strip()
+
+
+def condense(text: str, per_block: int = 3) -> str:
+    """The same answer, shorter: headings kept, at most a few items per list, each cut to one short line."""
+    out, shown, hidden = [], 0, 0
+
+    def flush() -> None:
+        nonlocal shown, hidden
+        if hidden:
+            out.append(f"- …and {hidden} more")
+        shown = hidden = 0
+
+    for line in text.splitlines():
+        if line.startswith("  "):                     # detail lines under an item
+            continue
+        if line.lstrip().startswith("- "):
+            if shown < per_block:
+                item = re.sub(r"\s+[—–-]\s+[“\"].*$", "", line)       # drop the quoted message text
+                item = re.sub(r"\s*·\s*\[open\]\([^)]*\)", "", item)
+                out.append(item if len(item) <= 160 or "](" in item else item[:157].rstrip() + "…")
+                shown += 1
+            else:
+                hidden += 1
+            continue
+        flush()
+        if line.strip():
+            out.append(line if len(line) <= 220 or "](" in line else line[:217].rstrip() + "…")   # never cut a link
+        elif out and out[-1] != "":
+            out.append("")
+    flush()
+    return "**In short:**\n" + "\n".join(out).strip()
 
 
 _RENDER = {"calendar.meetings": "meetings", "teams.mentions": "mentions", "teams.messages": "messages",
@@ -1623,6 +1676,7 @@ class Run:
     steps: list[dict[str, Any]] = field(default_factory=list)
     comp: Composer = field(default_factory=Composer)
     os_action: dict[str, Any] | None = None
+    precomputed: list[dict[str, Any]] | None = None    # Code Mode: results the sandbox script already fetched, in order
     restricted_seen: bool = False
     recorder: Any = None               # procedural-memory trace adapter (Layer 1); sees every call in order
     input_mode: str = "text"           # text | voice (voice can read and draft; writes still need an on-screen approval)
@@ -1639,11 +1693,16 @@ class Run:
         if step.tool in ("calendar.free_busy", "calendar.book_meeting") and "tz_offset_min" not in step.args \
                 and self.comp.tz_offset_min is not None:
             step.args = {**step.args, "tz_offset_min": self.comp.tz_offset_min}     # the user's local day and time
-        env = bus.new_envelope(step.tool, step.args, tier=tool.tier.value if tool else "READ", input_mode=self.input_mode)
-        rep = bus.dispatch(self.actor_id, self.principal, env, q)
-        out = rep.pop("_out", None) or {"tool": step.tool, "status": "denied" if rep["status"] == "denied" else "error",
-                                         "error": rep.get("result_summary") or "invalid request"}
-        self.envelopes.append({k: rep[k] for k in ("id", "parent_id", "from_agent", "to_agent", "tool", "status")})
+        pre = next((x for x in self.precomputed or [] if x["tool"] == step.tool and x["args"] == step.args), None)
+        if pre is not None:          # fetched inside a Code Mode script, through the same permission checks: not called twice
+            self.precomputed.remove(pre)
+            out = pre["out"]
+        else:
+            env = bus.new_envelope(step.tool, step.args, tier=tool.tier.value if tool else "READ", input_mode=self.input_mode)
+            rep = bus.dispatch(self.actor_id, self.principal, env, q)
+            out = rep.pop("_out", None) or {"tool": step.tool, "status": "denied" if rep["status"] == "denied" else "error",
+                                             "error": rep.get("result_summary") or "invalid request"}
+            self.envelopes.append({k: rep[k] for k in ("id", "parent_id", "from_agent", "to_agent", "tool", "status")})
         ms = round((time.perf_counter() - s0) * 1000, 1)
         self.steps.append({"tool": step.tool, "args": step.args, "why": step.why, "status": out.get("status"),
                            "summary": gate.summarize(out.get("result")) if out.get("status") == "ok" else
@@ -1751,8 +1810,10 @@ def _decide(q: str, scope: str, state: dict[str, Any] | None, principal: identit
 
 def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: dict[str, Any] | None = None,
               history: list[dict[str, str]] | None = None, client: Any = None, provider: Any = None,
-              tz_offset_min: int | None = None, input_mode: str = "text", scope: str = "all") -> dict[str, Any]:
-    """The OS loop with a model: no keyword routing first. Raises llm_loop.ModelError when the model can't be used."""
+              tz_offset_min: int | None = None, input_mode: str = "text", scope: str = "all",
+              context_packet: str = "") -> dict[str, Any]:
+    """The OS loop with a model: no keyword routing first. Raises llm_loop.ModelError when the model can't be used.
+    `context_packet`: the Quartermaster's background for this turn (never shown as Sources)."""
     from backend.aios import llm_loop, session_state
     from backend.aios import procedural_memory as pm
     from backend.aios.agent_skills import diagnostics, loader
@@ -1772,7 +1833,7 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
             recorder=mem.recorder if mem else None, input_mode=input_mode if input_mode in ("text", "voice") else "text")
     try:
         res = llm_loop.run(actor_id, ask, principal, r, state=state, state_view=session_state.compact(state or session_state.empty()),
-                           history=history, memory_hint=mem.injection.block if mem else "",
+                           history=history, memory_hint="\n\n".join(x for x in ((mem.injection.block if mem else ""), context_packet) if x),
                            skill_block=f"/{skill.name}\n{skill.body}" if skill else "", allowed_tools=allowed,
                            provider=provider, client=client, tz_offset_min=tz_offset_min, scope=scope)
     finally:
@@ -1845,16 +1906,24 @@ def _model_resp(text: str, t0: float, cards: list[dict[str, Any]], os_action: An
 
 
 def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None = None, client: Any = None,
-        tz_offset_min: int | None = None, input_mode: str = "text", state: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Deterministic planner (used when no model is connected, or the model failed). Returns None when nothing applies."""
+        tz_offset_min: int | None = None, input_mode: str = "text", state: dict[str, Any] | None = None,
+        planned: list[Step] | None = None, precomputed: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """Deterministic planner (used when no model is connected, or the model failed). Returns None when nothing applies.
+    `planned`: steps the kernel's supervisor already fixed for this turn; nothing else is consulted."""
     from backend.aios import chat
 
     from backend.aios import procedural_memory as pm
 
-    steps, actions = plan(q, scope)
-    gh = github_steps(q, scope, state)
-    if gh:
+    steps, actions = plan(q, scope) if not planned else (list(planned), [])
+    gh = list(planned) if planned else github_steps(q, scope, state)
+    if planned:
+        pass
+    elif gh:
         steps, actions = gh, []          # issues and reviews: the live GitHub tools, never a canned handler or documents
+    elif state and _ss_condense(q):
+        cond = context_steps(q, state, scope)
+        if cond:
+            steps, actions, gh = cond, [], cond    # a short follow-up stays on the current app; nothing else is consulted
     ctx_steps = [] if gh or actions or notify_steps(q, scope) else context_steps(q, state, scope, focus_ok=False)
     if not gh and not ctx_steps and not actions and not notify_steps(q, scope) and not file_steps(q, state):
         ctx_steps = sharepoint_steps(q, scope)   # plain focus follow-ups: _decide asks the model first
@@ -1864,7 +1933,7 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
         steps = file_steps(q, state) or steps
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
-    if steps and not actions and state:
+    if steps and not actions and state and not planned:
         from backend.aios import session_state
 
         # "who attended the thermal one": a generic list lookup loses to the item this conversation is about
@@ -1899,7 +1968,8 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
 
     run_started = _now()
     r = Run(actor_id, principal, t0, comp=Composer(q=q, tz_offset_min=tz_offset_min, me=principal.upn),
-            recorder=mem.recorder if mem else None, input_mode=input_mode if input_mode in ("text", "voice") else "text")
+            recorder=mem.recorder if mem else None, input_mode=input_mode if input_mode in ("text", "voice") else "text",
+            precomputed=list(precomputed or []))
     planner = "procedure replay" if replay else (decided_by if decided_by and decided_by != "deterministic" else "deterministic")
     model_text = None
     if llm_ready and not replay and not decision:

@@ -274,6 +274,20 @@ _NEW_TARGET = re.compile(r"\b(?:REQ-\d{3,}|[A-Z]{2,6}-[A-Z]{2,6}-\d{3,}|CRN?-\d{
                          r"mentions|messages|calendar|meetings)\b", re.I)
 
 
+_CONDENSE = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|so|and|now|then|just|please|can\s+you|could\s+you|pls)[\s,]+)*"
+    r"(?:briefly|brief(?:er)?|be\s+brief|summari[sz]e(?:\s+(?:it|that|this|them|those|these|the\s+above|all\s+(?:of\s+)?(?:it|that)))?|"
+    r"(?:give\s+(?:me\s+)?)?(?:a\s+|the\s+)?(?:short(?:er)?|quick|brief|one[-\s]line)\s+(?:summary|version|recap|overview|answer)|"
+    r"(?:a\s+)?summary|in\s+(?:short|brief|a\s+nutshell)|tl;?\s?dr|recap|key\s+points|main\s+points|the\s+gist|gist|shorter|"
+    r"short\s+version|make\s+it\s+short(?:er)?|keep\s+it\s+short|sum\s+(?:it|that|this)\s+up|in\s+a\s+few\s+(?:words|lines))"
+    r"(?:\s+(?:please|pls|thanks))?\s*[?.!]*\s*$", re.I)
+
+
+def is_condense(q: str) -> bool:
+    """"briefly" / "summarize" / "in short?": the same answer, shorter. Names no new source or item."""
+    return bool(_CONDENSE.match(q or ""))
+
+
 _LATEST = re.compile(r"\b(?:latest|newest|most\s+recent|recent\s+ones?|new\s+ones?)\b", re.I)
 
 

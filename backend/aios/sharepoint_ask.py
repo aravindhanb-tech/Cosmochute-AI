@@ -41,6 +41,18 @@ class _List:
 
 
 _LIST = _List()
+_RECENT = re.compile(r"\b(?:recent(?:ly)?|lately|latest|last\s+(?:few\s+)?(?:days?|weeks?)|this\s+week|today|"
+                     r"(?:worked|working|edited|opened|touched|changed)\s+on|i\s+(?:edited|opened|worked|changed|touched))\b", re.I)
+_RECENT_FILLER = {"work", "worked", "working", "edit", "edited", "opened", "open", "touched", "changed", "recently", "lately",
+                  "week", "today", "last", "few", "days", "day", "weeks", "been", "on"}
+
+
+def wants_recent(q: str) -> bool:
+    """'What did I work on recently?' asks for my recent files, not a search for the words 'work recently'."""
+    if not _RECENT.search(q or "") or _CONTENT.search(q or ""):
+        return False
+    words, acr = terms(q)
+    return not acr and not [w for w in words if w not in _RECENT_FILLER]
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(])")
 _EXT_LABEL = {".pdf": "PDF", ".docx": "Word", ".xlsx": "Excel"}
 
@@ -176,6 +188,17 @@ def sharepoint_ask(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     list_mode = bool(args.get("list")) or bool(_LIST.search(q))
     base = {"question": q, "query": " ".join(acr + [w for w in words if w.upper() not in acr]), "list": list_mode}
 
+    if not args.get("cite") and wants_recent(q):
+        m365, _ = _ms()
+        rows = [f for f in m365.recent_files(ctx.actor_id, top=25) if not f.get("is_folder")]
+        rows.sort(key=lambda f: f.get("modified") or "", reverse=True)
+        for f in rows:
+            f["location"] = _location(f.get("web_url") or "")
+            f.setdefault("cite", f"m365:{f.get('drive_id')}:{f.get('id')}")
+        shown = [{k: f.get(k) for k in ("name", "web_url", "cite", "location", "modified")} for f in rows[:10]]
+        append_audit(ctx.principal.audit_id, "aios", "read:sharepoint_ask", "onedrive:recent", "ALLOW", f"{len(rows)} recent file(s)")
+        return {**base, "query": "", "recent": True, "status": "listed" if rows else "not_found", "files": shown,
+                "total": len(rows), "searched": [] if rows else ["your recent files"]}
     if str(args.get("cite") or "").startswith("m365:"):           # a follow-up on the document already open
         _, d, i = str(args["cite"]).split(":", 2)
         m365, _ = _ms()
