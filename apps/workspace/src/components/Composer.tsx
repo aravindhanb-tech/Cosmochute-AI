@@ -1,6 +1,8 @@
 // Text and microphone input. Voice is input only: Cosmo never speaks or plays audio back.
 import { useEffect, useRef, useState } from "react";
+import { modKey } from "../lib/platform";
 import { useCosmo } from "../lib/store";
+import { ArrowUpIcon, MicIcon } from "./Icons";
 
 type SR = {
   lang: string;
@@ -92,24 +94,22 @@ function MicButton({ onText }: { onText: (text: string) => void }) {
     <>
       <button
         type="button"
-        className={`btn btn-icon mic${listening ? " live" : ""}`}
+        className={`round-btn mic${listening ? " live" : ""}`}
         aria-label={listening ? "Stop voice input" : "Voice input"}
         aria-pressed={listening}
         disabled={state === "transcribing"}
         onClick={() => (listening ? stopRef.current() : void start())}
         title={listening ? "Stop" : "Speak your request (microphone only)"}
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z" />
-        </svg>
+        <MicIcon />
       </button>
       {state !== "idle" && (
-        <span className="muted small" role="status">
+        <span className="muted small composer-note" role="status">
           {listening ? "Listening… click to stop" : "Transcribing…"}
         </span>
       )}
       {note && (
-        <span className="muted small" role="status">
+        <span className="muted small composer-note" role="status">
           {note}
         </span>
       )}
@@ -118,7 +118,7 @@ function MicButton({ onText }: { onText: (text: string) => void }) {
 }
 
 export function Composer() {
-  const { send, busy } = useCosmo();
+  const { send, busy, setCommandBarOpen } = useCosmo();
   const [text, setText] = useState("");
   const [via, setVia] = useState<"text" | "voice">("text");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -132,6 +132,7 @@ export function Composer() {
   }
 
   return (
+    <div className="composer-dock">
     <form
       className="composer"
       onSubmit={(e) => {
@@ -142,7 +143,7 @@ export function Composer() {
       <textarea
         ref={ref}
         aria-label="Message Cosmo"
-        placeholder="Ask Cosmo…"
+        placeholder="Ask Cosmo Assistant anything..."
         rows={1}
         value={text}
         onChange={(e) => {
@@ -156,16 +157,26 @@ export function Composer() {
           }
         }}
       />
-      <MicButton
-        onText={(t) => {
-          setText(t);
-          setVia("voice");
-          ref.current?.focus();
-        }}
-      />
-      <button className="btn btn-primary" type="submit" disabled={!text.trim() || busy}>
-        Send
-      </button>
+      <div className="composer-toolbar">
+        <div className="composer-left-tools">
+          <button type="button" className="composer-tools-pill" onClick={() => setCommandBarOpen(true)}>
+            Search · {modKey} K
+          </button>
+        </div>
+        <div className="composer-right-tools">
+          <MicButton
+            onText={(t) => {
+              setText(t);
+              setVia("voice");
+              ref.current?.focus();
+            }}
+          />
+          <button className="round-btn send-btn" type="submit" aria-label="Send" title="Send" disabled={!text.trim() || busy}>
+            <ArrowUpIcon />
+          </button>
+        </div>
+      </div>
     </form>
+    </div>
   );
 }

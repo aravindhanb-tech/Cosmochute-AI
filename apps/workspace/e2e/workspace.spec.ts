@@ -224,7 +224,8 @@ test("the session survives a reload in this tab, and signing out ends it", async
   const stored = await page.evaluate(() => sessionStorage.getItem("cosmo.workspace.session"));
   expect(stored).toBeTruthy();
   expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => /session|token/i.test(k)))).toEqual([]);
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("link", { name: "Sign in with Microsoft" })).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem("cosmo.workspace.session"))).toBeNull();
   // the old token no longer works on the server either

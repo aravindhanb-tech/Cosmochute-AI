@@ -4,6 +4,7 @@ The workspace client: Vite, React and TanStack Router, packaged as a desktop app
 
 | | |
 |---|---|
+| **Look** | The same theme, colours, font and layout as the Cosmo Assistant web UI (`frontend/`): sidebar with New chat, Assistant, Approvals, today's chats and the account menu; a slim top bar; a centred chat column; the rounded composer. Light and Dark share the web UI's saved `cosmo-theme` preference. |
 | **Layout** | Conversation on the left and a resizable **Inspector** drawer on the right. The Inspector shows any block in full, or the change under review. |
 | **Blocks** | Daily brief, Meeting Details (RSVPs, recurrence, join link, agenda or an explicit "no agenda" note, related Teams/email context), Teams, GitLab merge requests, WayPoint items, and document excerpts with their tables |
 | **ToolRunStrip** | Every answer shows which apps and tools ran, how long each took, and any missing permission |
@@ -62,3 +63,22 @@ The suite covers:
 - session reload and sign-out
 
 Set `COSMO_E2E_BROWSER=chromium` to use Playwright's own Chromium (after `npx playwright install chromium`).
+
+### Desktop window tests
+
+`npm run test:desktop` drives the real desktop window (Tauri + WebView2) over WebDriver against the same real backend: sign-in, the brief and meeting follow-up, the Inspector, document Sources, Inspect Diff then Approve & Commit exactly once, `Ctrl+K`, `Alt+Space` from a minimized window (pressed system-wide through Windows), the session kept in Windows Credential Manager across an app restart, and sign-out clearing it.
+
+Before the first run, set up once:
+- `npm run desktop:test-build`: a debug build that points at the test backend's port.
+- `cargo install tauri-driver --locked`.
+- `msedgedriver.exe`: its version must match the installed WebView2. Put it under `.tools/<folder>/` (gitignored), or set `COSMO_MSEDGEDRIVER`.
+
+## Using it next to an existing Cosmo Assistant setup
+
+The workspace is another front end for the same Cosmo backend; it doesn't replace the backend or the web UI.
+1. Keep your backend (port 8010) and web UI (port 3000) running as you do today.
+2. Add the workspace's addresses to the backend's allowed sign-in return addresses, then restart the backend:
+   `COSMO_APP_ORIGINS=http://127.0.0.1:1420,http://tauri.localhost`.
+   The Microsoft redirect URI itself doesn't change.
+3. For the browser version, run `npm run dev` here and open http://127.0.0.1:1420. It proxies `/api` to `COSMO_API_URL`, which defaults to `http://127.0.0.1:8010`.
+4. For the desktop version, run `npm run desktop` for the dev window, or `npm run desktop:build` for an installer.

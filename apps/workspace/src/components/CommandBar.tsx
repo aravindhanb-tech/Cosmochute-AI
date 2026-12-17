@@ -58,7 +58,7 @@ export function CommandBar() {
       { id: "teams", label: "Recent Teams messages", run: ask("Show my recent Teams messages") },
       { id: "mrs", label: "Open GitLab merge requests", run: ask("List open GitLab merge requests") },
       { id: "waypoint", label: "Recent WayPoint changes", run: ask("What changed recently in WayPoint?") },
-      { id: "new", label: "New conversation", run: () => (newThread(), void navigate({ to: "/" })) },
+      { id: "new", label: "New chat", run: () => (newThread(), void navigate({ to: "/" })) },
       { id: "notify", label: "Turn on notifications", run: () => void enableNotifications() },
       { id: "signout", label: "Sign out", run: () => void signOut() },
     ];

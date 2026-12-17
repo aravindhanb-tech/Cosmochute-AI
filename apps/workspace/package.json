@@ -12,7 +12,9 @@
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
     "test:e2e": "playwright test",
-    "test": "npm run typecheck && npm run test:e2e"
+    "test": "npm run typecheck && npm run test:e2e",
+    "desktop:test-build": "node -e \"process.env.VITE_COSMO_API_URL=process.env.VITE_COSMO_API_URL||'http://127.0.0.1:18012'\" && tauri build --debug --no-bundle",
+    "test:desktop": "node --test --test-concurrency=1 --test-reporter=spec desktop-e2e/"
   },
   "dependencies": {
     "@cosmo/sdk": "file:../../packages/cosmo-sdk",

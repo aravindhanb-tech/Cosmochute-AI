@@ -141,20 +141,27 @@ adapters.transcribe = lambda audio_b64, mime="audio/webm": (
     else (_ for _ in ()).throw(adapters.VoiceUnavailable("No audio was captured.")))
 
 # ---------------------------------------------------------------- a Microsoft sign-in, as the real callback leaves it
-codes = []
-with ms_oauth._LOCK:
-    ms_oauth._LOADED = True
-    for _ in range(int(os.environ.get("COSMO_LIVE_SESSIONS", "3"))):
-        msid = secrets.token_urlsafe(16)
+def new_code() -> str:
+    """A completed Microsoft sign-in, as the real callback leaves it: a sealed session plus a one-time code
+    (dated ahead so it lasts the whole test run; it still works only once)."""
+    msid, code = secrets.token_urlsafe(16), secrets.token_urlsafe(24)
+    with ms_oauth._LOCK:
+        ms_oauth._LOADED = True
         ms_oauth._SESSIONS[msid] = {
             "msid": msid, "role_id": ACTOR, "account_fp": "live-harness", "oid": OID, "entra_groups": [], "ms_email": "tester@example.test",
             "ms_name": "Live Tester", "tenant_id": "", "access_token": "synthetic", "refresh_token": "", "scopes": ["Calendars.Read"],
             "expires_at": time.time() + 3600, "signed_in_at": time.time(), "session_expires": time.time() + 3600,
         }
-        code = secrets.token_urlsafe(24)
-        # dated ahead so every code lasts the whole test run (a real code is used within seconds; each still works once)
         ms_oauth._ONE_TIME[code] = {"msid": msid, "created": time.time() + 3600}
-        codes.append(code)
+    return code
+
+
+codes = [new_code() for _ in range(int(os.environ.get("COSMO_LIVE_SESSIONS", "3")))]
+
+if os.environ.get("COSMO_LIVE_AUTO_SIGNIN") == "1":
+    # "Sign in with Microsoft" goes through the real /api/auth/microsoft/login route; Microsoft's part is simulated by
+    # redirecting straight back to the (allowlisted) app with a fresh one-time code.
+    ms_oauth.build_login_redirect = lambda return_to=None: f"{ms_oauth.return_base(return_to)}/?ms_code={new_code()}"
 
 from backend import server  # noqa: E402
 

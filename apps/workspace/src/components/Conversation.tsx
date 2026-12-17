@@ -6,6 +6,7 @@ import { ms, safeUrl } from "../lib/format";
 import { useCosmo, type Turn } from "../lib/store";
 import { BLOCK_LABEL, BlockView } from "./blocks/Blocks";
 import { Composer } from "./Composer";
+import { CosmoMark } from "./Icons";
 
 /** Which apps and tools ran for this answer: always visible, in plain words. */
 export function ToolRunStrip({ strip }: { strip: Strip }) {
@@ -64,8 +65,12 @@ function TurnView({ turn }: { turn: Turn }) {
   return (
     <article className="turn" data-turn-state={turn.state} aria-busy={turn.state === "running"}>
       <div className="you">
-        <p>{turn.message}</p>
         {turn.via === "voice" && <span className="muted small">spoken</span>}
+        <p className="msg-turn-user">{turn.message}</p>
+      </div>
+      <div className="assistant-head">
+        <CosmoMark />
+        <span>Cosmo Assistant</span>
       </div>
       <div className="cosmo">
         {turn.state === "running" && (
@@ -127,7 +132,7 @@ function TurnView({ turn }: { turn: Turn }) {
 const STARTERS = ["Summarize today's brief and pending approvals", "Show my recent Teams messages", "List open GitLab merge requests", "What changed recently in WayPoint?"];
 
 export function Conversation() {
-  const { turns, send, newThread } = useCosmo();
+  const { turns, send } = useCosmo();
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end", behavior: "smooth" }); // may return a Promise in newer browsers: never return it
@@ -135,31 +140,24 @@ export function Conversation() {
   return (
     <section className="conversation" aria-label="Conversation">
       <div className="conversation-scroll">
+        <div className="chat-column">
         {turns.length === 0 ? (
           <div className="empty">
-            <h2>What do you need?</h2>
-            <p className="muted">Ask about your meetings, Teams, GitLab, WayPoint or released documents. Changes always wait for your approval.</p>
+            <h2>Cosmo Assistant</h2>
+            <p className="muted">Ask a question across Microsoft 365, Teams, WayPoint and GitLab — or view a daily brief. Changes always wait for your approval.</p>
             <div className="starters">
               {STARTERS.map((s) => (
-                <button key={s} className="btn btn-quiet" onClick={() => void send(s)}>
+                <button key={s} className="starter-pill" onClick={() => void send(s)}>
                   {s}
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <>
-            {turns.map((t) => (
-              <TurnView key={t.id} turn={t} />
-            ))}
-            <div className="thread-actions">
-              <button className="btn btn-small btn-quiet" onClick={newThread}>
-                New conversation
-              </button>
-            </div>
-          </>
+          turns.map((t) => <TurnView key={t.id} turn={t} />)
         )}
         <div ref={end} />
+        </div>
       </div>
       <Composer />
     </section>

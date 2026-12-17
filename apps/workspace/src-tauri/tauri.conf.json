@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Cosmo Workspace",
+        "title": "Cosmo Assistant",
         "width": 1280,
         "height": 820,
         "minWidth": 720,

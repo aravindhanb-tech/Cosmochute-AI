@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CosmoApiError, type ApprovalDiffBlock } from "@cosmo/sdk";
 import { useCosmo } from "../lib/store";
+import { CloseIcon } from "./Icons";
 import { BlockView } from "./blocks/Blocks";
 
 type Step = "review" | "inspecting" | "inspected" | "committing" | "done" | "dismissed";
@@ -143,8 +144,8 @@ export function Inspector({ onClose }: { onClose: () => void }) {
     <aside className="inspector" aria-label="Inspector">
       <header className="inspector-head">
         <h2>Inspector</h2>
-        <button className="btn btn-icon btn-quiet" aria-label="Close Inspector" onClick={onClose}>
-          ×
+        <button className="icon-btn" aria-label="Close Inspector" onClick={onClose}>
+          <CloseIcon />
         </button>
       </header>
       <div className="inspector-body">
