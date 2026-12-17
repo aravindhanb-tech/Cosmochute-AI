@@ -13,3 +13,4 @@ packages/*/dist/
 apps/*/node_modules/
 apps/*/dist/
 apps/*/src-tauri/target/
+*.egg-info/

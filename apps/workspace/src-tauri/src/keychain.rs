@@ -4,12 +4,17 @@
 
 use keyring::Entry;
 
-const SERVICE: &str = "cosmo-workspace";
+const DEFAULT_SERVICE: &str = "cosmo-workspace";
+
+/// The keychain service name; COSMO_KEYCHAIN_SERVICE overrides it (tests use a throwaway name).
+fn service() -> String {
+    std::env::var("COSMO_KEYCHAIN_SERVICE").unwrap_or_else(|_| DEFAULT_SERVICE.to_string())
+}
 const PART_CHARS: usize = 1000;
 const MAX_PARTS: usize = 32;
 
 fn entry(name: &str) -> Result<Entry, String> {
-    Entry::new(SERVICE, name).map_err(|e| e.to_string())
+    Entry::new(&service(), name).map_err(|e| e.to_string())
 }
 
 fn read(name: &str) -> Result<Option<String>, String> {
@@ -70,4 +75,26 @@ pub fn keychain_set(secret: String) -> Result<(), String> {
 #[tauri::command]
 pub fn keychain_delete() -> Result<(), String> {
     clear_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Real OS keychain round-trips under a throwaway service name (removed at the end).
+    #[test]
+    fn stores_reads_and_clears_a_large_session() {
+        std::env::set_var("COSMO_KEYCHAIN_SERVICE", format!("cosmo-workspace-test-{}", std::process::id()));
+        assert_eq!(keychain_get().unwrap(), None, "starts empty");
+        // bigger than one Windows credential (2560 bytes as UTF-16): must be split and joined back exactly
+        let big: String = (0..5000).map(|i| char::from(b'a' + (i % 26) as u8)).collect::<String>() + "é✓";
+        keychain_set(big.clone()).unwrap();
+        assert_eq!(keychain_get().unwrap().as_deref(), Some(big.as_str()));
+        // a smaller session replaces it completely (no stale parts)
+        keychain_set("{\"token\":\"t\"}".into()).unwrap();
+        assert_eq!(keychain_get().unwrap().as_deref(), Some("{\"token\":\"t\"}"));
+        keychain_delete().unwrap();
+        assert_eq!(keychain_get().unwrap(), None, "signed out");
+        keychain_delete().unwrap(); // deleting twice is fine
+    }
 }
