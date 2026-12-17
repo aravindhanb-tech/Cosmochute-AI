@@ -69,5 +69,5 @@ def validate(answer: str, citations: list[Citation], retrieved: dict[str, list[d
 
 
 def to_source_cards(cits: list[Citation], tool_id: str, tool_name: str) -> list[dict[str, Any]]:
-    return [{"cite": c.cite, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id,
+    return [{"cite": c.cite, "title": c.title, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id,
              "tool_name": tool_name, "url": c.url, "revision": c.revision, "section": c.section} for c in cits]

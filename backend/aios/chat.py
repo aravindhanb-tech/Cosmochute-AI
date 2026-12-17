@@ -69,7 +69,7 @@ def _cards(cits: list[Citation], tool_id: str, tool_name: str) -> list[dict[str,
         if key in seen:
             continue
         seen.add(key)
-        out.append({"cite": c.cite, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id, "tool_name": tool_name,
+        out.append({"cite": c.cite, "title": c.title, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id, "tool_name": tool_name,
                     "url": c.url, "revision": c.revision, "section": c.section})
     # The UI keys chips by cite; keep one chip per document, label lists the cited sections.
     merged: dict[str, dict[str, Any]] = {}

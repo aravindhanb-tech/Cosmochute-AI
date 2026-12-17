@@ -6,3 +6,10 @@ state/
 frontend/node_modules/
 frontend/.next/
 eval/results_gemini.md
+
+# JS packages and apps (dependencies and build output are never committed)
+packages/*/node_modules/
+packages/*/dist/
+apps/*/node_modules/
+apps/*/dist/
+apps/*/src-tauri/target/

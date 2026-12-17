@@ -229,7 +229,8 @@ db = blocks(ts, "docling_excerpt")
 check("1. SharePoint -> docling_excerpt with the Docling table", db and db[0]["doc_id"] == "m365:d:i1"
       and db[0]["tables"][0]["columns"] == ["Mode", "Power (W)"] and db[0]["excerpts"][0]["section"] == "Page 1")
 check("3. Sources only here: the one document actually read", [x["doc_id"] for x in ts["sources"]] == ["m365:d:i1"]
-      and ts["sources"][0]["origin"] == "sharepoint" and (snap("thread-docs").get("active_refs") or {}).get("doc_id") == "m365:d:i1")
+      and ts["sources"][0]["origin"] == "sharepoint" and ts["sources"][0]["title"] == "EX-COS-001 Concept of Operations.pdf"
+      and ts["sources"][0]["revision"] == "B" and (snap("thread-docs").get("active_refs") or {}).get("doc_id") == "m365:d:i1")
 
 # ---------------------------------------------------------------- 1/6. durable approvals: staged -> pending -> committed
 ta = ask("merge MR !7 in gitlab", "thread-approve")

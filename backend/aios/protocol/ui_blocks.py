@@ -30,7 +30,8 @@ Rsvp = Literal["Accepted", "Tentative", "Declined", "Pending", "Organizer"]
 
 
 class Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    # every field is always sent, so the exported (serialization) schema marks them all required: clients narrow on `type`
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, json_schema_serialization_defaults_required=True)
 
 
 # ---------------------------------------------------------------- shared parts
@@ -321,8 +322,23 @@ BLOCK_TYPES = ("daily_brief", "meeting_detail", "teams_summary", "gitlab_mr_stat
                "approval_diff")
 
 
+def _drop_property_titles(node: object) -> None:
+    """Property titles ("Title", "Event Id") add nothing for clients and make generators emit one alias type per field."""
+    if isinstance(node, dict):
+        for v in (node.get("properties") or {}).values():
+            if isinstance(v, dict):
+                v.pop("title", None)
+        for v in node.values():
+            _drop_property_titles(v)
+    elif isinstance(node, list):
+        for v in node:
+            _drop_property_titles(v)
+
+
 def schema() -> dict:
-    s = CosmoProtocol.model_json_schema(ref_template="#/$defs/{model}")
+    """The response contract as clients receive it (serialization mode: every field present)."""
+    s = CosmoProtocol.model_json_schema(ref_template="#/$defs/{model}", mode="serialization")
+    _drop_property_titles(s)
     s["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     s["$id"] = "https://cosmo.local/schemas/ui_blocks.schema.json"
     s["title"] = "CosmoProtocol"
