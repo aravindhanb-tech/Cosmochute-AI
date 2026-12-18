@@ -104,6 +104,7 @@ class MRItem(Model):
     pipeline_status: str = ""
     merge_status: str = ""
     web_url: str = ""
+    blocks: list[str] = Field(default_factory=list, description="WayPoint ids this merge request's failing pipeline holds up")
 
 
 class MRFile(Model):
@@ -149,6 +150,8 @@ class DailyBriefBlock(Model):
     meetings: list[MeetingSummary] = Field(default_factory=list)
     pending_approvals: Optional[int] = Field(None, description="None when the approval queue was not part of this turn")
     approvals: list[ApprovalSummary] = Field(default_factory=list)
+    failing_mrs: Optional[int] = Field(None, description="open merge requests with a failing pipeline; None when GitLab wasn't read")
+    blocked_items: list[str] = Field(default_factory=list, description="WayPoint ids held up by those merge requests")
 
 
 class MeetingDetailBlock(Model):

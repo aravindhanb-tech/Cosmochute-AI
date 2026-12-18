@@ -199,7 +199,8 @@ def _decide(principal: Any, tool: str, *, tier: str, actor_id: str, provenance: 
     entities = [
         {"uid": {"type": "Cosmo::User", "id": uid}, "attrs": {"tiers": tiers, "signed_in": bool(uid)}, "parents": []},
         {"uid": {"type": "Cosmo::Tool", "id": tool},
-         "attrs": {"tier": getattr(getattr(t, "tier", None), "value", "unknown"), "source": source_of(tool)}, "parents": []},
+         "attrs": {"tier": getattr(getattr(t, "tier", None), "value", "unknown"), "source": source_of(tool),
+                   "workflow_stage": tool in gate.WORKFLOW_STAGEABLE}, "parents": []},
     ]
     res = cedarpy.is_authorized(request, text, entities, schema=schema)
     diag = getattr(res, "diagnostics", None)

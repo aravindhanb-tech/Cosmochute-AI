@@ -54,9 +54,20 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._ ()-]", "_", Path(name or "document").name)[:120] or "document"
 
 
-def stage(name: str, data_b64: str) -> dict[str, Any]:
+# never uploaded or sent for you, whatever the request: programs and scripts
+BLOCKED_EXT = {".exe", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msi", ".msp",
+               ".scr", ".dll", ".sh", ".jar", ".lnk", ".reg", ".hta", ".cpl", ".appx", ".msix"}
+
+
+def stage(name: str, data_b64: str, any_type: bool = False) -> dict[str, Any]:
+    """Keep an attached file until its upload is approved. WayPoint takes PDF / Word / Excel only; an upload to
+    your OneDrive or a Teams send (any_type) takes any ordinary file, never a program or script."""
     safe = _safe(name)
-    if Path(safe).suffix.lower() not in EXT:
+    ext = Path(safe).suffix.lower()
+    if any_type:
+        if ext in BLOCKED_EXT or not ext:
+            raise ValueError(f"{safe}: programs, scripts and files without an extension are never uploaded or sent.")
+    elif ext not in EXT:
         raise ValueError(f"{safe}: only PDF, Word (.docx) and Excel (.xlsx) files can be added.")
     raw = base64.b64decode(data_b64.split(",", 1)[-1], validate=False)
     if not raw:

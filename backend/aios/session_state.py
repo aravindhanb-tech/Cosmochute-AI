@@ -86,6 +86,8 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
     if not isinstance(result, dict):
         return []
     out: list[dict[str, Any]] = []
+    if tool == "brief.daily_ops":                         # the brief's meetings are what a follow-up refers to
+        return entities_from("calendar.meetings", {"meetings": result.get("meetings") or []})
     if tool in ("calendar.meetings", "calendar.bookings", "calendar.meeting_detail", "calendar.get_meeting_details"):
         ms = result.get("meetings") or ([result["meeting"]] if result.get("meeting") else [])
         for m in ms[:10]:
@@ -98,8 +100,12 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
             where = m.get("where") or m.get("channel") or ""
             if where and where not in seen:
                 seen.add(where)
+                same = [x for x in (result.get("mentions") or result.get("messages") or result.get("items") or [])
+                        if (x.get("where") or x.get("channel") or "") == where]
+                said = " ".join(str(x.get("snippet") or x.get("text") or "")[:200]
+                                + (" (sent as a table)" if "\n|" in "\n" + str(x.get("body_md") or "") else "") for x in same)[:600]
                 out.append(_ent("thread", m.get("ref") or where, where, kind_of=m.get("kind"), last_from=m.get("from"),
-                                chat_id=m.get("chat_id")))
+                                chat_id=m.get("chat_id"), said=said))
     elif tool in ("teams.chats", "teams.members"):
         for c in (result.get("chats") or result.get("groups") or [])[:10]:
             name = c.get("name") or c.get("where") or ""
@@ -184,7 +190,8 @@ def entities_from(tool: str, result: Any) -> list[dict[str, Any]]:
 
 _FAMILY = (("waypoint.", "waypoint"), ("teams.", "teams"), ("people.", "teams"), ("calendar.", "calendar"), ("github.", "github"),
            ("git.changes", "github"), ("gitlab.", "gitlab"), ("index.", "documents"), ("sharepoint.", "documents"),
-           ("documents", "documents"), ("notifications.", "notifications"))
+           ("documents", "documents"), ("notifications.", "notifications"),
+           ("brief.daily_ops", "calendar"), ("ops.ci_triage", "gitlab"))       # the brief's subject is today's meetings ("that meeting" follows it)
 
 
 def family(tool: str) -> str:
@@ -219,12 +226,20 @@ def absorb(state: dict[str, Any], calls: list[tuple[str, dict[str, Any], Any]], 
         if (tool == "sharepoint.ask" and isinstance(result, dict) and result.get("status") == "answered"
                 and (result.get("document") or {}).get("cite")):
             d = result["document"]
-            state["doc_lock"] = {"ref": d["cite"], "name": d.get("name", ""), "at": time.time()}
+            said = " ".join(str(x.get("text") or "") for x in result.get("points") or [])[:2500]
+            state["doc_lock"] = {"ref": d["cite"], "name": d.get("name", ""), "at": time.time(),
+                                 "topic": f"{q_template} {d.get('name', '')} {said}"[:3000]}   # what was read: decides follow-ups
         elif tool == "documents.open_file" and isinstance(result, dict) and result.get("found") and result.get("brief"):
             d = result["brief"]["document"]
-            state["doc_lock"] = {"ref": d["cite"], "name": result.get("filename") or d.get("name", ""), "at": time.time()}
+            said = " ".join(str(x.get("text") or x) for x in (result["brief"].get("points") or result["brief"].get("sections") or []))[:2500]
+            state["doc_lock"] = {"ref": d["cite"], "name": result.get("filename") or d.get("name", ""), "at": time.time(),
+                                 "topic": f"{q_template} {result.get('filename') or d.get('name', '')} {said}"[:3000]}
         elif tool not in ("documents.open_file", "index.answer", "sharepoint.brief", "sharepoint.ask", "documents"):
             state.pop("doc_lock", None)
+    lk = state.get("doc_lock") or {}
+    if lk.get("ref"):                                      # every document read here, so a later turn can go back to one
+        seen = [d for d in state.get("docs_seen") or [] if d.get("ref") != lk["ref"]]
+        state["docs_seen"] = (seen + [{"ref": lk["ref"], "name": lk.get("name", "")}])[-8:]
     lookups = [{"tool": t, "args": {k: v for k, v in (a or {}).items() if k in _REPLAYABLE}} for t, a, _ in calls
                if t in _LIST_TOOLS]
     if lookups:
@@ -239,7 +254,7 @@ _LIST_TOOLS = {"teams.chats", "calendar.free_busy", "waypoint.search", "waypoint
                "waypoint.projects", "notifications.check", "calendar.meetings", "calendar.bookings", "teams.mentions", "teams.messages", "teams.activity", "github.list_prs",
                "github.list_issues", "gitlab.list_mrs", "gitlab.list_issues", "gitlab.pipelines"}
 _REPLAYABLE = {"name", "kind", "people", "duration", "project", "unverified", "verification_status", "recent", "days", "mine",
-               "source", "when", "person", "query", "channel", "chat", "state", "booked_by_others", "topic"}
+               "source", "when", "person", "query", "channel", "chat", "state", "booked_by_others", "topic", "attendance"}
 
 
 def doc_lock(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -289,6 +304,8 @@ def is_condense(q: str) -> bool:
     return bool(_CONDENSE.match(q or ""))
 
 
+_SNAP = re.compile(r"\b(?:screen\s?shot|screen\s?grab|snapshot|capture)\b", re.I)
+_PERSON_BACK = re.compile(r"\b(?:he|she|him|her|his|they|them)\b", re.I)
 _LATEST = re.compile(r"\b(?:latest|newest|most\s+recent|recent\s+ones?|new\s+ones?)\b", re.I)
 
 
@@ -302,7 +319,47 @@ def is_followup(q: str, state: dict[str, Any]) -> bool:
         return False
     if _NEW_TARGET.search(text) and not _mentions_focus(text, state):
         return False
-    return bool(_FOLLOW.search(text)) or len(words) <= 6 or bool(_fuzzy_follow(words))
+    if not (bool(_FOLLOW.search(text)) or len(words) <= 6 or bool(_fuzzy_follow(words))):
+        return False
+    if names_other_document(text, state):
+        return False                                    # "the simulator system again": back to an earlier document, not this one
+    if (_PERSON_BACK.search(text) or _SNAP.search(text)) and any(e.get("last_from") or e.get("kind") == "person" for e in focus(state)):
+        return True                                     # "what did he ask me?" right after a list of who messaged you
+    d = topic_decision(text, state)
+    return d.continues or len(d.new_terms) < 2          # two or more new subjects: a new question, whatever words it uses
+
+
+def names_other_document(q: str, state: dict[str, Any]) -> bool:
+    """The question uses words from the title of a document read earlier here, and not from the one now open."""
+    from backend.aios.ml import context
+
+    terms = context.content_terms(q)
+    current = str((doc_lock(state) or {}).get("ref") or next((e.get("ref") for e in focus(state) if e.get("kind") == "document"), ""))
+    cur_name = next((d.get("name", "") for d in state.get("docs_seen") or [] if d.get("ref") == current), "")
+    cur = set(context.content_terms(cur_name))
+    for d in state.get("docs_seen") or []:
+        if d.get("ref") == current:
+            continue
+        hit = [t for t in terms if context._known(t, set(context.content_terms(d.get("name", ""))))]
+        if hit and not any(context._known(t, cur) for t in hit):
+            return True
+    return False
+
+
+def context_texts(state: dict[str, Any]) -> list[str]:
+    """What this conversation has covered: the items on screen, the last questions, the document being read."""
+    out = [" ".join(str(e.get(k) or "") for k in ("title", "ref", "last_from", "said")) for e in focus(state)]
+    out += [str(t.get("intent") or "") for t in (state.get("turns") or [])[-3:]]
+    lk = doc_lock(state)
+    if lk:
+        out.append(str(lk.get("topic") or lk.get("name") or ""))
+    return [x for x in out if x.strip()]
+
+
+def topic_decision(q: str, state: dict[str, Any]) -> Any:
+    from backend.aios.ml import context
+
+    return context.decide(q, context_texts(state))
 
 
 _BACK = re.compile(r"\b(it|that|this|those|them|these|the\s+[\w-]+\s+one|first|second|third|1st|2nd|3rd|last\s+one|other\s+one|same)\b", re.I)
@@ -340,6 +397,15 @@ def pick(q: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [items[i]]
     if re.search(r"\b(last one|latest|most recent)\b", t) and items:
         return [items[0]]
+    people = [e for e in items if e.get("last_from")]
+    if (_PERSON_BACK.search(t) or _SNAP.search(t)) and people:
+        named = [e for e in people if any(n.lower() in t for n in str(e["last_from"]).split() if len(n) > 2)]
+        if named:
+            return named[:1]
+        from backend.aios.ml import rerank                  # "what did he ask me to confirm?": the chat that says it
+
+        ranked = rerank.rerank(q, [f"{e['last_from']}: {e.get('said', '')}" for e in people], top_k=1)
+        return [people[ranked[0][0]]] if ranked and ranked[0][1] > 0 else people[:1]
     words = {w for w in re.findall(r"[a-z0-9]{3,}", t)} - {"the", "and", "that", "this", "explain", "detail", "more", "about", "meeting"}
     scored = [(sum(1 for w in words if w in (e.get("title") or "").lower()), e) for e in items]
     best = max((s for s, _ in scored), default=0)
@@ -387,6 +453,9 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
             steps.append(step_cls("gitlab.pipelines", {"pipeline_id": int(e["ref"])}, "follow-up about the pipeline"))
         elif k == "waypoint":
             steps.append(step_cls("waypoint.requirement", {"req_id": e["ref"]}, f"follow-up about {e['ref']}"))
+        elif k == "document" and str(e.get("ref") or "").startswith("m365:"):   # a SharePoint / OneDrive file: read it live again
+            steps.append(step_cls("sharepoint.ask", {"cite": e["ref"], "question": q[:300]},
+                                  f"follow-up about {e.get('title') or 'the document'}"))
         elif k == "document":
             steps.append(step_cls("documents.open_file", {"cite": e["ref"], "filename": e.get("title", ""), "focus": q[:300]},
                                   f"follow-up about {e.get('title') or 'the document'}"))
@@ -398,8 +467,14 @@ def followup_steps(q: str, state: dict[str, Any], step_cls: Any, time_args: dict
             steps.append(step_cls("waypoint.requirement", {"req_id": e["requirement"]}, f"follow-up about {e.get('title', '')}"))
         elif k == "project" and e.get("provider") == "waypoint":
             steps.append(step_cls("waypoint.search", {"project": e["ref"]}, f"follow-up about the project {e['ref']}"))
+        elif k == "thread" and e.get("last_from") and re.search(r"\b1:1\b|\bchat with\b", e.get("title", ""), re.I):
+            steps.append(step_cls("teams.messages", {"days": 14, "person": e["last_from"]},
+                                  f"follow-up about your chat with {e['last_from']}"))
         elif k == "thread":
-            steps.append(step_cls("teams.messages", {"days": 14, "channel": e.get("title", "")}, f"follow-up about {e.get('title', '')}"))
+            who = next((st["args"].get("person") for st in state.get("last") or [] if st.get("tool") == "teams.messages"
+                        and st.get("args", {}).get("person")), "")
+            steps.append(step_cls("teams.messages", {"days": 14, "channel": e.get("title", ""), **({"person": who} if who else {})},
+                                  f"follow-up about {e.get('title', '')}" + (f" from {who}" if who else "")))
     return steps
 
 

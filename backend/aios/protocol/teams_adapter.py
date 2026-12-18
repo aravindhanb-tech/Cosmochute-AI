@@ -37,6 +37,10 @@ def _brief(b: U.DailyBriefBlock) -> dict[str, Any]:
         n = b.pending_approvals
         body.append(T._text(f"{n} pending approval{'s' if n != 1 else ''}", weight="Bolder"))
         body += [T._text(f"• {a.title}" + (f" · {a.target}" if a.target else ""), spacing="Small") for a in b.approvals[:10]]
+    if b.failing_mrs is not None:
+        n = b.failing_mrs
+        body.append(T._text(f"{n} merge request{'s' if n != 1 else ''} with a failing pipeline"
+                            + (f" · blocking {', '.join(b.blocked_items[:6])}" if b.blocked_items else ""), weight="Bolder"))
     return T._card(body, T._app_link("/"))
 
 
@@ -64,8 +68,8 @@ def _teams(b: U.TeamsSummaryBlock) -> dict[str, Any]:
 
 def _gitlab(b: U.GitLabMRStatusBlock) -> dict[str, Any]:
     body = [T._text("GitLab", weight="Bolder")]
-    body += [T._text(f"**!{m.mr_iid}** {m.title} · {m.state}" + (f" · pipeline {m.pipeline_status}" if m.pipeline_status else ""),
-                     spacing="Small") for m in b.items[:10]]
+    body += [T._text(f"**!{m.mr_iid}** {m.title} · {m.state}" + (f" · pipeline {m.pipeline_status}" if m.pipeline_status else "")
+                     + (f" · blocks {', '.join(m.blocks)}" if m.blocks else ""), spacing="Small") for m in b.items[:10]]
     if b.files:
         body.append(_facts([(f.path, f"+{f.additions} −{f.deletions}") for f in b.files[:15]]))
     body += [T._text(f"Pipeline {p.pipeline_id}: {p.status} ({p.ref})", isSubtle=True, spacing="Small") for p in b.pipelines[:5]]

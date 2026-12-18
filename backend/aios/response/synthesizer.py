@@ -107,7 +107,29 @@ def _mr(p: dict[str, Any]) -> U.MRItem:
     return U.MRItem(mr_iid=int(p.get("number") or 0), title=str(p.get("title") or ""), state=str(p.get("state") or ""),
                     draft=bool(p.get("draft")), author=str(p.get("author") or ""), source_branch=str(p.get("head_ref") or ""),
                     target_branch=str(p.get("base_ref") or ""), pipeline_status=str(p.get("ci") or ""),
-                    merge_status=str(p.get("merge_status") or ""), web_url=str(p.get("html_url") or ""))
+                    merge_status=str(p.get("merge_status") or ""), web_url=str(p.get("html_url") or ""),
+                    blocks=[str(x) for x in p.get("blocks") or []][:10])
+
+
+def _expand(calls: list[tuple[str, dict[str, Any], Any]]) -> list[tuple[str, dict[str, Any], Any]]:
+    """The morning brief workflow carries the results of the reads it made: render them as those reads."""
+    out: list[tuple[str, dict[str, Any], Any]] = []
+    for t, a, r in calls:
+        if t != "brief.daily_ops" or not isinstance(r, dict):
+            out.append((t, a, r))
+            continue
+        if r.get("calendar") is not None:
+            out.append(("calendar.meetings", {"when": "today"}, {**r["calendar"], "meetings": r.get("meetings") or []}))
+        out += [("calendar.meeting_detail", {}, d) for d in r.get("details") or [] if isinstance(d, dict)]
+        if r.get("approvals") is not None:
+            out.append(("approvals.pending", {}, r["approvals"]))
+        if r.get("merge_requests") is not None:
+            out.append(("gitlab.list_mrs", {}, {"items": r.get("failing_mrs") or [], "_brief": True}))
+        if r.get("requirements"):
+            out.append(("waypoint.requirement", {}, {"requirements": [{"req_id": q.get("req_id") or q.get("id"), **q}
+                                                                      for q in r["requirements"] if isinstance(q, dict)]}))
+        out.append(("_brief_totals", {}, r))
+    return out
 
 
 def _gitlab(tool: str, r: dict[str, Any]) -> U.GitLabMRStatusBlock | None:
@@ -185,11 +207,20 @@ def _approval_diff(a: dict[str, Any], status: str) -> U.ApprovalDiffBlock:
 # ---------------------------------------------------------------- the turn
 
 def blocks_for(calls: Iterable[tuple[str, dict[str, Any], Any]], os_action: dict[str, Any] | None = None) -> list[Any]:
-    calls = [(t, a or {}, r) for t, a, r in calls if t != "documents"]
+    calls = _expand([(t, a or {}, r) for t, a, r in calls if t != "documents"])
     out: list[Any] = []
     brief: U.DailyBriefBlock | None = None
     for tool, args, r in calls:
         if not isinstance(r, dict):
+            continue
+        if tool == "_brief_totals":
+            if brief is None:
+                brief = U.DailyBriefBlock(title="Today", window=str(r.get("window") or ""))
+                out.insert(0, brief)
+            if r.get("merge_requests") is not None:
+                brief.failing_mrs = len(r.get("failing_mrs") or [])
+                brief.blocked_items = list(dict.fromkeys(x for b in r.get("blockers") or [] for q in b.get("requirements") or []
+                                                         for x in [str(q.get("req_id") or "")] if x))[:20]
             continue
         if tool in ("calendar.meetings", "calendar.bookings"):
             if brief is None:
@@ -211,7 +242,7 @@ def blocks_for(calls: Iterable[tuple[str, dict[str, Any], Any]], os_action: dict
             out.append(_teams(tool, r))
         elif tool.startswith("gitlab."):
             b = _gitlab(tool, r)
-            if b:
+            if b and not (r.get("_brief") and not b.items):     # the brief shows the GitLab card only when something is failing
                 out.append(b)
         elif tool.startswith("waypoint."):
             b = _waypoint(tool, r)
@@ -237,6 +268,12 @@ def tool_run(res: dict[str, Any], calls: Iterable[tuple[str, dict[str, Any], Any
         tool = str(s.get("tool") or "")
         r = results.get(tool) or {}
         missing = sorted({str(m.get("permission")) for m in r.get("missing") or [] if m.get("permission")})
+        if tool == "brief.daily_ops" and r.get("steps"):     # the brief: show each app it read, not one opaque step
+            inner = list(dict.fromkeys(str(x.get("tool") or "") for x in r["steps"] if x.get("tool")))
+            runs += [U.ToolRun(tool=t, server=_server(t), app=_app(t), status="ok", ms=float(s.get("ms") or 0) if i == 0 else 0.0,
+                               missing_scopes=missing if t.startswith("calendar.") else [],
+                               note="part of your morning brief") for i, t in enumerate(inner)]
+            continue
         runs.append(U.ToolRun(tool=tool, server=_server(tool), app=_app(tool), status=_STATUS.get(str(s.get("status") or ""), "ok"),  # type: ignore[arg-type]
                               ms=float(s.get("ms") or 0), missing_scopes=missing,
                               note=_jargon_free(str(s.get("human") or ""))))

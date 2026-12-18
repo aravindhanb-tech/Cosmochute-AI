@@ -13,7 +13,7 @@ from typing import Any, Callable
 from backend.connectors import ms_oauth
 
 log = logging.getLogger("cosmo.m365")
-from backend.connectors.ms_oauth import GraphError, MicrosoftNotConnected, graph, graph_id
+from backend.connectors.ms_oauth import GraphError, MicrosoftNotConnected, current_session, graph, graph_id
 from backend.core import policy_gate
 
 TEXT_EXT = {".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".xml", ".log", ".ini", ".cfg", ".toml"}
@@ -80,6 +80,8 @@ def _item(i: dict[str, Any]) -> dict[str, Any]:
         "shared_by": (((remote.get("shared") or {}).get("sharedBy") or (remote.get("shared") or {}).get("owner") or {})
                       .get("user") or {}).get("displayName") or "",
         "shared_at": (remote.get("shared") or {}).get("sharedDateTime") or "",
+        "modified_by": ((src.get("lastModifiedBy") or i.get("lastModifiedBy") or {}).get("user") or {}).get("displayName") or "",
+        "created_by": ((src.get("createdBy") or i.get("createdBy") or {}).get("user") or {}).get("displayName") or "",
     }
 
 
@@ -347,7 +349,38 @@ def my_files(actor_id: str) -> list[dict[str, Any]]:
 def shared_with_me(actor_id: str) -> list[dict[str, Any]]:
     _authorize(actor_id, "onedrive:shared")
     _need(actor_id, "files")
-    return [_item(i) for i in _values(graph(actor_id, "GET", "/me/drive/sharedWithMe?$top=100"))]
+    try:
+        rows = [_item(i) for i in _values(graph(actor_id, "GET", "/me/drive/sharedWithMe?$top=100"))]
+    except GraphError:
+        rows = []
+    # Microsoft is retiring /me/drive/sharedWithMe: files shared with you also come from your sharing insights
+    seen = {r.get("web_url") for r in rows}
+    try:
+        ins = _values(graph(actor_id, "GET", "/me/insights/shared?$top=50"))
+    except GraphError:
+        ins = []
+    for i in ins:
+        ref, vis, last = i.get("resourceReference") or {}, i.get("resourceVisualization") or {}, i.get("lastShared") or {}
+        url = ref.get("webUrl") or ""
+        who = (last.get("sharedBy") or {})
+        if not url or url in seen or (who.get("address") or "").lower() == str(_me_mail(actor_id)).lower():
+            continue                                    # files you shared yourself are not "shared with you"
+        seen.add(url)
+        drive_item = re.search(r"drives/([^/]+)/items/([^/?]+)", ref.get("id") or "")
+        rows.append({"id": drive_item.group(2) if drive_item else "", "drive_id": drive_item.group(1) if drive_item else None,
+                     "name": vis.get("title") or url.rsplit("/", 1)[-1], "web_url": url, "size": None, "modified": None,
+                     "is_folder": False, "child_count": None, "mime_type": vis.get("type") or "",
+                     "cite": f"m365:{drive_item.group(1)}:{drive_item.group(2)}" if drive_item else None,
+                     "shared_by": who.get("displayName") or "", "shared_at": last.get("sharedDateTime") or "",
+                     "modified_by": "", "created_by": ""})
+    return rows
+
+
+def _me_mail(actor_id: str) -> str:
+    try:
+        return str(current_session(actor_id).get("ms_email") or "")
+    except Exception:
+        return ""
 
 
 def past_events(actor_id: str, days: int = 30, top: int = 25) -> list[dict[str, Any]]:

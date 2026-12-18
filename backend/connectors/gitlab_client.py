@@ -282,6 +282,21 @@ def merge_mr(iid: int, sha: str, squash: bool = True) -> dict[str, Any]:
             "url": res.get("web_url")}
 
 
+def create_mr_discussion(iid: int, body: str) -> dict[str, Any]:
+    """A new discussion thread on a merge request (POST /merge_requests/:iid/discussions)."""
+    res = _ok(*_call("POST", f"/projects/{{project}}/merge_requests/{int(iid)}/discussions", {"body": body}, retries=0), 201)
+    invalidate()
+    notes = res.get("notes") or [{}]
+    return {"discussion_id": res.get("id"), "note_id": notes[0].get("id"), "number": int(iid)}
+
+
+def create_issue(title: str, description: str, labels: list[str] | None = None) -> dict[str, Any]:
+    res = _ok(*_call("POST", "/projects/{project}/issues",
+                     {"title": title, "description": description, "labels": ",".join(labels or [])}, retries=0), 201)
+    invalidate()
+    return {"number": res.get("iid"), "url": res.get("web_url"), "title": res.get("title")}
+
+
 # ---------------------------------------------------------------- webhooks -> live notifications
 
 def verify_webhook(headers: dict[str, Any]) -> bool:

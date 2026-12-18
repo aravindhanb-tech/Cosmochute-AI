@@ -433,6 +433,23 @@ def current_session(actor_id: str) -> dict[str, Any]:
     return bundle
 
 
+def active_sessions() -> list[dict[str, str]]:
+    """Live sessions for background work (the scheduled brief): session id and Cosmo role only, never tokens."""
+    with _LOCK:
+        _load()
+        _purge()
+        return [{"msid": k, "actor_id": str(v.get("role_id") or "")} for k, v in _SESSIONS.items() if v.get("role_id")]
+
+
+def connected_actors() -> list[str]:
+    return list(dict.fromkeys(s["actor_id"] for s in active_sessions()))
+
+
+def bind_session(msid: str) -> contextvars.Token:
+    """Act under one signed-in person's own delegated session for a background run (unbind() when done)."""
+    return _CURRENT.set(str(msid or ""))
+
+
 def session_alive(msid: str) -> bool:
     """True while the Microsoft session behind a Cosmo token still exists (not signed out, expired or dropped)."""
     if not msid:
@@ -519,6 +536,9 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "book_meeting": ("Calendars.ReadWrite",),
     "post_channel_message": ("ChannelMessage.Send",),
     "write_files": ("Files.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All"),
+    "send_chat": ("ChatMessage.Send", "Chat.ReadWrite"),
+    "create_chat": ("Chat.Create", "Chat.ReadWrite"),
+    "share_files": ("Files.ReadWrite.All", "Sites.ReadWrite.All", "Files.ReadWrite"),
 }
 
 
@@ -529,7 +549,8 @@ CAPABILITY_ASK: dict[str, str] = {
     "chats": "Chat.ReadBasic", "chat_messages": "Chat.Read", "post_channel_message": "ChannelMessage.Send",
     "write_files": "Files.ReadWrite.All", "chat_members": "ChatMember.Read", "team_members": "TeamMember.Read.All",
     "channel_members": "ChannelMember.Read.All", "people_search": "User.ReadBasic.All", "free_busy": "Calendars.ReadBasic",
-    "book_meeting": "Calendars.ReadWrite",
+    "book_meeting": "Calendars.ReadWrite", "send_chat": "ChatMessage.Send", "create_chat": "Chat.Create",
+    "share_files": "Files.ReadWrite.All",
 }
 
 
@@ -575,8 +596,16 @@ _CHAT_GET = (re.compile(r"^/me/chats$"), re.compile(r"^/chats/[^/]+/messages$"),
 _POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"),
                  re.compile(r"^/me/calendar/getSchedule$"))     # free/busy: reads availability, changes nothing
 # Writes the app can make, and only from a confirmed action (graph(..., write=True)).
-# The only Microsoft 365 write: creating a calendar event, and only from a meeting the user reviewed and approved.
-_WRITE_ALLOWED: tuple = (("POST", re.compile(r"^/me/events$")),)
+# Microsoft 365 writes, each only from an action the user reviewed and approved (graph(..., write=True)):
+# a calendar event; a 1:1 chat with one named person (Graph returns the existing one) and a message in it;
+# read access to one file for the people it is sent to.
+_WRITE_ALLOWED: tuple = (("POST", re.compile(r"^/me/events$")),
+                         ("POST", re.compile(r"^/chats$")),
+                         ("POST", re.compile(r"^/chats/[^/]+/messages$")),
+                         ("POST", re.compile(r"^/drives/[^/]+/items/[^/]+/invite$")),
+                         # a file the user attached in chat, into their own OneDrive "Cosmo uploads" folder
+                         ("PUT", re.compile(r"^/me/drive/root:/Cosmo%20uploads/[^/:]+:/content$")),
+                         ("POST", re.compile(r"^/me/drive/root:/Cosmo%20uploads/[^/:]+:/createUploadSession$")))
 _ID_RE = re.compile(r"^[A-Za-z0-9!_.,:@=\-]{1,400}$")
 
 
@@ -596,6 +625,8 @@ def _check_path(method: str, path: str, write: bool = False) -> None:
         # /chats (1:1 and group DMs), other users, mail and calls are never read.
         raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")
     if re.search(r"(^|/)chats(/|$)", bare, re.I):
+        if write and any(m == method and rx.match(bare) for m, rx in _WRITE_ALLOWED):
+            return                                  # an approved message to a person the user named
         if write or method != "GET" or not any(rx.match(bare) for rx in _CHAT_GET):
             raise PermissionError(f"Blocked Graph path {method} {bare}: chats are read-only (your own chat list and messages).")
         return

@@ -15,6 +15,13 @@ permit (principal, action == Cosmo::Action::"WRITE", resource)
 when { principal.signed_in && principal.tiers.contains("WRITE") && resource.tier == "WRITE"
        && context.provenance == "user_intent" };
 
+// an event-driven workflow (CI failure, spec change, Teams message action) may STAGE an allow-listed change for the
+// person it runs for; it never commits: Inspect Diff -> Approve & Commit by that person is still required
+@id("cosmo.write.workflow-staged")
+permit (principal, action == Cosmo::Action::"WRITE", resource)
+when { principal.signed_in && principal.tiers.contains("WRITE") && resource.tier == "WRITE"
+       && resource.workflow_stage && context.provenance == "workflow" };
+
 @id("cosmo.forbid.cross-user")
 forbid (principal, action, resource)
 when { context.caller != context.on_behalf_of };

@@ -10,6 +10,7 @@ namespace Cosmo {
   entity Tool = {
     tier: String,                // READ | DRAFT | WRITE
     source: String,              // teams, calendar, sharepoint, github, gitlab, waypoint, ...
+    workflow_stage: Bool,        // a fixed Cosmo workflow may stage this change for the person's review
   };
 
   type CallContext = {

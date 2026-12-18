@@ -4,6 +4,8 @@
     "Who is waiting on a reply from me?"     chats where someone else posted last (last 7 days)
     "What's pending for my review/approval?" Cosmo's approval queue, open merge requests, WayPoint change requests
     "Am I free tomorrow afternoon?"          your free/busy for that day and part of the day, with open slots
+    "Who is <name>?"                         your organisation's directory first, then where your documents mention them
+    "Why is the pipeline failing?"           GitLab CI triage: failed jobs, the merge request, blocked WayPoint items, owner
 
 These are specialists in the arbiter's sense: the question names the job, so it is not handed to a people search
 ("waiting on" is not a name) or a document search ("review" is not a document). Wording only; no names, no data.
@@ -28,14 +30,33 @@ PENDING = re.compile(r"\b(?:(?:pending|waiting|awaiting|needs?|queued)\b.{0,30}\
                      r"(?:for|needs?)\s+my\s+(?:review|approval|sign-?off)|my\s+(?:pending\s+)?(?:reviews?|approvals?)\s+(?:queue|list))", re.I)
 FREE = re.compile(r"\b(?:am\s+i|are\s+we|i'?m)\s+(?:free|available|busy)\b|\bdo\s+i\s+have\s+(?:any\s+)?(?:time|a\s+slot|free\s+time|space)\b|"
                   r"\bwhen\s+am\s+i\s+(?:free|available)\b|\b(?:find|any)\s+(?:a\s+)?free\s+(?:time|slots?)\s+(?:for\s+me|in\s+my\s+calendar)\b", re.I)
+WHO = re.compile(r"^\s*(?:(?:please|pls|hey|so|and)\s+)?(?:(?:can|could)\s+you\s+tell\s+me\s+)?who\s+(?:is|was|'s)\s+"
+                 r"(?!(?:waiting|free|available|busy|on|in|at|my|me|you|cosmo|this|that|the|a|an|responsible|attending|joining|going|"
+                 r"mentioning|messaging|online|organi[sz]ing|leading|running|working|calling|presenting)\b)"
+                 r"([A-Za-z][\w.'-]*(?:\s+[A-Za-z][\w.'-]*){0,3})\s*\??\s*$", re.I)
+CI = re.compile(r"\b(?:why\s+(?:did|is|are|has)\s+(?:the\s+|my\s+|our\s+)?(?:gitlab\s+)?(?:pipelines?|ci|builds?|jobs?)(?:\s+\d+)?\s+"
+                r"(?:fail(?:ed|ing)?|red|broken)|triage\s+(?:the\s+)?(?:failing\s+|failed\s+)?(?:pipelines?|ci|builds?|failures?)|"
+                r"(?:failing|failed|broken)\s+(?:gitlab\s+)?(?:pipelines?|ci|builds?)\b.{0,30}\b(?:why|what|who|fix)|"
+                r"what\s+(?:broke|is\s+breaking)\s+(?:the\s+)?(?:pipeline|build|ci))", re.I)
+_PIPE_ID = re.compile(r"\bpipelines?\s*#?(\d{2,})\b", re.I)
 _PART = re.compile(r"\b(morning|afternoon|evening)\b", re.I)
 _DAY = re.compile(r"\b(?:today|tomorrow|day\s+after\s+tomorrow|(?:next\s+)?(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|"
                   r"\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}|[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?)\b", re.I)
 _WITH_PEOPLE = re.compile(r"\b(?:with|for\s+a\s+call\s+with|and)\s+[A-Z][a-z]+", re.U)
 
 
+def who_name(q: str) -> str:
+    """'who is Luis Ocla?' -> 'Luis Ocla' (a person question), else ''."""
+    m = WHO.match(q or "")
+    return m.group(1).strip() if m else ""
+
+
 def which(q: str) -> str:
     t = q or ""
+    if who_name(t):
+        return "who"
+    if CI.search(t):
+        return "ci"
     if AWAITING.search(t):
         return "awaiting"
     if FREE.search(t) and not _WITH_PEOPLE.search(t):
@@ -50,10 +71,18 @@ def which(q: str) -> str:
 
 
 def steps(q: str, scope: str, step_cls: Any, today_iso: str = "", tomorrow_iso: str = "") -> list[Any]:
-    if scope not in ("all", "m365", "teams", "calendar"):
-        return []
     kind = which(q)
+    if scope not in ("all", "m365", "teams", "calendar") and not (kind == "ci" and scope == "gitlab"):
+        return []
     S = step_cls
+    if kind == "ci":
+        m = _PIPE_ID.search(q or "")
+        return [S("ops.ci_triage", {"pipeline_id": int(m.group(1))} if m else {},
+                  "you asked why the pipeline failed: jobs, merge request, blocked WayPoint items, who can fix it")]
+    if kind == "who":
+        name = who_name(q)
+        return [S("people.find", {"name": name}, "you asked who this person is: your organisation's directory first"),
+                S("sharepoint.ask", {"question": (q or "").strip()[:400], "focus": name}, "then where your documents mention them")]
     if kind == "awaiting":
         return [S("teams.chats", {"awaiting": True, "days": 7}, "you asked who is waiting on a reply from you")]
     if kind == "free":

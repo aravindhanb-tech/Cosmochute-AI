@@ -119,8 +119,9 @@ def _small() -> Provider:
 
 
 def _native() -> Provider:
-    if os.environ.get("COSMO_NATIVE_MODEL", "on").strip().lower() in ("0", "off", "false", "no"):
-        return Provider("none", problems=["the built-in Cosmo model is turned off (COSMO_NATIVE_MODEL=off)"])
+    if os.environ.get("COSMO_NATIVE_MODEL", "off").strip().lower() not in ("1", "on", "true", "yes"):
+        # retired: turns are planned by the agents, the semantic router and the other local ML (backend.aios.ml)
+        return Provider("none", problems=["the built-in Cosmo model is retired; the agents and local ML answer instead"])
     from backend.aios.cosmo_native import policy
 
     ver = ""

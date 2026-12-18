@@ -66,9 +66,20 @@ function safeHref(url: string): string {
   }
 }
 
+// "\\*" and friends are literal characters (a Teams message's own text): kept out of the inline patterns, shown as typed.
+const ESCAPED: Record<string, string> = { "*": "\uE001", _: "\uE002", "[": "\uE003", "]": "\uE004", "|": "\uE005", "\\": "\uE006" };
+const UNESCAPE = new RegExp(`[${Object.values(ESCAPED).join("")}]`, "g");
+const BACK: Record<string, string> = Object.fromEntries(Object.entries(ESCAPED).map(([k, v]) => [v, k]));
+function protectEscapes(t: string): string {
+  return t.replace(/\\([*_[\]|\\])/g, (_m, c: string) => ESCAPED[c] ?? c);
+}
+function plain(t: string): string {
+  return t.replace(UNESCAPE, (c) => BACK[c] ?? c);
+}
+
 function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
   // Inline markdown only: **bold** (may contain links), [label](https://...), _italic_ and `code`.
-  return text.split(INLINE).map((part, i) => {
+  return protectEscapes(text).split(INLINE).map((part, i) => {
     const key = `${keyPrefix}${i}`;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={key}>{renderFormattedText(part.slice(2, -2), `${key}-`)}</strong>;
@@ -77,13 +88,13 @@ function renderFormattedText(text: string, keyPrefix = ""): React.ReactNode[] {
     if (link) {
       return (
         <a key={key} href={safeHref(link[2])} target="_blank" rel="noopener noreferrer" className="cite-link text-link">
-          {link[1]}
+          {plain(link[1])}
         </a>
       );
     }
-    if (/^`[^`]+`$/.test(part)) return <code key={key} className="mono">{part.slice(1, -1)}</code>;
+    if (/^`[^`]+`$/.test(part)) return <code key={key} className="mono">{plain(part.slice(1, -1))}</code>;
     if (/^_[^_]+_$/.test(part)) return <em key={key} className="muted">{renderFormattedText(part.slice(1, -1), `${key}-`)}</em>;
-    return <span key={key}>{part}</span>;
+    return <span key={key}>{plain(part)}</span>;
   });
 }
 
@@ -97,11 +108,35 @@ function renderAnswer(text: string): React.ReactNode[] {
   while (i < lines.length) {
     const ln = lines[i];
     if (/^```/.test(ln)) {
+      const lang = ln.replace(/^```/, "").trim();
       const body: string[] = [];
       i++;
       while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
       i++;
-      out.push(<pre key={k++} className="answer-pre">{body.join("\n")}</pre>);
+      const card = lang === "teams-message" ? parseTeamsMessage(body.join("\n")) : null;
+      out.push(card ? <TeamsMessageCard key={k++} m={card} /> : <pre key={k++} className="answer-pre">{body.join("\n")}</pre>);
+    } else if (/^\s*\|.*\|\s*$/.test(ln)) {
+      const rows: string[][] = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+        const cells = protectEscapes(lines[i].trim()).slice(1, -1).split("|").map((c) => c.trim());
+        if (!cells.every((c) => /^:?-{2,}:?$/.test(c))) rows.push(cells);
+        i++;
+      }
+      out.push(
+        <div key={k++} className="answer-table-wrap">
+          <table className="answer-table">
+            <tbody>
+              {rows.map((r, j) => (
+                <tr key={j}>{r.map((c, n) => <td key={n}>{renderFormattedText(plain(c).replace(/([*_[\]|\\])/g, "\\$1"), `${k}-${j}-${n}-`)}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    } else if (/^>\s?/.test(ln)) {
+      const quoted: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) quoted.push(lines[i++].replace(/^>\s?/, ""));
+      out.push(<blockquote key={k++} className="answer-quote">{renderAnswer(quoted.join("\n"))}</blockquote>);
     } else if (/^\s*[-•]\s+/.test(ln)) {
       const items: string[] = [];
       while (i < lines.length && (/^\s*[-•]\s+/.test(lines[i]) || (items.length && /^\s{2,}\S/.test(lines[i])))) {
@@ -114,7 +149,8 @@ function renderAnswer(text: string): React.ReactNode[] {
       i++;
     } else {
       const para: string[] = [];
-      while (i < lines.length && lines[i].trim() && !/^\s*[-•]\s+/.test(lines[i]) && !/^```/.test(lines[i])) para.push(lines[i++]);
+      while (i < lines.length && lines[i].trim() && !/^\s*[-•]\s+/.test(lines[i]) && !/^```/.test(lines[i])
+             && !/^>\s?/.test(lines[i]) && !/^\s*\|.*\|\s*$/.test(lines[i])) para.push(lines[i++]);
       out.push(
         <p key={k++} className="answer-p">
           {para.map((t, j) => <span key={j}>{j > 0 && <br />}{renderFormattedText(t, `${k}-${j}-`)}</span>)}
@@ -123,6 +159,39 @@ function renderAnswer(text: string): React.ReactNode[] {
     }
   }
   return out;
+}
+
+type TeamsSnapshot = { from: string; when: string; where: string; url: string; body: string; attachments: string[] };
+
+function parseTeamsMessage(raw: string): TeamsSnapshot | null {
+  try {
+    const v = JSON.parse(raw) as Partial<TeamsSnapshot>;
+    if (!v || typeof v.from !== "string" || typeof v.body !== "string") return null;
+    return { from: v.from, when: String(v.when ?? ""), where: String(v.where ?? ""), url: String(v.url ?? ""), body: v.body,
+             attachments: Array.isArray(v.attachments) ? v.attachments.map(String).slice(0, 6) : [] };
+  } catch {
+    return null;
+  }
+}
+
+/** A Teams message as it looked when it was sent: shown only when the person asks for a screenshot or snapshot of it. */
+function TeamsMessageCard({ m }: { m: TeamsSnapshot }) {
+  return (
+    <figure className="teams-card" aria-label={`Teams message from ${m.from}`}>
+      <div className="teams-card-head">
+        <span className="teams-card-avatar" aria-hidden>{userInitials(m.from)}</span>
+        <div className="teams-card-meta">
+          <strong>{m.from}</strong>
+          <span className="muted">{[m.when, m.where].filter(Boolean).join(" · ")}</span>
+        </div>
+      </div>
+      <div className="teams-card-body answer-body">{renderAnswer(m.body)}</div>
+      {m.attachments.length > 0 && <div className="teams-card-atts muted">Attachments: {m.attachments.join(", ")}</div>}
+      {/^https:\/\//.test(m.url) && (
+        <a className="cite-link text-link teams-card-link" href={safeHref(m.url)} target="_blank" rel="noopener noreferrer">Open in Teams</a>
+      )}
+    </figure>
+  );
 }
 
 const TOOL_SCOPE_META: Record<string, { label: string; short: string; mention: string; hint: string }> = {

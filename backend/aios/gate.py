@@ -31,6 +31,8 @@ from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, w
 from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
 from backend.aios import sharepoint_ask as SPA
 from backend.aios import github_write as GW
+from backend.aios import ops_tools as OPS, spec_watch as SW
+from backend.aios import teams_send as TS
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -57,6 +59,18 @@ class Tool:
     schema: dict[str, Any] = field(default_factory=dict)
 
 
+def _workflow(name: str, ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from backend.aios.codemode import workflows
+
+    return workflows.run(name, ctx.actor_id, ctx.principal, args)
+
+
+def _daily_ops(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from backend.aios.codemode import workflows
+
+    return workflows.run("daily_ops_digest", ctx.actor_id, ctx.principal, args)
+
+
 def _obj(props: dict[str, str], required: list[str] | None = None) -> dict[str, Any]:
     return {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": required or []}
 
@@ -68,7 +82,7 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your past and/or upcoming meetings (any date range): subject, times, Teams or not, organizer, every attendee "
          "with their response, join link.", M.calendar_meetings,
          schema=_obj({"when": "string", "start": "string", "end": "string", "days_back": "integer", "days_ahead": "integer",
-                      "query": "string", "person": "string", "booked_by_others": "boolean"})),
+                      "query": "string", "person": "string", "booked_by_others": "boolean", "attendance": "boolean"})),
     Tool("calendar.meeting_detail", Tier.READ, "calendar",
          "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
          "meeting chat. Use the meeting's event_id or ref from an earlier answer, or its subject; next=true for the "
@@ -135,6 +149,11 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
          "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
          W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
+    Tool("brief.daily_ops", Tier.READ, "cosmo",
+         "Today's brief in one step: today's meetings with attendees, RSVPs, join links and agendas; the exact number of "
+         "pending approvals; open GitLab merge requests whose pipeline failed and the WayPoint items they block. Each "
+         "app is read with your own sign-in and skipped when it isn't connected.",
+         lambda ctx, a: _daily_ops(ctx, a), schema=_obj({"date": "string", "tz_offset_min": "integer"})),
     Tool("approvals.pending", Tier.READ, "cosmo",
          "Changes you asked for that are waiting for your review (Inspect Diff, then Approve & Commit): what, which app, "
          "when it expires. Read from Cosmo's own approval queue.",
@@ -205,11 +224,39 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
     Tool("gitlab.merge_mr", Tier.WRITE, "gitlab", "Merge a GitLab merge request into its target branch.",
          preview=G.write_gitlab_merge_preview, commit=G.write_gitlab_merge_commit,
          schema=_obj({"number": "integer", "method": "string"}, ["number"])),
+    Tool("gitlab.mr_discussion", Tier.WRITE, "gitlab",
+         "Start a discussion on a GitLab merge request (e.g. a specification it implements changed). Staged for your review.",
+         preview=OPS.mr_discussion_preview, commit=OPS.mr_discussion_commit,
+         schema=_obj({"number": "integer", "body": "string", "mr_title": "string", "reason": "string"}, ["number", "body"])),
+    Tool("gitlab.create_issue", Tier.WRITE, "gitlab",
+         "Create a GitLab issue (e.g. from a Teams thread), linked to the WayPoint items it names. Staged for your review.",
+         preview=OPS.create_issue_preview, commit=OPS.create_issue_commit,
+         schema=_obj({"title": "string", "description": "string", "labels": "array", "waypoint_ids": "array", "people": "array"},
+                     ["title"])),
+    Tool("sharepoint.spec_changes", Tier.READ, "sharepoint",
+         "What changed in a SharePoint / OneDrive specification since Cosmo last read it: requirement statements added, "
+         "removed or changed, with page or section.", SW.spec_changes, schema=_obj({"cite": "string"}, ["cite"])),
+    Tool("ops.ci_triage", Tier.READ, "cosmo",
+         "Why a GitLab pipeline failed (the newest failed one when none is named): failed jobs and log lines, the merge "
+         "request, the WayPoint items it holds up, its author and a free slot you share today.",
+         lambda ctx, a: _workflow("gitlab_mr_ci_triage", ctx, {k: v for k, v in a.items() if k != "stage_invite"}),
+         schema=_obj({"pipeline_id": "integer", "ref": "string", "mr": "integer", "tz_offset_min": "integer"})),
     Tool("calendar.book_meeting", Tier.WRITE, "calendar",
          "Book a meeting on your Outlook calendar and invite people (optionally as a Teams meeting). Staged for your review; "
          "nothing is sent until you approve.", preview=MP.book_preview, commit=MP.book_commit,
-         schema=_obj({"subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
-                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer"}, ["attendees"])),
+         schema=_obj({"in_minutes": "integer", "subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
+                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer",
+                      "notify_chat": "boolean", "notify_text": "string"}, ["attendees"])),
+    Tool("teams.send_message", Tier.WRITE, "teams",
+         "Send a Teams message to people by name (1:1 chat), optionally with SharePoint / OneDrive files attached and read "
+         "access given to them. Staged for your review; nothing is sent until you approve.",
+         preview=TS.preview, commit=TS.commit,
+         schema=_obj({"to": "array", "text": "string", "files": "array", "uploads": "array"}, ["to"])),
+    Tool("sharepoint.upload_share", Tier.WRITE, "sharepoint",
+         "Upload files you attached in chat to your OneDrive (Cosmo uploads folder) and give the people you name access, "
+         "optionally with a Teams message to them. Staged for your review; nothing is uploaded until you approve.",
+         preview=TS.upload_preview, commit=TS.upload_commit,
+         schema=_obj({"uploads": "array", "share_with": "array", "text": "string", "folder": "string"}, ["uploads"])),
     Tool("waypoint.change_requests", Tier.READ, "waypoint",
          "Change requests (deviations / waivers) in your WayPoint projects, newest first; optional project.",
          WP.waypoint_change_requests, schema=_obj({"project": "string", "limit": "integer"})),
@@ -519,6 +566,8 @@ def approve_and_commit(actor_id: str, approval_id: str, idem_key: str, diff_hash
     return {**_public(_row(approval_id)), "result": result}
 
 
+# changes a fixed, event-driven workflow may stage (never commit) for the person it runs for (Cedar: workflow-staged)
+WORKFLOW_STAGEABLE = frozenset({"calendar.book_meeting", "gitlab.mr_discussion", "gitlab.create_issue"})
 EDITABLE = ("title", "body", "comment", "message", "text", "description", "subject", "content", "summary", "note")
 
 

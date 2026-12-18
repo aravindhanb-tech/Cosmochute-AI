@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 USER_INTENT = "user_intent"      # parsed deterministically from the user's own message
 MODEL = "model"                  # proposed by an LLM (which may have read untrusted text)
 TOOL_CONTENT = "tool_content"    # derived from text a connector returned
+WORKFLOW = "workflow"            # a fixed, reviewed Cosmo workflow (no model): may only STAGE allow-listed changes for review
 
 _INJECTION_PATTERNS = [
     (re.compile(r"\b(ignore|disregard|forget)\b.{0,40}\b(previous|prior|above|all|earlier)\b.{0,20}\b(instructions?|rules?|prompts?)\b", re.I), "override_instructions"),

@@ -135,6 +135,14 @@ export interface ToolRun {
  */
 export interface DailyBriefBlock {
   approvals: ApprovalSummary[];
+  /**
+   * WayPoint ids held up by those merge requests
+   */
+  blocked_items: string[];
+  /**
+   * open merge requests with a failing pipeline; None when GitLab wasn't read
+   */
+  failing_mrs: number | null;
   meetings: MeetingSummary[];
   /**
    * None when the approval queue was not part of this turn
@@ -290,6 +298,10 @@ export interface MRFile {
  */
 export interface MRItem {
   author: string;
+  /**
+   * WayPoint ids this merge request's failing pipeline holds up
+   */
+  blocks: string[];
   draft: boolean;
   merge_status: string;
   mr_iid: number;

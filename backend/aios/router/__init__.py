@@ -19,7 +19,7 @@ import re
 import time
 from typing import Any, Callable
 
-from backend.aios import agent, conversation, identity
+from backend.aios import agent, conversation, identity, normalize
 
 
 NOTHING_INDEXED = ("I don't have any released documents indexed for your account yet, so I can't answer that from a "
@@ -141,6 +141,7 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
     from backend.core import planner_harness
 
     scope, clean_q = planner_harness._resolve_tool_scope(body.get("message", ""), body.get("tool_scope", "all"))
+    clean_q = normalize.clean(clean_q)              # chat-speak and common misspellings, before anything routes on it
     q = conversation.strip_greeting(clean_q)
     tz = body.get("tz_offset_min")
     tz = int(tz) if isinstance(tz, (int, float)) and -840 <= tz <= 840 else None
@@ -159,7 +160,15 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
             state = prior
 
     added_note, upload_action = "", None
-    docs = [a for a in (body.get("attachments") or []) if str(a.get("name", "")).lower().endswith((".pdf", ".docx", ".xlsx"))]
+    from backend.aios import agent as _agent_ctx
+
+    _agent_ctx.ATTACHMENTS.set([])                  # files attached to this message only
+    from backend.aios.ml import intent as _intent0
+
+    _r0 = _intent0.route(clean_q) if clean_q.strip() and body.get("attachments") else None
+    act_files = bool(_r0 is not None and _r0.confident and _r0.name in ("upload_file", "share_file", "send_message"))
+    docs = [a for a in (body.get("attachments") or [])
+            if act_files or str(a.get("name", "")).lower().endswith((".pdf", ".docx", ".xlsx"))]
     if docs and principal is not None:
         # PDFs / Word / Excel added in chat go to WayPoint, only after the user reviews and approves the upload
         from backend.aios import gate as _gate, untrusted as _untrusted, waypoint_docs
@@ -167,9 +176,15 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
         staged, failed = [], []
         for a in docs:
             try:
-                staged.append(waypoint_docs.stage(str(a["name"]), str(a.get("data") or "")))
+                staged.append(waypoint_docs.stage(str(a["name"]), str(a.get("data") or ""), any_type=act_files))
             except Exception as e:
                 failed.append(f"- **{a.get('name')}**: {str(e)[:200]}")
+        from backend.aios import agent as _agent
+        from backend.aios.ml import intent as _intent
+
+        if staged and act_files:
+            _agent.ATTACHMENTS.set(staged)     # "upload this and give B access" / "send this to B": the action planner takes them
+            staged = []
         if staged:
             try:
                 out = _gate.invoke(user, "waypoint.add_document", {"files": staged, "project": clean_q},
@@ -311,7 +326,9 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
 
             explicit_action = prov.kind == "cosmo" and not skill and (bool(agent.plan(clean_q)[1])
                                                                       or conversation.respond(user, q, scope) is not None
-                                                                      or bool(work_intents.which(clean_q)))  # everyday work questions
+                                                                      or bool(work_intents.which(clean_q))  # everyday work questions
+                                                                      or (scope == "all" and not agent._NAMES_DOCS.search(clean_q)
+                                                                          and bool(agent.semantic_steps(clean_q))))
             if (prov.ready and not explicit_action) or (skill and skill.name == "aios-live-debug"):
                 try:
                     res = agent.run_model(user, clean_q, principal, state=state, history=_history(body), provider=prov, scope=scope,
@@ -330,9 +347,7 @@ def _handle(body: dict, present: Callable[[dict], dict], legacy: Callable[[dict,
                 except llm_loop.ModelError as e:
                     logging.getLogger("cosmo.llm").warning("model loop unavailable, using built-in planner: %s", e.reason)
                     model_note = f"Note: the AI model couldn't be used for this answer ({e.reason}). I answered with built-in lookups."
-            else:
-                model_note = ("Note: No AI model is connected, so I can only handle requests I recognise. Type /aios-live-debug "
-                              "to see what's missing.")
+            # no model: by design. The agents, the semantic router and the local ML plan every turn (no note to show)
 
         def noted(res: dict) -> dict:
             if model_note and res.get("route") not in ("conversation",) and model_note not in str(res.get("answer", "")):

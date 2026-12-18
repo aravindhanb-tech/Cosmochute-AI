@@ -13,12 +13,13 @@ from typing import Any
 
 # argument values that are safe to keep as constants of a procedure (no personal data, no content)
 CONST_ARGS = {"days", "days_back", "days_ahead", "when", "limit", "state", "points", "max_chats", "max_teams",
-              "max_channels", "kind", "sources", "include_drafts"}
+              "max_channels", "kind", "sources", "include_drafts", "attendance", "booked_by_others"}
 # arguments that carry what this particular question was about: stored only as slot names
 SLOT_ARGS = {"person": "{person}", "channel": "{place}", "chat": "{place}", "topic": "{topic}", "query": "{subject}",
              "start": "{window}", "end": "{window}", "question": "{question}", "name": "{document}", "focus": "{topic}",
              "number": "{number}", "pr": "{number}", "req_id": "{id}", "cr_id": "{id}", "drive_id": "{document}",
-             "item_id": "{document}", "file": "{document}"}
+             "item_id": "{document}", "file": "{document}", "event_id": "{item}", "ref": "{item}", "id": "{item}",
+             "message_id": "{item}", "chat_id": "{place}", "attendees": "{person}", "to": "{person}", "people": "{person}"}
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _GUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)

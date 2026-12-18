@@ -16,7 +16,7 @@ from typing import Any
 
 _CACHE: dict[str, tuple[float, set[str]]] = {}
 _TTL = 120
-ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "approvals.pending", "ontology.impact", "git.changes"}
+ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "approvals.pending", "brief.daily_ops", "ops.ci_triage", "ontology.impact", "git.changes"}
 
 
 def _microsoft(actor_id: str) -> set[str]:
@@ -67,7 +67,8 @@ def _gitlab() -> set[str]:
         if not gitlab_client.configured():
             return set()
         level = gitlab_client.access_level()
-        out = {"gitlab.list_mrs", "gitlab.list_issues", "gitlab.mr_inspect", "gitlab.pipelines"} if level >= gitlab_client.REPORTER else set()
+        out = {"gitlab.list_mrs", "gitlab.list_issues", "gitlab.mr_inspect", "gitlab.pipelines", "gitlab.mr_discussion",
+               "gitlab.create_issue"} if level >= gitlab_client.REPORTER else set()
         if level >= gitlab_client.DEVELOPER:
             out |= {"gitlab.draft_fix_mr", "gitlab.merge_mr"}
         return out

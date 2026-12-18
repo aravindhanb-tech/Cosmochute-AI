@@ -1,7 +1,8 @@
 """Proactive live notifications for the signed-in person, from their own connected sources only.
 
   meeting   Teams/Outlook meetings starting within COSMO_NOTIFY_MEETING_MINUTES (default 30) or in progress,
-            with a one-click brief (attendees, agenda, linked files, meeting chat)
+            with a one-click brief (attendees, agenda, linked files, meeting chat); flags any meeting it overlaps
+  today     once a day: the meetings still ahead of you today, overlapping ones flagged (double-booked)
   invite    meetings someone else booked with you in the last COSMO_NOTIFY_INVITE_HOURS (default 72), still ahead:
             what, when, who organised it, who is invited, where (Teams / room), the agenda and your response,
             with one click to prepare for it
@@ -35,6 +36,9 @@ _SQL = """create table if not exists aios_notifications (
   notif_id text primary key, audience text not null, kind text not null, source text not null, title text not null,
   detail text not null default '', url text not null default '', prompt text not null default '', at text not null,
   created_at real not null)"""
+import contextvars  # noqa: E402
+
+_TZ: contextvars.ContextVar[int] = contextvars.ContextVar("cosmo_notify_tz", default=0)   # minutes east of UTC, from the browser
 _CACHE: dict[str, tuple[float, list[dict[str, Any]], list[dict[str, Any]]]] = {}
 _SYNCING: dict[str, float] = {}
 
@@ -91,12 +95,60 @@ def _call(actor_id: str, principal: Any, tool: str, args: dict[str, Any]) -> dic
     return out.get("result") if out.get("status") == "ok" else None
 
 
+def _busy(e: dict[str, Any]) -> bool:
+    return not e.get("cancelled") and e.get("your_response") != "declined" and bool(_parse(e.get("start")))
+
+
+def clashes(e: dict[str, Any], others: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Other meetings you haven't declined that overlap this one (you'd be double-booked)."""
+    s, en = _parse(e.get("start")), _parse(e.get("end"))
+    if not s or not en:
+        return []
+    out = []
+    for o in others:
+        if o is e or (o.get("event_id") and o.get("event_id") == e.get("event_id")) or not _busy(o):
+            continue
+        os_, oe = _parse(o.get("start")), _parse(o.get("end"))
+        if os_ and oe and os_ < en and s < oe:
+            out.append({"subject": o.get("subject") or "Meeting", "start": _iso(o.get("start")), "end": _iso(o.get("end")),
+                        "organizer": (o.get("organizer") or {}).get("name") or ""})
+    return out[:3]
+
+
+def _clash_text(cl: list[dict[str, str]]) -> str:
+    return (" · clashes with " + ", ".join(f"“{c['subject']}”" for c in cl)) if cl else ""
+
+
+def today(actor_id: str, principal: Any, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Once a day: the meetings still ahead of you today, with any that overlap flagged."""
+    now = _now()
+    local = now + dt.timedelta(minutes=_TZ.get())
+    if events is None:
+        r = _call(actor_id, principal, "calendar.meetings", {"days_back": 0, "days_ahead": 1, "max_pages": 1})
+        events = (r or {}).get("meetings") or []
+    end_of_day = (local.replace(hour=23, minute=59, second=59) - (local - now))
+    ahead = sorted((e for e in events if _busy(e) and now < (_parse(e.get("end")) or now) and (_parse(e.get("start")) or now) <= end_of_day),
+                   key=lambda e: e.get("start") or "")
+    if not ahead:
+        return []
+    items = [{"subject": e.get("subject") or "Meeting", "start": _iso(e.get("start")), "end": _iso(e.get("end")),
+              "where": "Teams" if e.get("teams_meeting") else (e.get("location") or ""), "organizer": (e.get("organizer") or {}).get("name") or "",
+              "clashes": clashes(e, events), "join_url": e.get("join_url") or ""} for e in ahead[:8]]
+    n_clash = sum(1 for i in items if i["clashes"])
+    detail = f"{len(ahead)} meeting{'s' if len(ahead) != 1 else ''} still ahead today" + (
+        f" · {n_clash} overlap{'s' if n_clash != 1 else ''} another" if n_clash else "")
+    return [{"id": _nid("today", local.date().isoformat()), "kind": "today", "source": "Calendar", "title": "Your meetings today",
+             "detail": detail, "today": items, "prompt": "What meetings do I have today?", "at": _iso(ahead[0].get("start")),
+             "urgent": bool(n_clash)}]
+
+
 def meetings(actor_id: str, principal: Any) -> list[dict[str, Any]]:
     lead = int(os.environ.get("COSMO_NOTIFY_MEETING_MINUTES", "30") or 30)
     r = _call(actor_id, principal, "calendar.meetings", {"days_back": 1, "days_ahead": 1, "max_pages": 1})
     out = []
     now = _now()
-    for e in (r or {}).get("meetings") or []:
+    events = (r or {}).get("meetings") or []
+    for e in events:
         s, en = _parse(e.get("start")), _parse(e.get("end"))
         if not s or not en or e.get("cancelled") or e.get("your_response") == "declined":
             continue
@@ -105,14 +157,15 @@ def meetings(actor_id: str, principal: Any) -> list[dict[str, Any]]:
         if not (live or soon):
             continue
         mins = max(0, int((s - now).total_seconds() // 60))
+        cl = clashes(e, events)
         out.append({"id": _nid("meeting", e.get("ref"), e.get("start")), "kind": "meeting", "source": "Calendar",
                     "title": e.get("subject") or "Meeting",
-                    "detail": "In progress now" if live else ("Starting now" if mins == 0 else f"Starts in {mins} min"),
+                    "detail": ("In progress now" if live else ("Starting now" if mins == 0 else f"Starts in {mins} min")) + _clash_text(cl),
                     "url": e.get("join_url") or e.get("web_link") or "", "join_url": e.get("join_url") or "",
-                    "meeting": _facts(e),
+                    "meeting": {**_facts(e), "clashes": cl},
                     "prompt": f"Prepare me for the meeting \"{e.get('subject') or ''}\" on {_iso(e.get('start'))[:10]}", "at": e.get("start"),
                     "ref": e.get("ref"), "urgent": True})
-    return out
+    return out + today(actor_id, principal, events)
 
 
 def _iso(ts: Any) -> str:
@@ -139,10 +192,13 @@ def _facts(e: dict[str, Any]) -> dict[str, Any]:
 def invites(actor_id: str, principal: Any) -> list[dict[str, Any]]:
     """Meetings another person booked with you recently that are still ahead of you."""
     hours = int(os.environ.get("COSMO_NOTIFY_INVITE_HOURS", "72") or 72)
-    r = _call(actor_id, principal, "calendar.meetings", {"days_back": 0, "days_ahead": 30, "booked_by_others": True, "max_pages": 2})
+    r = _call(actor_id, principal, "calendar.meetings", {"days_back": 0, "days_ahead": 30, "max_pages": 2})
     now = _now()
     out = []
-    for e in (r or {}).get("meetings") or []:
+    events = (r or {}).get("meetings") or []
+    for e in events:
+        if e.get("you_organized"):
+            continue                                 # only meetings someone else booked with you
         booked, start = _parse(e.get("booked_at")), _parse(e.get("start"))
         if not booked or not start or start <= now or e.get("cancelled") or e.get("your_response") == "declined":
             continue
@@ -154,9 +210,11 @@ def invites(actor_id: str, principal: Any) -> list[dict[str, Any]]:
         detail = f"{who} invited you" + (f" and {others} other{'s' if others != 1 else ''}" if others > 0 else "")
         if f["where"]:
             detail += f" · {f['where']}"
+        cl = clashes(e, events)
+        detail += _clash_text(cl)
         out.append({"id": _nid("invite", e.get("event_id") or e.get("ref"), e.get("start")), "kind": "invite", "source": "Calendar",
                     "title": e.get("subject") or "Meeting", "detail": detail,
-                    "url": f["join_url"] or f["web_link"], "join_url": f["join_url"], "meeting": f,
+                    "url": f["join_url"] or f["web_link"], "join_url": f["join_url"], "meeting": {**f, "clashes": cl},
                     "prompt": f"Prepare me for the meeting \"{e.get('subject') or ''}\" on {f['start'][:10]}",
                     "at": f["booked_at"] or e.get("start"), "urgent": start <= now + dt.timedelta(hours=24)})
     return out[:8]
@@ -226,6 +284,36 @@ def mentions(actor_id: str, principal: Any) -> list[dict[str, Any]]:
     return [{"id": _nid("mention", m.get("ref")), "kind": "mention", "source": "Teams", "title": f"{m.get('from') or 'Someone'} mentioned you",
              "detail": f"{m.get('where') or ''}: {(m.get('snippet') or '')[:140]}".strip(": "), "url": m.get("web_url") or "",
              "prompt": f"Show my Teams mentions from today", "at": m.get("when")} for m in (r or {}).get("mentions") or []][:6]
+
+
+def messages(actor_id: str, principal: Any) -> list[dict[str, Any]]:
+    """Teams chats where someone else wrote last today: people waiting on you."""
+    r = _call(actor_id, principal, "teams.chats", {"awaiting": True, "days": 1})
+    out = []
+    for c in (r or {}).get("chats") or []:
+        last = c.get("last") or {}
+        who = last.get("from") or "Someone"
+        out.append({"id": _nid("message", c.get("ref"), last.get("when")), "kind": "message", "source": "Teams",
+                    "title": f"{who} messaged you" + (f" in {c['name']}" if c.get("kind") != "1:1" and c.get("name") else ""),
+                    "detail": (last.get("snippet") or "")[:140], "url": c.get("web_url") or "", "who": who,
+                    "prompt": "Who is waiting on a reply from me?", "at": last.get("when")})
+    return out[:6]
+
+
+def shared(actor_id: str, principal: Any, days: int = 2) -> list[dict[str, Any]]:
+    """Files someone shared with you in the last couple of days."""
+    r = _call(actor_id, principal, "sharepoint.ask", {"question": "files shared with me", "list": True})
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    out = []
+    for f in (r or {}).get("files") or []:
+        when = _parse(f.get("shared_at") or f.get("modified"))
+        if when and when < cutoff:
+            continue
+        who = f.get("shared_by") or "Someone"
+        out.append({"id": _nid("share", f.get("cite"), f.get("shared_at")), "kind": "share", "source": "OneDrive",
+                    "title": f"{who} shared {f.get('name')}", "detail": f.get("location") or "", "url": f.get("web_url") or "",
+                    "who": who, "file": f.get("name"), "prompt": f"Brief me on {f.get('name')}", "at": f.get("shared_at") or f.get("modified")})
+    return out[:6]
 
 
 def _github_me() -> str:
@@ -370,13 +458,17 @@ def _identities() -> set[str]:
     return ids
 
 
-SOURCES = {"meetings": meetings, "invites": invites, "documents": documents, "mentions": mentions, "git": git, "issues": issues, "waypoint": waypoint}
-_APP = {"meetings": ("Calendar", "Microsoft 365"), "invites": ("Meeting invites", "Microsoft 365"), "documents": ("SharePoint", "Microsoft 365"), "mentions": ("Teams", "Microsoft 365"),
+SOURCES = {"meetings": meetings, "invites": invites, "messages": messages, "shared": shared, "documents": documents,
+           "mentions": mentions, "git": git, "issues": issues, "waypoint": waypoint}
+_APP = {"meetings": ("Calendar", "Microsoft 365"), "invites": ("Meeting invites", "Microsoft 365"),
+        "messages": ("Teams chats", "Microsoft 365"), "shared": ("Shared with you", "Microsoft 365"), "documents": ("SharePoint", "Microsoft 365"), "mentions": ("Teams", "Microsoft 365"),
         "git": ("GitHub / GitLab", "GitHub"), "issues": ("GitHub issues", "GitHub"), "waypoint": ("WayPoint", "WayPoint")}
 
 
-def live_feed(actor_id: str, refresh: bool = False) -> dict[str, Any]:
+def live_feed(actor_id: str, refresh: bool = False, tz_offset_min: int = 0) -> dict[str, Any]:
     from backend.aios import identity
+
+    _TZ.set(int(tz_offset_min or 0))
 
     principal = identity.resolve_principal(actor_id)
     ttl = int(os.environ.get("COSMO_NOTIFY_CACHE_SECONDS", "30") or 30)

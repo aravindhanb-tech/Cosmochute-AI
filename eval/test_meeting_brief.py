@@ -168,8 +168,10 @@ check("(c) get_meeting_details is served by mcp_calendar_mail", "calendar.get_me
 SID = "brief-conv"
 r1, c1, p1 = chat("Summarize today's brief and pending approvals", SID)
 a1 = r1.get("answer") or ""
-check("(a) turn 1 reads today's calendar and the approval queue only", set(tools_run(r1)) == {"calendar.meetings", "approvals.pending"}
-      and kern(r1).get("domain") == "m365_teams")
+inner1 = [x.get("tool") for s in (r1.get("agent_trace") or {}).get("steps") or [] for x in (s.get("result") or {}).get("steps") or []]
+check("(a) turn 1 runs the morning-brief workflow (calendar, approvals; no documents)", tools_run(r1) == ["brief.daily_ops"]
+      and kern(r1).get("domain") == "m365_teams" and any("calendarView" in x for x in p1)
+      and not any(t.startswith(("sharepoint.", "index.", "documents.")) for t in inner1))
 check("(a) turn 1: zero SharePoint / document lookups and no 'released document' refusal",
       not any(t in DOCS for t in c1) and "released document" not in a1.lower() and "couldn't find a released" not in a1.lower())
 check("(a) turn 1: today's meeting and a live '0 pending approvals'", "Rover Ops Catchup" in a1 and "0 pending approvals" in a1)

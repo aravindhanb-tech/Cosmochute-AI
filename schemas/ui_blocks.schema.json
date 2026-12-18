@@ -258,6 +258,25 @@
           },
           "type": "array"
         },
+        "blocked_items": {
+          "description": "WayPoint ids held up by those merge requests",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failing_mrs": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open merge requests with a failing pipeline; None when GitLab wasn't read"
+        },
         "meetings": {
           "items": {
             "$ref": "#/$defs/MeetingSummary"
@@ -296,7 +315,9 @@
         "window",
         "meetings",
         "pending_approvals",
-        "approvals"
+        "approvals",
+        "failing_mrs",
+        "blocked_items"
       ],
       "title": "DailyBriefBlock",
       "type": "object"
@@ -485,6 +506,13 @@
           "default": "",
           "type": "string"
         },
+        "blocks": {
+          "description": "WayPoint ids this merge request's failing pipeline holds up",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "draft": {
           "default": false,
           "type": "boolean"
@@ -530,7 +558,8 @@
         "target_branch",
         "pipeline_status",
         "merge_status",
-        "web_url"
+        "web_url",
+        "blocks"
       ],
       "title": "MRItem",
       "type": "object"

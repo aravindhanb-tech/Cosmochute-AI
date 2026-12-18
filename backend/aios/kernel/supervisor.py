@@ -134,11 +134,27 @@ def classify(q: str, scope: str, chat: dict[str, Any], graph_state: SharedGraphS
     if (named and held and not agent.time_args(q) and session_state.refers_back(q, chat) and session_state._FOLLOW.search(q)
             and set(named) <= {e.get("src", "") for e in held}):
         steps = session_state.followup_steps(q, chat, agent.Step)
+        if steps and agent.planner_overrides(q, steps):
+            steps = []                     # the question asks something else about it ("did I attend?"): plan it fresh
         if steps:
             from backend.aios.kernel.subgraphs import domain_of_tool
 
             return {"turn_kind": "continue", "domain": domain_of_tool(steps[0].tool) or FAMILY_DOMAIN.get(named[0], "sharepoint_rag"),
                     "planned": _steps_out(steps), "reason": f"follow-up about the {named[0]} item in the last answer"}
+    # an action (send, share, upload, book): the agent that owns what the planner understood ("send a message to janhavi saying the test
+    # report is ready" is a Teams action, not a document search, whatever words it shares with documents)
+    try:
+        from backend.aios.kernel.subgraphs import domain_of_tool
+
+        from backend.aios import act_plan
+
+        fresh = [x for x in agent.plan(q, scope)[0] if x.tool in set(act_plan.ACTION_TOOL.values())]
+    except Exception:
+        fresh = []
+    doms = [d for d in (domain_of_tool(x.tool) for x in fresh) if d]
+    if doms:
+        return {"turn_kind": "fresh", "domain": doms[0], "planned": _steps_out([x for x in fresh if domain_of_tool(x.tool) == doms[0]]),
+                "reason": "new question: an action, for the agent that can do it"}
     if named and not session_state.is_condense(q):
         target = named[0]
         switching = bool(active) and FAMILY_DOMAIN.get(target) != FAMILY_DOMAIN.get(active)

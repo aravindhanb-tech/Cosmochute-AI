@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -204,7 +206,11 @@ def _inspect_with_summary(user: str, cite: str) -> dict:
 def _live_notifications(q: dict) -> dict:
     from backend.aios import notifications as aios_notifications
 
-    return aios_notifications.live_feed(q["user"], refresh=q.get("refresh") == "1")
+    try:                                   # the browser's own UTC offset, so "today" is the person's day
+        tz = max(-840, min(840, int(q.get("tz") or 0)))
+    except (TypeError, ValueError):
+        tz = 0
+    return aios_notifications.live_feed(q["user"], refresh=q.get("refresh") == "1", tz_offset_min=tz)
 
 
 def _voice_config(user: str) -> dict:
@@ -292,7 +298,14 @@ def _verify_session(token: str) -> dict:
     return {"valid": bool(claims), "claims": claims}
 
 
+def _ml_status(q: dict) -> dict:
+    from backend.aios import crews, ml
+
+    return {"ml": ml.status(), "crews": crews.CREWS}
+
+
 ROUTES_GET = {
+    "/api/ml/status": _ml_status,
     "/api/health": lambda q: {
         "ok": True,
         "runtime": get_config().runtime_mode,
@@ -320,6 +333,7 @@ ROUTES_GET = {
     "/api/tools": lambda q: tools.list_tools(q["user"]),
     "/api/briefing": lambda q: briefing.build_morning_brief(q["user"]),
     "/api/workflows": lambda q: automations.list_workflows(q["user"]),
+    "/api/workflows/daily_ops_digest": lambda q: _daily_digest(q),
     "/api/users": lambda q: store.users(),
     "/api/approvals": lambda q: [
         r for r in workflow.all_requests() if r["data_class"] in store.user(q["user"])["groups"]
@@ -633,12 +647,47 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e).strip("'")})
         if path == "/webhooks/waypoint":
             return self._run(lambda r: waypoint_client.handle_webhook(self.headers, r), raw)
+        if path == "/webhooks/m365":
+            # SharePoint / OneDrive change notifications: validationToken handshake, clientState checked (fail-closed),
+            # each notification handled once; new ones start the spec change check for the signed-in people
+            from backend.aios.triggers import events as triggers
+
+            try:
+                code, ctype, payload = sharepoint_client.handle_graph_webhook(q, raw)
+            except PermissionError as e:
+                return self.send(403, {"error": str(e).strip("'")})
+            except Exception as e:
+                return self.send(400, {"error": str(e).strip("'")})
+            if ctype == "application/json" and isinstance(payload, dict):
+                payload["spec_check"] = triggers.m365(payload.get("results") or [])
+            return self.send(code, payload, ctype)
+        if path == "/api/teams/message-action":
+            # Teams message extension ("Track this"): Bot Framework-signed only; runs for the verified person only
+            from backend.aios.protocol import teams_cards
+            from backend.aios.triggers import events as triggers
+
+            try:
+                teams_cards.verify_bot_request(self.headers.get("Authorization", ""))
+            except PermissionError as e:
+                return self.send(401, {"error": str(e)})
+            activity = json.loads(raw or b"{}")
+            oid = str(((activity.get("from") or {}).get("aadObjectId")) or "")
+            out = triggers.teams_message_action(activity, oid)
+            out.pop("workflow", None)
+            return self.send(200, out)
         if path == "/webhooks/github":
             return self._run(lambda r: github_client.handle_webhook(self.headers, r), raw)
         if path == "/webhooks/gitlab":
             from backend.aios import notifications as aios_notifications
 
-            return self._run(lambda r: aios_notifications.from_gitlab_webhook(self.headers, r), raw)
+            def _gitlab(r: bytes) -> dict:
+                from backend.aios.triggers import events as triggers
+
+                out = aios_notifications.from_gitlab_webhook(self.headers, r)     # verifies the secret first
+                out["triage"] = triggers.gitlab(self.headers, json.loads(r.decode("utf-8") or "{}"))
+                return out
+
+            return self._run(_gitlab, raw)
         if path == "/a2a":
             # A2A JSON-RPC: only peers holding a grant we issued; scoped READ tools only; every call goes through the gate
             from backend.aios.protocol import a2a
@@ -662,9 +711,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)
 
+        body = json.loads(raw or b"{}") if path in ROUTES_POST or path.startswith("/api/approvals/") else {}
+        commit = re.fullmatch(r"/api/approvals/([A-Za-z0-9_-]{4,64})/commit", path)
+        if commit:          # Approve & Commit by checkpoint id: same two-step check (idempotency key + diff hash)
+            body = {**body, "approval_id": commit.group(1)}
+            path = "/api/aios/approvals/approve"
         if path not in ROUTES_POST:
             return self.send(404, {"error": "not found"})
-        body = json.loads(raw or b"{}")
         try:
             if path not in _PUBLIC_POST and ("user" in body or path == "/api/mcp" or path.startswith("/api/aios/") or not get_config().dev_mock_auth):
                 body["user"] = auth_policy.resolve_actor_from_request(self.headers, body.get("user"))
@@ -739,6 +792,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, path.read_bytes(), ctype)
 
 
+def _daily_digest(q: dict) -> dict:
+    """The morning brief on demand (the Teams Personal Tab and any client): blocks, Teams cards and text. Reads only."""
+    from backend.aios import identity
+    from backend.aios.triggers import scheduler
+
+    off = str(q.get("tz_offset_min") or "")
+    return scheduler.build(q["user"], identity.resolve_principal(q["user"]), int(off) if off.lstrip("-").isdigit() else None)
+
+
 def main(host: str | None = None, port: int | None = None) -> None:
     import os
     import threading
@@ -762,14 +824,17 @@ def main(host: str | None = None, port: int | None = None) -> None:
     from backend.aios import notifications as aios_notifications
 
     aios_notifications.poller()
+    from backend.aios.triggers import scheduler as _scheduler
+
+    _scheduler.start()                            # the morning brief, only when COSMO_DIGEST_SCHEDULE is set
     import logging as _logging
 
     if not _logging.getLogger().handlers:
         _logging.basicConfig(level=_logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
-        from backend.aios.cosmo_native import policy as _cosmo_native
+        from backend.aios.cosmo_native import policy as _router
 
-        _cosmo_native.ensure_trained_async()      # the built-in Cosmo model trains in seconds on first start
+        _router.ensure_trained_async()            # the trained tool router (no chat model): trains in seconds on first start
     except Exception:
         _logging.getLogger("cosmo.native").exception("could not start Cosmo model training")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

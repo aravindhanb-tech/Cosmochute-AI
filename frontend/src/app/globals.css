@@ -2528,6 +2528,26 @@ table.data-table th {
 .answer-body .answer-pre { margin: 6px 0 10px; padding: 10px 12px; border-radius: 8px; background: var(--surface-2, #f4f4f5);
   font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre; }
 
+/* Meeting reminders: overlapping meetings and the "today" list */
+.meeting-clash { color: var(--warn, #b45309); font-weight: 600; font-size: 12px; }
+.today-list { margin: 6px 0 4px; padding-left: 16px; display: grid; gap: 4px; font-size: 12.5px; }
+
+/* Teams messages as sent: tables, quoted message bodies, and the on-request message snapshot card */
+.answer-body .answer-table-wrap { overflow-x: auto; margin: 4px 0 10px; }
+.answer-body .answer-table { border-collapse: collapse; font-size: 13px; }
+.answer-body .answer-table td { border: 1px solid var(--border, #e4e4e7); padding: 4px 8px; vertical-align: top; }
+.answer-body .answer-quote { margin: 2px 0 10px; padding: 6px 12px; border-left: 3px solid var(--border, #d4d4d8);
+  background: var(--surface-2, #f4f4f5); border-radius: 0 8px 8px 0; }
+.answer-body .answer-quote > :last-child { margin-bottom: 0; }
+.teams-card { margin: 6px 0 12px; padding: 12px 14px; border: 1px solid var(--border, #e4e4e7); border-radius: 10px;
+  background: var(--surface, #fff); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06); max-width: 640px; }
+.teams-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.teams-card-avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;
+  font-weight: 600; background: #5b5fc7; color: #fff; flex: none; }
+.teams-card-meta { display: grid; line-height: 1.3; font-size: 13px; }
+.teams-card-atts { font-size: 12px; margin-top: 6px; }
+.teams-card-link { display: inline-block; margin-top: 8px; font-size: 13px; }
+
 /* Narrow screens: the open drawer hides the chat behind it, so answer text never shows through cut mid-line */
 @media (max-width: 768px) {
   .mobile-scrim { background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }

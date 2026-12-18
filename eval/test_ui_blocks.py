@@ -178,7 +178,8 @@ b1 = blocks(t1, "daily_brief")
 check("2. turn 1: one daily_brief with today's meeting and 0 pending approvals",
       len(b1) == 1 and [m["event_id"] for m in b1[0]["meetings"]] == [EVENT_ID] and b1[0]["pending_approvals"] == 0)
 check("2. turn 1: Calendar + approvals only, served by mcp_calendar_mail; no Sources, no document refusal",
-      set(tools(t1)) == {"calendar.meetings", "approvals.pending"} and not t1["sources"]
+      {"calendar.meetings", "approvals.pending"} <= set(tools(t1)) and not any(t.startswith(("sharepoint.", "index.", "documents."))
+                                                                                for t in tools(t1)) and not t1["sources"]
       and "released document" not in t1["answer_markdown"].lower()
       and next(c for c in t1["tool_run"]["calls"] if c["tool"] == "calendar.meetings")["server"] == "mcp_calendar_mail")
 check("2. turn 1: TurnResponse ids", t1["thread_id"] == "thread-brief" and t1["turn_id"].startswith("turn-") and t1["trace_id"]

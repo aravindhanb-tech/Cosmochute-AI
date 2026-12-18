@@ -143,8 +143,17 @@ def _norm(s: str) -> str:
 
 
 def _name_match(want: str, *names: str) -> bool:
+    """Full name, first name, part of a name ("Aravindh" for Aravindhan), or a name one letter off ("Jahnavi")."""
     w = _norm(want)
-    return bool(w) and any(w in _norm(n) or all(p in _norm(n) for p in w.split()) for n in names if n)
+    if not w:
+        return False
+    if any(w in _norm(n) or all(p in _norm(n) for p in w.split()) for n in names if n):
+        return True
+    from rapidfuzz import fuzz
+
+    typed = [t for t in w.split() if len(t) >= 4]
+    return bool(typed) and any(all(max((fuzz.ratio(t, x) for x in _norm(n).split()), default=0) >= 85 for t in typed)
+                               for n in names if n)
 
 
 def _ref(*parts: str) -> str:
@@ -264,13 +273,62 @@ def calendar_meetings(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             rec["agenda"] = rec["agenda"][:600]          # the list keeps a short agenda; the detail view reads it in full
             out.append(rec)
         out.sort(key=lambda m: m["start"] or "", reverse=(str(args.get("when") or "past") not in ("upcoming", "today")))
+    if args.get("attendance"):
+        for rec in out[:6]:                           # "did I attend?": what your own sign-in can see, per meeting
+            rec["attendance"] = attendance_signal(perms, rec, ctx.principal.oid)
     # Who actually joined lives in attendance reports (OnlineMeetingArtifact.Read.All), which this app does not read.
     attendance_note = ("Attendees are the people invited and how they responded. Actual join and leave times come from "
                        "Teams attendance reports, which need the OnlineMeetingArtifact.Read.All permission. That permission isn't on your token "
                        "and this app doesn't request it.") if out else ""
     return {"window": label, "start": _utc(start), "end": _utc(end), "meetings": out[: int(args.get("limit", 50))],
             "query": str(args.get("query") or ""), "person": str(args.get("person") or ""),
+            "booked_by_others": bool(args.get("booked_by_others")),
             "total": len(out), "attendance_note": attendance_note, **perms.report()}
+
+
+_MEETING_CHAT = re.compile(r"(19:meeting_[^/@?&]+@thread\.v2)")
+
+
+def attendance_signal(perms: Perms, rec: dict[str, Any], me_oid: str) -> dict[str, Any]:
+    """Whether you were in a meeting, from what your own sign-in can read (no organizer-only reports, no admin scopes):
+
+      status    ended / in progress / upcoming, from the meeting's own times
+      joined    True / False when the meeting chat's "call ended" event lists who was in the call (Graph
+                callEndedEventMessageDetail.callParticipants); None when there is no such record to read
+      posted    you wrote in the meeting chat around the meeting
+      response  what you replied to the invite"""
+    now = dt.datetime.now(dt.timezone.utc)
+    st, en = _ts(rec.get("start")), _ts(rec.get("end"))
+    status = "upcoming" if st and st > now else "in progress" if en and en > now else "ended"
+    out: dict[str, Any] = {"status": status, "response": rec.get("your_response") or "no response", "joined": None,
+                           "posted": False, "chat_read": False, "call_found": False}
+    if status == "upcoming" or not rec.get("teams_meeting"):
+        return out
+    m = _MEETING_CHAT.search(urllib.parse.unquote(rec.get("join_url") or ""))
+    if not m or not perms.has("chat_messages"):
+        return out
+    lo, hi = (st or now) - dt.timedelta(minutes=30), (en or now) + dt.timedelta(hours=3)
+    try:                                             # quietly: a meeting chat you aren't a member of is simply not read
+        res = _ms().graph(perms.actor_id, "GET", f"/chats/{_ms().graph_id(m.group(1), 'chat id')}/messages?$top=50")
+    except Exception:
+        return out
+    out["chat_read"] = True
+    for msg in (res or {}).get("value", []):
+        when = _ts(msg.get("createdDateTime"))
+        if not when or not lo <= when <= hi:          # a recurring meeting shares one chat: only this occurrence counts
+            continue
+        ev = msg.get("eventDetail") or {}
+        if "callEndedEventMessageDetail" in str(ev.get("@odata.type") or ""):
+            out["call_found"] = True
+            ids = {((p.get("participant") or {}).get("user") or {}).get("id") for p in ev.get("callParticipants") or []}
+            if me_oid in ids:
+                out["joined"] = True
+            elif out["joined"] is None:
+                out["joined"] = False
+        frm = ((msg.get("from") or {}).get("user") or {}).get("id")
+        if frm == me_oid and msg.get("messageType", "message") == "message":
+            out["posted"] = True
+    return out
 
 
 _LINK = re.compile(r"https://[^\s\"'<>)]+")
@@ -442,8 +500,14 @@ def _item(m: dict[str, Any], where: str, kind: str, link: str, scanned: list[unt
         text = f"[{', '.join(x for x in atts if x) or 'attachment'}]" if atts else "[no text: image, reaction or card]"
     u = untrusted.scan(text, f"teams:{kind}")
     scanned.append(u)
+    from backend.aios import teams_format
+
+    body = (m.get("body") or {})
+    md = teams_format.to_markdown(body.get("content", "")) if body.get("contentType", "html") == "html" else ""
+    rich = untrusted.scan(md, f"teams:{kind}").text if teams_format.is_rich(md) else ""     # as sent: tables, lines, lists
+    atts = [str(a.get("name") or "") for a in m.get("attachments") or [] if a.get("name")]
     return {"ref": _ref(m.get("id", ""), where), "chat_id": m.get("chatId") or "", "from": who, "from_id": who_id, "where": where, "kind": kind,
-            "when": m.get("createdDateTime"), "snippet": u.text[:400], "flags": u.flags,
+            "when": m.get("createdDateTime"), "snippet": u.text[:400], "flags": u.flags, "body_md": rich, "attachments": atts[:6],
             "web_url": m.get("webUrl") or link, "importance": m.get("importance") or "normal"}
 
 
@@ -586,6 +650,8 @@ TOOL_CAPS: dict[str, list[tuple[str, str]]] = {
     "people.find": [("people_search", "Company directory search"), ("chats", "People in your chats"), ("calendar", "People in your meetings")],
     "calendar.free_busy": [("free_busy", "Free/busy")],
     "calendar.book_meeting": [("book_meeting", "Book meetings")],
+    "teams.send_message": [("send_chat", "Send Teams messages"), ("create_chat", "Start a 1:1 chat")],
+    "sharepoint.upload_share": [("write_files", "Upload to your OneDrive")],
     "teams.post_channel_update": [("post_channel_message", "Post to a channel")],
     "sharepoint.brief": [("files", "SharePoint / OneDrive files")],
     "sharepoint.ask": [("files", "SharePoint / OneDrive files")],
