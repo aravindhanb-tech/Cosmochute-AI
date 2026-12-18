@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -194,10 +196,21 @@ def _documents_list(q: dict) -> dict:
     return {"documents": [{k: d.get(k) for k in keep} for d in docs]}
 
 
+def _inspect_with_summary(user: str, cite: str) -> dict:
+    """The source viewer's payload plus a plain-code summary of the document (no AI model)."""
+    from backend.aios import doc_summary
+
+    return doc_summary.attach(document_inspector.inspect_source(user, cite))
+
+
 def _live_notifications(q: dict) -> dict:
     from backend.aios import notifications as aios_notifications
 
-    return aios_notifications.live_feed(q["user"], refresh=q.get("refresh") == "1")
+    try:                                   # the browser's own UTC offset, so "today" is the person's day
+        tz = max(-840, min(840, int(q.get("tz") or 0)))
+    except (TypeError, ValueError):
+        tz = 0
+    return aios_notifications.live_feed(q["user"], refresh=q.get("refresh") == "1", tz_offset_min=tz)
 
 
 def _voice_config(user: str) -> dict:
@@ -227,6 +240,22 @@ def _bus_dispatch(b: dict) -> dict:
     rep = bus.dispatch(b["user"], principal, env, str(b.get("question", "")))
     rep.pop("_out", None)
     return rep
+
+
+def _announce_decision(user: str, out: dict) -> dict:
+    """approval_committed on the person's live stream once Approve & Commit (or Dismiss) has finished."""
+    try:
+        from backend.aios.protocol import events, ui_blocks
+
+        aid = str(out.get("approval_id") or (out.get("approval") or {}).get("approval_id") or "")
+        st = str(out.get("status") or "")
+        if aid and st in ("committed", "rejected", "failed"):
+            events.publish(user, ui_blocks.ApprovalCommittedEvent(approval_id=aid, status=st, title=str(out.get("title") or "")))
+    except Exception:
+        import logging
+
+        logging.getLogger("cosmo.api").exception("could not announce the approval decision")
+    return out
 
 
 def _legacy_chat(body: dict, q: str, scope: str) -> dict:
@@ -269,7 +298,14 @@ def _verify_session(token: str) -> dict:
     return {"valid": bool(claims), "claims": claims}
 
 
+def _ml_status(q: dict) -> dict:
+    from backend.aios import crews, ml
+
+    return {"ml": ml.status(), "crews": crews.CREWS}
+
+
 ROUTES_GET = {
+    "/api/ml/status": _ml_status,
     "/api/health": lambda q: {
         "ok": True,
         "runtime": get_config().runtime_mode,
@@ -287,7 +323,7 @@ ROUTES_GET = {
     },
     "/api/bedrock/status": lambda q: bedrock_reasoner.gateway_status(),
     "/api/parameters": lambda q: store.list_tracked_parameters(store.user(q["user"])["groups"]),
-    "/api/document/inspect": lambda q: document_inspector.inspect_source(q["user"], q["cite"]),
+    "/api/document/inspect": lambda q: _inspect_with_summary(q["user"], q["cite"]),
     "/api/auth/roles": lambda q: auth.public_role_directory(),
     "/api/team/directory": lambda q: auth.public_role_directory(),
     "/api/m365/doc": lambda q: workflow.read_word_content(q["user"], q["doc_id"], q.get("revision", "")),
@@ -297,6 +333,7 @@ ROUTES_GET = {
     "/api/tools": lambda q: tools.list_tools(q["user"]),
     "/api/briefing": lambda q: briefing.build_morning_brief(q["user"]),
     "/api/workflows": lambda q: automations.list_workflows(q["user"]),
+    "/api/workflows/daily_ops_digest": lambda q: _daily_digest(q),
     "/api/users": lambda q: store.users(),
     "/api/approvals": lambda q: [
         r for r in workflow.all_requests() if r["data_class"] in store.user(q["user"])["groups"]
@@ -411,6 +448,7 @@ ROUTES_POST = {
         b.get("access_group", "general"),
     ),
     "/api/chat": _handle_chat,
+    "/api/turn": lambda b: __import__("backend.aios.protocol.turn", fromlist=["x"]).handle(b, _handle_chat),
     "/api/upload": _handle_upload,
     "/api/approvals/inspect": lambda b: workflow.inspect_approval_diff(b["user"], b["id"]),
     "/api/decide": lambda b: workflow.decide(b["user"], b["id"], b["action"], b.get("comment", "")),
@@ -469,9 +507,9 @@ ROUTES_POST = {
     # ---- Company AI OS: READ/DRAFT/WRITE gate, two-step approvals, ontology, index, skills
     "/api/aios/invoke": lambda b: aios_gate.invoke(b["user"], str(b.get("tool", "")), b.get("args") or {}, provenance="user_intent"),
     "/api/aios/approvals/inspect": lambda b: aios_gate.inspect(b["user"], _screen(b, "approval_id")),
-    "/api/aios/approvals/approve": lambda b: aios_kernel.approve(
-        b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", ""))),
-    "/api/aios/approvals/reject": lambda b: aios_kernel.reject(b["user"], str(b.get("approval_id", ""))),
+    "/api/aios/approvals/approve": lambda b: _announce_decision(b["user"], aios_kernel.approve(
+        b["user"], _screen(b, "approval_id"), str(b.get("idem_key", "")), str(b.get("diff_hash", "")))),
+    "/api/aios/approvals/reject": lambda b: _announce_decision(b["user"], aios_kernel.reject(b["user"], str(b.get("approval_id", "")))),
     "/api/aios/approvals/card": lambda b: _approval_card(b),
     "/api/aios/approvals/revise": lambda b: aios_gate.revise(b["user"], _screen(b, "approval_id"), dict(b.get("edits") or {})),
     "/api/studio/list": lambda b: _studio(b, "list"),
@@ -497,6 +535,7 @@ _PUBLIC_POST = {"/api/auth/microsoft/exchange", "/api/auth/microsoft/signout", "
 
 for _gh_path in github_client.API_GET:
     ROUTES_GET[_gh_path] = (lambda p: (lambda q: github_client.api_get(q["user"], p, q)))(_gh_path)
+ROUTES_GET["/api/gitlab/activity"] = lambda q: __import__("backend.connectors.gitlab_client", fromlist=["x"]).activity()
 for _ms_path in m365_client.API_GET:
     ROUTES_GET[_ms_path] = (lambda p: (lambda q: m365_client.api_get(q["user"], p, q)))(_ms_path)
 
@@ -508,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
     def _cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery, X-WayPoint-Signature, Last-Event-ID")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -556,17 +595,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"service": "cosmochute-backend", "status": "ok"})
         if url.path.startswith("/file/"):
             return self._serve_file(url)
-        if url.path == "/api/auth/microsoft/login":
+        if url.path in ("/.well-known/agent-card.json", "/.well-known/agent.json", "/.well-known/jwks.json"):
+            # A2A: the signed Agent Card and the public keys that verify it (public by design, no user data)
+            from backend.aios.protocol import a2a
+
             try:
-                return self._redirect(ms_oauth.build_login_redirect())
+                return self.send(200, a2a.jwks() if url.path.endswith("jwks.json") else a2a.card_json())
+            except Exception as e:
+                return self.send(503, {"error": f"agent card unavailable ({type(e).__name__})"})
+        if url.path == "/api/auth/microsoft/login":
+            rt = ""
+            try:
+                rt = (parse_qs(url.query).get("return_to") or [""])[0]
+                return self._redirect(ms_oauth.build_login_redirect(rt))
             except PermissionError as e:
-                return self._redirect(ms_oauth.error_redirect(str(e)))
+                return self._redirect(ms_oauth.error_redirect(str(e), ms_oauth.return_base(rt)))
         if url.path == "/api/auth/callback":
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
                 return self._redirect(ms_oauth.handle_callback(q))
             except Exception as e:
                 return self._redirect(ms_oauth.error_redirect(str(e)))
+        if url.path == "/api/stream":
+            return self._stream(url)
         if url.path in ROUTES_GET:
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
@@ -596,12 +647,55 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e).strip("'")})
         if path == "/webhooks/waypoint":
             return self._run(lambda r: waypoint_client.handle_webhook(self.headers, r), raw)
+        if path == "/webhooks/m365":
+            # SharePoint / OneDrive change notifications: validationToken handshake, clientState checked (fail-closed),
+            # each notification handled once; new ones start the spec change check for the signed-in people
+            from backend.aios.triggers import events as triggers
+
+            try:
+                code, ctype, payload = sharepoint_client.handle_graph_webhook(q, raw)
+            except PermissionError as e:
+                return self.send(403, {"error": str(e).strip("'")})
+            except Exception as e:
+                return self.send(400, {"error": str(e).strip("'")})
+            if ctype == "application/json" and isinstance(payload, dict):
+                payload["spec_check"] = triggers.m365(payload.get("results") or [])
+            return self.send(code, payload, ctype)
+        if path == "/api/teams/message-action":
+            # Teams message extension ("Track this"): Bot Framework-signed only; runs for the verified person only
+            from backend.aios.protocol import teams_cards
+            from backend.aios.triggers import events as triggers
+
+            try:
+                teams_cards.verify_bot_request(self.headers.get("Authorization", ""))
+            except PermissionError as e:
+                return self.send(401, {"error": str(e)})
+            activity = json.loads(raw or b"{}")
+            oid = str(((activity.get("from") or {}).get("aadObjectId")) or "")
+            out = triggers.teams_message_action(activity, oid)
+            out.pop("workflow", None)
+            return self.send(200, out)
         if path == "/webhooks/github":
             return self._run(lambda r: github_client.handle_webhook(self.headers, r), raw)
         if path == "/webhooks/gitlab":
             from backend.aios import notifications as aios_notifications
 
-            return self._run(lambda r: aios_notifications.from_gitlab_webhook(self.headers, r), raw)
+            def _gitlab(r: bytes) -> dict:
+                from backend.aios.triggers import events as triggers
+
+                out = aios_notifications.from_gitlab_webhook(self.headers, r)     # verifies the secret first
+                out["triage"] = triggers.gitlab(self.headers, json.loads(r.decode("utf-8") or "{}"))
+                return out
+
+            return self._run(_gitlab, raw)
+        if path == "/a2a":
+            # A2A JSON-RPC: only peers holding a grant we issued; scoped READ tools only; every call goes through the gate
+            from backend.aios.protocol import a2a
+
+            try:
+                return self.send(200, a2a.handle_jsonrpc(json.loads(raw or b"{}"), dict(self.headers.items())))
+            except ValueError:
+                return self.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
         if path == "/api/teams/invoke":
             # Teams Universal Actions: only Bot Framework-signed requests for our bot; the person is re-checked per change
             from backend.aios.protocol import teams_cards
@@ -617,9 +711,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
             return self._run(lambda b: teams_client.handle_action_callback(self.headers, b), body)
 
+        body = json.loads(raw or b"{}") if path in ROUTES_POST or path.startswith("/api/approvals/") else {}
+        commit = re.fullmatch(r"/api/approvals/([A-Za-z0-9_-]{4,64})/commit", path)
+        if commit:          # Approve & Commit by checkpoint id: same two-step check (idempotency key + diff hash)
+            body = {**body, "approval_id": commit.group(1)}
+            path = "/api/aios/approvals/approve"
         if path not in ROUTES_POST:
             return self.send(404, {"error": "not found"})
-        body = json.loads(raw or b"{}")
         try:
             if path not in _PUBLIC_POST and ("user" in body or path == "/api/mcp" or path.startswith("/api/aios/") or not get_config().dev_mock_auth):
                 body["user"] = auth_policy.resolve_actor_from_request(self.headers, body.get("user"))
@@ -628,6 +726,31 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError as e:
             return self.send(403, {"error": str(e).strip("'")})
         self._run(ROUTES_POST[path], body)
+
+    def _stream(self, url) -> None:
+        """GET /api/stream: Server-Sent Events for the signed-in person (approvals, alerts, turn progress)."""
+        from backend.aios.protocol import events
+
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            user = auth_policy.resolve_actor_from_request(self.headers, q.get("user"))
+        except PermissionError as e:
+            return self.send(403, {"error": str(e).strip("'")})
+        self.send_response(200)
+        self._cors_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for chunk in events.stream(user, self.headers.get("Last-Event-ID") or q.get("last_event_id"),
+                                       alerts=q.get("alerts", "1") != "0"):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass                                            # the client went away
 
     def _run(self, fn, arg) -> None:
         try:
@@ -669,6 +792,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, path.read_bytes(), ctype)
 
 
+def _daily_digest(q: dict) -> dict:
+    """The morning brief on demand (the Teams Personal Tab and any client): blocks, Teams cards and text. Reads only."""
+    from backend.aios import identity
+    from backend.aios.triggers import scheduler
+
+    off = str(q.get("tz_offset_min") or "")
+    return scheduler.build(q["user"], identity.resolve_principal(q["user"]), int(off) if off.lstrip("-").isdigit() else None)
+
+
 def main(host: str | None = None, port: int | None = None) -> None:
     import os
     import threading
@@ -692,14 +824,17 @@ def main(host: str | None = None, port: int | None = None) -> None:
     from backend.aios import notifications as aios_notifications
 
     aios_notifications.poller()
+    from backend.aios.triggers import scheduler as _scheduler
+
+    _scheduler.start()                            # the morning brief, only when COSMO_DIGEST_SCHEDULE is set
     import logging as _logging
 
     if not _logging.getLogger().handlers:
         _logging.basicConfig(level=_logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
-        from backend.aios.cosmo_native import policy as _cosmo_native
+        from backend.aios.cosmo_native import policy as _router
 
-        _cosmo_native.ensure_trained_async()      # the built-in Cosmo model trains in seconds on first start
+        _router.ensure_trained_async()            # the trained tool router (no chat model): trains in seconds on first start
     except Exception:
         _logging.getLogger("cosmo.native").exception("could not start Cosmo model training")
     ThreadingHTTPServer((host, port), Handler).serve_forever()

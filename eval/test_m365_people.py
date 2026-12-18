@@ -243,7 +243,8 @@ bk = P("book a 45 min Teams meeting with Avery and Riley tomorrow at 3pm about w
 check("route: booking parsed (attendees, day, time, duration, online, subject)",
       bk and bk[0][0] == "calendar.book_meeting" and bk[0][1]["attendees"] == ["Avery", "Riley"] and bk[0][1]["day"] == "tomorrow"
       and bk[0][1]["time"] == "3pm" and bk[0][1]["duration"] == 45 and bk[0][1]["online"] and bk[0][1]["subject"] == "wheel tests")
-check("route: 'who is Avery Example' -> people.find", P("who is Avery Example?") == [("people.find", {"name": "Avery Example"})])
+check("route: 'who is Avery Example' -> people.find first (documents only when the directory has nobody)",
+      P("who is Avery Example?")[0] == ("people.find", {"name": "Avery Example"}))
 check("route: plain 'my meetings tomorrow' still goes to calendar.meetings",
       P("what meetings do I have tomorrow?")[0][0] == "calendar.meetings")
 

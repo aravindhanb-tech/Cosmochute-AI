@@ -1,0 +1,21 @@
+model
+  schema 1.1
+
+type user
+
+# a Cosmo agent (or a delegated external agent) acts only for the users who delegate to it
+type agent
+  relations
+    define delegator: [user]
+
+# one per tool source (teams, github, waypoint, ...): usable when the user's own credential covers it
+type source
+  relations
+    define connected: [user]
+
+# a tool belongs to one source; calling it needs the user to delegate to the calling agent and be connected to the source
+type tool
+  relations
+    define source: [source]
+    define agent: [agent]
+    define can_call: connected from source and delegator from agent

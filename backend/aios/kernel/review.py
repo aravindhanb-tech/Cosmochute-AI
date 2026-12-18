@@ -108,6 +108,14 @@ def open_review(actor_id: str, os_action: dict[str, Any] | None) -> dict[str, An
         graph().invoke({"approval_id": aid, "tool": appr.get("tool") or os_action.get("tool", ""), "actor_id": actor_id,
                         "preview": {k: appr.get(k) for k in ("title", "target", "summary", "warnings", "expires_in")},
                         "status": "approval_required"}, _cfg(aid))
+    try:
+        from backend.aios.kernel import durable
+
+        durable.pause("review", aid, thread_id(aid), actor_id, _wait_s(appr))
+    except Exception:                       # the review itself is already safe in the checkpoint
+        import logging
+
+        logging.getLogger("cosmo.durable").exception("durable pause failed")
     return {"approval_id": aid, "tool": appr.get("tool") or os_action.get("tool", ""), "title": appr.get("title") or "",
             "status": "approval_required", "thread_id": thread_id(aid)}
 
@@ -124,7 +132,29 @@ def resume(actor_id: str, approval_id: str, decision: str, idem_key: str = "", d
         if out.get("error_kind") in ("denied", "input"):
             raise gate.GateDenied(out["error"])
         raise ValueError(out["error"])
+    if out.get("status") in _DONE:
+        try:
+            from backend.aios.kernel import durable
+
+            durable.finish(approval_id, decision)
+        except Exception:
+            import logging
+
+            logging.getLogger("cosmo.durable").exception("durable finish failed")
     return out.get("result") or {}
+
+
+def _wait_s(appr: dict[str, Any]) -> int | None:
+    """The review stays open as long as the staged change does (its expiry), else the durable default."""
+    try:
+        from backend.aios import gate
+
+        row = gate._row(appr.get("approval_id", ""))
+        import time as _t
+
+        return max(60, int(row["expires_at"] - _t.time())) if row is not None else None
+    except Exception:
+        return None
 
 
 def status(approval_id: str) -> str:

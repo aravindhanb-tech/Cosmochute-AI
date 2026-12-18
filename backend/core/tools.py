@@ -36,12 +36,12 @@ TOOL_CATALOG: list[dict[str, Any]] = [
         "builtin": True,
     },
     {
-        "tool_id": "github",
-        "name": "GitHub",
-        "subtitle": "Pull Requests, Issues, Actions & CODEOWNERS",
-        "description": "Live pull requests, issues, GitHub Actions pipeline runs, CODEOWNERS and deterministic PR checks from your connected GitHub account.",
-        "scopes": ["Metadata: read", "Contents: read", "Pull requests: read", "Issues: write", "Commit statuses: write", "Actions: read"],
-        "options": ["Pull Requests", "Issues", "Actions Runs", "CODEOWNERS"],
+        "tool_id": "gitlab",
+        "name": "GitLab",
+        "subtitle": "Merge requests, issues and pipelines",
+        "description": "Live merge requests, issues and CI pipelines in the connected GitLab project, with your own GitLab access.",
+        "scopes": ["read_api"],
+        "options": ["Merge requests", "Issues", "Pipelines"],
         "builtin": True,
     },
 ]
@@ -65,6 +65,17 @@ def _live_summary(tool_id: str, actor: dict[str, Any], custom_meta: dict[str, An
             "requirements": len(reqs),
             "pending_crs": len([c for c in crs if c["status"] in ("Pre-Staged", "Submitted")]),
         }
+    if tool_id == "gitlab":
+        from backend.connectors import gitlab_client
+
+        if not gitlab_client.configured():
+            return {"configured": False}
+        try:
+            return {"configured": True, "project": gitlab_client.project(),
+                    "open_mrs": len(gitlab_client.list_merge_requests("opened", 50)["items"]),
+                    "open_issues": len(gitlab_client.list_issues("opened", 50)["items"])}
+        except Exception as e:
+            return {"configured": True, "error": type(e).__name__}
     if tool_id == "github":
         if "engineering" not in groups or not github_client.configured():
             return {"repo": get_config().github_repo or None, "configured": github_client.configured()}
@@ -162,6 +173,10 @@ def list_tools(user_id: str) -> list[dict[str, Any]]:
         if tid == "github":
             # GitHub is account-token based, not SSO: it is connected only when the token + repo are configured.
             connected = connected and bool(readiness.get("github"))
+        if tid == "gitlab":
+            from backend.connectors import gitlab_client
+
+            connected = gitlab_client.configured()          # token-based: connected exactly when GitLab is configured
         out.append({
             **item,
             "connected": connected,

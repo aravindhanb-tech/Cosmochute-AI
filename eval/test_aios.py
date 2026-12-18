@@ -359,7 +359,9 @@ check("agent: no match -> says so, never falls back to unrelated meetings",
 res4 = agent.run(ACTOR, "did Someone Else message me")
 check("agent: empty person filter widens dates but keeps the person",
       all(st["args"].get("person") == "Someone Else" for st in res4["agent_trace"]["steps"]) and "Sender Alpha" not in res4["answer"])
-check("agent: general questions still fall through", agent.run(ACTOR, "what is our design freeze date?") is None)
+_gq = agent.run(ACTOR, "what is our design freeze date?")
+check("agent: a general question searches the documents (never Teams, calendar or approvals)",
+      _gq is None or {s["tool"] for s in _gq["agent_trace"]["steps"]} <= {"index.answer", "sharepoint.ask"})
 with store.get_db() as _c:
     rows = _c.execute("select action, decision, entry_hash, prev_hash from audit_ledger where action like 'tool:%' order by seq").fetchall()
 check("audit: every live tool execution hash-chained",

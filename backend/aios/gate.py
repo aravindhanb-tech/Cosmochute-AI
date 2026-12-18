@@ -31,6 +31,8 @@ from backend.aios import git_tools as G, identity, m365_tools as M, untrusted, w
 from backend.aios import doc_files as DF, m365_people as MP, waypoint_docs as WD
 from backend.aios import sharepoint_ask as SPA
 from backend.aios import github_write as GW
+from backend.aios import ops_tools as OPS, spec_watch as SW
+from backend.aios import teams_send as TS
 from backend.aios.db import LOCK, conn
 from backend.aios.identity import IdentityDenied, Principal, Tier
 from backend.aios.workflows import Ctx, Skipped
@@ -57,6 +59,18 @@ class Tool:
     schema: dict[str, Any] = field(default_factory=dict)
 
 
+def _workflow(name: str, ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from backend.aios.codemode import workflows
+
+    return workflows.run(name, ctx.actor_id, ctx.principal, args)
+
+
+def _daily_ops(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
+    from backend.aios.codemode import workflows
+
+    return workflows.run("daily_ops_digest", ctx.actor_id, ctx.principal, args)
+
+
 def _obj(props: dict[str, str], required: list[str] | None = None) -> dict[str, Any]:
     return {"type": "object", "properties": {k: {"type": v} for k, v in props.items()}, "required": required or []}
 
@@ -68,11 +82,16 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your past and/or upcoming meetings (any date range): subject, times, Teams or not, organizer, every attendee "
          "with their response, join link.", M.calendar_meetings,
          schema=_obj({"when": "string", "start": "string", "end": "string", "days_back": "integer", "days_ahead": "integer",
-                      "query": "string", "person": "string", "booked_by_others": "boolean"})),
+                      "query": "string", "person": "string", "booked_by_others": "boolean", "attendance": "boolean"})),
     Tool("calendar.meeting_detail", Tier.READ, "calendar",
          "One meeting in full: attendees and responses, agenda from the invite, attached and linked files, and its Teams "
-         "meeting chat. Use the meeting's ref from an earlier answer, or its subject.", M.calendar_meeting_detail,
-         schema=_obj({"ref": "string", "query": "string", "start": "string"})),
+         "meeting chat. Use the meeting's event_id or ref from an earlier answer, or its subject; next=true for the "
+         "meeting in progress or the next one to start.", M.calendar_meeting_detail,
+         schema=_obj({"event_id": "string", "ref": "string", "query": "string", "start": "string", "next": "boolean"})),
+    Tool("calendar.get_meeting_details", Tier.READ, "calendar",
+         "The complete record of one meeting by its event_id from an earlier answer: subject, date and time, status, "
+         "recurrence, organizer, every attendee with RSVP, join link or location, and the invite's agenda as plain text.",
+         M.calendar_get_meeting_details, schema=_obj({"event_id": "string"}, ["event_id"])),
     Tool("teams.mentions", Tier.READ, "teams",
          "Who @mentioned you (matched on your Entra id) in Teams chats, meeting chats and channels: sender, where, when, snippet.",
          M.teams_mentions, schema=_obj({"days": "integer", "start": "string", "end": "string", "person": "string", "channel": "string"})),
@@ -84,8 +103,10 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          schema=_obj({})),
     Tool("teams.chats", Tier.READ, "teams",
          "Your Teams chats and group chats: name, type, every member, member count and the latest post; filter by name or "
-         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours.", MP.teams_chats,
-         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer"})),
+         "kind=group; posts=true adds the recent posts of the matching chat(s), including yours; awaiting=true keeps chats "
+         "where someone else posted last within `days` (who may be waiting on a reply).", MP.teams_chats,
+         schema=_obj({"name": "string", "kind": "string", "posts": "boolean", "days": "integer", "limit": "integer",
+                     "awaiting": "boolean"})),
     Tool("teams.members", Tier.READ, "teams",
          "Exact member list and member count of a chat, a team or a channel, by name.", MP.teams_members,
          schema=_obj({"name": "string", "chat": "string", "team": "string", "channel": "string"})),
@@ -95,7 +116,8 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
     Tool("calendar.free_busy", Tier.READ, "calendar",
          "When named people (and you) are busy, and the open slots you share, for a day or the next days.",
          MP.calendar_free_busy, schema=_obj({"people": "array", "day": "string", "start": "string", "end": "string",
-                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer"})),
+                                             "days_ahead": "integer", "duration": "integer", "tz_offset_min": "integer",
+                                             "part": "string"})),
     Tool("access.scopes", Tier.READ, "microsoft",
          "Microsoft Graph permissions on your live token and which tools they unlock or block.", M.access_scopes, schema=_obj({})),
     Tool("teams.activity", Tier.READ, "teams", "Who messaged or @mentioned you in Teams (chats and channels).",
@@ -127,6 +149,15 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
          "Your live notifications from every connected app (meetings starting, Teams mentions, released documents, GitHub "
          "issues / PRs / CI, GitLab, WayPoint), read now, with each app's connection state.",
          W.notifications_check, schema=_obj({"source": "string", "kind": "string"})),
+    Tool("brief.daily_ops", Tier.READ, "cosmo",
+         "Today's brief in one step: today's meetings with attendees, RSVPs, join links and agendas; the exact number of "
+         "pending approvals; open GitLab merge requests whose pipeline failed and the WayPoint items they block. Each "
+         "app is read with your own sign-in and skipped when it isn't connected.",
+         lambda ctx, a: _daily_ops(ctx, a), schema=_obj({"date": "string", "tz_offset_min": "integer"})),
+    Tool("approvals.pending", Tier.READ, "cosmo",
+         "Changes you asked for that are waiting for your review (Inspect Diff, then Approve & Commit): what, which app, "
+         "when it expires. Read from Cosmo's own approval queue.",
+         lambda ctx, a: pending_approvals(ctx, a), schema=_obj({})),
     Tool("github.issue", Tier.READ, "github", "One GitHub issue with its description, state, labels and latest comments.",
          GW.issue_read, schema=_obj({"number": "integer", "repo": "string"}, ["number"])),
     Tool("github.pr_reviews", Tier.READ, "github", "Reviews on a GitHub pull request and who is still asked to review it.",
@@ -193,11 +224,39 @@ REGISTRY: dict[str, Tool] = {t.name: t for t in [
     Tool("gitlab.merge_mr", Tier.WRITE, "gitlab", "Merge a GitLab merge request into its target branch.",
          preview=G.write_gitlab_merge_preview, commit=G.write_gitlab_merge_commit,
          schema=_obj({"number": "integer", "method": "string"}, ["number"])),
+    Tool("gitlab.mr_discussion", Tier.WRITE, "gitlab",
+         "Start a discussion on a GitLab merge request (e.g. a specification it implements changed). Staged for your review.",
+         preview=OPS.mr_discussion_preview, commit=OPS.mr_discussion_commit,
+         schema=_obj({"number": "integer", "body": "string", "mr_title": "string", "reason": "string"}, ["number", "body"])),
+    Tool("gitlab.create_issue", Tier.WRITE, "gitlab",
+         "Create a GitLab issue (e.g. from a Teams thread), linked to the WayPoint items it names. Staged for your review.",
+         preview=OPS.create_issue_preview, commit=OPS.create_issue_commit,
+         schema=_obj({"title": "string", "description": "string", "labels": "array", "waypoint_ids": "array", "people": "array"},
+                     ["title"])),
+    Tool("sharepoint.spec_changes", Tier.READ, "sharepoint",
+         "What changed in a SharePoint / OneDrive specification since Cosmo last read it: requirement statements added, "
+         "removed or changed, with page or section.", SW.spec_changes, schema=_obj({"cite": "string"}, ["cite"])),
+    Tool("ops.ci_triage", Tier.READ, "cosmo",
+         "Why a GitLab pipeline failed (the newest failed one when none is named): failed jobs and log lines, the merge "
+         "request, the WayPoint items it holds up, its author and a free slot you share today.",
+         lambda ctx, a: _workflow("gitlab_mr_ci_triage", ctx, {k: v for k, v in a.items() if k != "stage_invite"}),
+         schema=_obj({"pipeline_id": "integer", "ref": "string", "mr": "integer", "tz_offset_min": "integer"})),
     Tool("calendar.book_meeting", Tier.WRITE, "calendar",
          "Book a meeting on your Outlook calendar and invite people (optionally as a Teams meeting). Staged for your review; "
          "nothing is sent until you approve.", preview=MP.book_preview, commit=MP.book_commit,
-         schema=_obj({"subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
-                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer"}, ["attendees"])),
+         schema=_obj({"in_minutes": "integer", "subject": "string", "attendees": "array", "day": "string", "time": "string", "start": "string",
+                      "duration": "integer", "online": "boolean", "body": "string", "tz_offset_min": "integer",
+                      "notify_chat": "boolean", "notify_text": "string"}, ["attendees"])),
+    Tool("teams.send_message", Tier.WRITE, "teams",
+         "Send a Teams message to people by name (1:1 chat), optionally with SharePoint / OneDrive files attached and read "
+         "access given to them. Staged for your review; nothing is sent until you approve.",
+         preview=TS.preview, commit=TS.commit,
+         schema=_obj({"to": "array", "text": "string", "files": "array", "uploads": "array"}, ["to"])),
+    Tool("sharepoint.upload_share", Tier.WRITE, "sharepoint",
+         "Upload files you attached in chat to your OneDrive (Cosmo uploads folder) and give the people you name access, "
+         "optionally with a Teams message to them. Staged for your review; nothing is uploaded until you approve.",
+         preview=TS.upload_preview, commit=TS.upload_commit,
+         schema=_obj({"uploads": "array", "share_with": "array", "text": "string", "folder": "string"}, ["uploads"])),
     Tool("waypoint.change_requests", Tier.READ, "waypoint",
          "Change requests (deviations / waivers) in your WayPoint projects, newest first; optional project.",
          WP.waypoint_change_requests, schema=_obj({"project": "string", "limit": "integer"})),
@@ -241,7 +300,20 @@ def _deny(who: str, name: str, why: str) -> GateDenied:
     return GateDenied(why)
 
 
-def _check(actor_id: str, name: str, provenance: str, principal: Principal | None) -> tuple[Tool, Principal]:
+class NotConnected(GateDenied):
+    """The person's own delegated credential doesn't cover this tool's app (a read is skipped, not an error)."""
+
+
+_TIER_MSG = {"READ": "Your Microsoft account isn't set up to read company data through Cosmo.",
+             "DRAFT": "Your Microsoft account isn't set up to prepare drafts through Cosmo.",
+             "WRITE": "Your Microsoft account isn't set up to make changes through Cosmo."}
+
+
+def _check(actor_id: str, name: str, provenance: str, principal: Principal | None, agent: str = "cosmo") -> tuple[Tool, Principal]:
+    """Who may call what is decided by policy (Cedar + relationship check, backend/aios/policy), fail-closed; this
+    function only turns a deny into plain words for the person."""
+    from backend.aios import policy
+
     tool = REGISTRY.get(name)
     if not tool:
         raise _deny(actor_id, name, f"Unknown tool {name}")
@@ -250,21 +322,66 @@ def _check(actor_id: str, name: str, provenance: str, principal: Principal | Non
     except IdentityDenied as e:
         raise _deny(actor_id, name, str(e))
     who = principal.audit_id
-    if tool.tier not in principal.tiers:
-        raise _deny(who, name, {"READ": "Your Microsoft account isn't set up to read company data through Cosmo.",
-                                "DRAFT": "Your Microsoft account isn't set up to prepare drafts through Cosmo.",
-                                "WRITE": "Your Microsoft account isn't set up to make changes through Cosmo."}[tool.tier.value]
-                    + " Your Microsoft admin manages this.")
-    if tool.tier != Tier.READ and provenance != untrusted.USER_INTENT:
-        raise _deny(who, name, "I only prepare or change things when you ask for it directly in your own message.")
-    return tool, principal
+    d = policy.authorize(principal, name, tier=tool.tier.value, actor_id=actor_id, provenance=provenance, agent=agent)
+    if d.allowed:
+        return tool, principal
+    ids = set(d.policy_ids)
+    if ids & {"cosmo.forbid.missing-credential", "cosmo.forbid.no-relationship"} and not ids & {"cosmo.forbid.cross-user"}:
+        from backend.aios.codemode.mcp_credential_proxy import _missing
+
+        raise NotConnected(_missing(name))
+    msg = policy.deny_message(d)
+    if not msg and tool.tier not in principal.tiers:
+        msg = _TIER_MSG[tool.tier.value] + " Your Microsoft admin manages this."
+    if not msg and tool.tier != Tier.READ and provenance != untrusted.USER_INTENT:
+        msg = "I only prepare or change things when you ask for it directly in your own message."
+    raise _deny(who, name, msg or "I couldn't confirm you're allowed to do that, so I stopped.")
 
 
 def invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
            principal: Principal | None = None) -> dict[str, Any]:
     """Single entry point for chat, MCP and HTTP. Default provenance is the least trusted one."""
+    from backend.aios import observability as obs
+
+    tool = REGISTRY.get(name)
+    with obs.span(f"tool.{name}", obs.TOOL, tool__name=name, tool__tier=tool.tier.value if tool else "unknown",
+                  **{k.replace(".", "__"): v for k, v in obs.args_digest(args).items()}) as sp:
+        out = _invoke(actor_id, name, args, provenance, principal)
+        sp.set_attribute("tool.status", str((out or {}).get("status", "")))
+        return out
+
+
+def _permission_note(actor_id: str, name: str) -> str:
+    """For Microsoft tools, name the exact delegated permission that is missing (plain words, no admin jargon)."""
+    try:
+        from backend.aios import m365_tools
+
+        if name not in m365_tools.TOOL_CAPS:
+            return ""
+        ms = m365_tools._ms()
+        scopes = ms.token_scopes(actor_id)["scopes"] if ms.is_connected(actor_id) else None
+        miss = m365_tools.tool_availability(scopes, name).get("missing") or []
+        perms = sorted({m["permission"] for m in miss})
+        return f"Your Microsoft sign-in doesn't include {', '.join(perms)}, so I can't do that yet." if perms else ""
+    except Exception:
+        return ""
+
+
+def _invoke(actor_id: str, name: str, args: dict[str, Any] | None = None, provenance: str = untrusted.MODEL,
+            principal: Principal | None = None) -> dict[str, Any]:
     args = dict(args or {})
-    tool, principal = _check(actor_id, name, provenance, principal)
+    try:
+        tool, principal = _check(actor_id, name, provenance, principal)
+    except NotConnected as e:
+        t = REGISTRY.get(name)
+        if t is None:
+            raise
+        msg = _permission_note(actor_id, name) or str(e)
+        if t.tier == Tier.READ:
+            return {"tool": name, "tier": "READ", "principal": getattr(principal, "label", ""), "status": "skipped", "skipped": msg,
+                    "not_connected": True}
+        return {"tool": name, "tier": t.tier.value, "principal": getattr(principal, "label", ""), "status": "denied", "denied": msg,
+                "skipped": msg, "not_connected": True}
     ctx = Ctx(actor_id, principal, provenance)
     who = principal.audit_id
     base = {"tool": name, "tier": tool.tier.value, "principal": principal.label}
@@ -449,6 +566,8 @@ def approve_and_commit(actor_id: str, approval_id: str, idem_key: str, diff_hash
     return {**_public(_row(approval_id)), "result": result}
 
 
+# changes a fixed, event-driven workflow may stage (never commit) for the person it runs for (Cedar: workflow-staged)
+WORKFLOW_STAGEABLE = frozenset({"calendar.book_meeting", "gitlab.mr_discussion", "gitlab.create_issue"})
 EDITABLE = ("title", "body", "comment", "message", "text", "description", "subject", "content", "summary", "note")
 
 
@@ -508,6 +627,23 @@ def pending(actor_id: str) -> list[dict[str, Any]]:
         rows = c.execute("""select * from aios_approvals where actor_id = ? and status in ('staged','inspected')
                             and expires_at > ? order by created_at desc""", (actor_id, time.time())).fetchall()
     return [_public(r) for r in rows]
+
+
+def pending_approvals(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    """READ tool: this person's staged changes still awaiting review, each paused at its review thread's interrupt()."""
+    from backend.aios.kernel import review
+
+    items = []
+    for a in pending(ctx.actor_id):
+        try:
+            paused = review.waiting(a["approval_id"]) is not None
+        except Exception:
+            paused = False
+        items.append({"approval_id": a["approval_id"], "tool": a.get("tool", ""), "title": a.get("title") or a.get("tool", ""),
+                      "target": a.get("target") or "", "source": (REGISTRY[a["tool"]].source if a.get("tool") in REGISTRY else ""),
+                      "status": a.get("status", ""), "inspected": a.get("status") == "inspected",
+                      "created_at": a.get("created_at"), "expires_in": a.get("expires_in"), "paused_for_review": paused})
+    return {"pending": items, "total": len(items)}
 
 
 def catalog(actor_id: str) -> dict[str, Any]:

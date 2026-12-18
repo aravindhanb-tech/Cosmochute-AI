@@ -152,6 +152,19 @@ Tests: `eval/test_living_memory.py`.
 
 Tests: `eval/test_studio_protocol.py`.
 
+### Server-driven UI blocks (one contract for every client)
+
+| Part | Where | What it does |
+|---|---|---|
+| Contract | `backend/aios/protocol/ui_blocks.py` → `schemas/ui_blocks.schema.json` | Strict Pydantic v2 models: `DailyBriefBlock`, `MeetingDetailBlock`, `TeamsSummaryBlock`, `GitLabMRStatusBlock`, `WayPointMilestoneBlock`, `DoclingExcerptBlock`, `ApprovalDiffBlock` (discriminated on `type`), plus `ToolRunStrip`, `DocumentSource`, `TurnResponse` and the stream events. Regenerate the schema with `python -m backend.aios.protocol.ui_blocks`; clients generate their types from that file. |
+| Synthesizer | `backend/aios/response/synthesizer.py` | Builds the blocks, the tool-run strip (server, latency, exact missing Microsoft permission) and Sources from the turn's tool results. No model calls. Sources only when a document was actually read. |
+| `POST /api/turn` | `backend/aios/protocol/turn.py` | Same path as `/api/chat` (identity, kernel, policy, approvals); returns `TurnResponse` (`turn_id`, `thread_id`, `trace_id`, `active_source`, `answer_markdown`, `tool_run`, `ui_blocks`, `sources`, `pending_approval`). `/api/chat` responses also carry `ui_blocks`, `tool_run` and `document_sources`. |
+| `GET /api/stream` | `backend/aios/protocol/events.py` | Server-Sent Events per signed-in person: `workflow_alert`, `approval_pending`, `approval_committed`, `turn_progress`; `Last-Event-ID` catch-up; heartbeats. `COSMO_STREAM_ALERT_SECONDS` sets how often the notification feed is checked. |
+| Teams | `backend/aios/protocol/teams_adapter.py` | The same blocks as Adaptive Cards 1.5; approvals reuse the per-person two-step card. |
+| Follow-ups | `kernel/supervisor.py`, `SharedGraphState.active_refs` | The newest `event_id`, `chat_id`, `mr_iid`, `issue_iid`, `doc_id`, `waypoint_task_id` and `approval_id` are kept per conversation; "explain the meeting" / "explain that MR" resolve to them. "Today's brief and pending approvals" reads today's calendar and the durable approval queue only. |
+
+Tests: `eval/test_ui_blocks.py`, `eval/test_meeting_brief.py`.
+
 ## 9. Phase 5: self-improving loop
 
 | Part | Where | What it does |
@@ -161,3 +174,46 @@ Tests: `eval/test_studio_protocol.py`.
 | Deep loop | `backend/aios/improvement/trajectory_exporter.py` | Records verified routing decisions, agent handoffs, successful Code Mode scripts and approved changes; exports SFT + RLVR JSONL after deterministic scrubbing (`improvement/scrub.py`) and drops any trajectory a leak detector still flags. People are pseudonymized per export. |
 
 Tests: `eval/test_improvement.py`.
+
+## 10. Operational intelligence layers
+
+All eight run in-process with no Docker and no network. Each one switches to its production backend through environment
+variables (see `.env.example`). The local Python environment is `.venv` (Python 3.12), because `cedarpy` and Docling's
+native dependencies don't yet ship wheels for newer Python versions.
+
+| Layer | Module | Local | Production |
+|---|---|---|---|
+| 1. Per-app MCP servers | `backend/aios/mcp/` (FastMCP 4): `mcp_teams`, `mcp_calendar_mail`, `mcp_sharepoint`, `mcp_github`, `mcp_gitlab`, `mcp_waypoint` | STDIO, or `--http PORT` on 127.0.0.1 | streamable HTTP behind the API |
+| 2. Contracts | `backend/aios/contracts/` (Pydantic v2, Pydantic AI) | strict tool inputs, typed node in/out, DI, deterministic entity correlation | Pydantic AI typed extraction only when the router picks a model |
+| 3. Document parsing | `backend/aios/docparse/` (Docling) | layout, tables, formulas, OCR, page and box provenance | same, with an offline model copy (`COSMO_DOCLING_MODELS`) |
+| 4. Temporal graph | `backend/aios/memory/temporal_graph.py` | bi-temporal facts in the memory store (SQLite) | Aurora PostgreSQL + pgvector; Graphiti on Neptune / Neo4j / FalkorDB (`COSMO_GRAPH_URI`) |
+| 5. Durable approvals | `backend/aios/kernel/durable/` | SQLite run table + LangGraph checkpoint | Temporal (`temporal_worker.py`) or Step Functions (`infra/aws/approval_wait.asl.json`) |
+| 6. Policy | `backend/aios/policy/` (Cedar + OpenFGA model) | cedarpy in-process + local relationship evaluator | OpenFGA store (`OPENFGA_API_URL`) |
+| 7. Tracing | `backend/aios/observability/` (OpenTelemetry, OpenInference attributes) | JSONL under `state/traces` | OTLP/HTTP to Langfuse, Phoenix or Opik |
+| 8. Agent2Agent | `backend/aios/protocol/a2a.py` (a2a-sdk 1.x) | signed Agent Card, JSON-RPC `/a2a` | same, on the public URL |
+
+**Every door uses one gate.** Chat, Code Mode, FastMCP and A2A callbacks all reach `gate.invoke`. That gate:
+
+- runs the Cedar decision;
+- logs it with its policy ID in the audit chain and on the `authz.check` span;
+- runs the tool or stages the change.
+
+**Fail-closed rules.** These Cedar policies deny the call: `cosmo.forbid.cross-user`, `cosmo.forbid.missing-credential`, `cosmo.forbid.no-relationship` and `cosmo.forbid.level-mismatch`. An error while evaluating them also denies (`cosmo.fail-closed`).
+
+- A read needs a live credential for its app. The tool then checks its exact scopes and names any missing permission in plain words.
+- Draft and change tools need the tool itself to be granted.
+
+**Approvals survive restarts.** A staged change pauses at the review graph's `interrupt()`. Its wait is recorded as a durable run with a deadline (7 days by default, or the approval's own expiry). After a restart, `durable.recover()` finds it again. Inspect Diff → Approve & Commit, with its idempotency key, still runs in the person's own signed-in request. The durable backends never hold user credentials.
+
+**Facts are invalidated, never deleted.** Living Memory and Connected Context writes are mirrored into the temporal graph. There, a newer value closes the older one (`invalid_at`, `expired_at`) and links to the episode that asserted it. Retrieval fuses full-text, vector and graph results. Procedural Memory (`pm_*`) is a separate store.
+
+**A2A never forwards credentials.** An outbound delegation needs four things:
+
+- an approved peer (`COSMO_A2A_PEERS`);
+- the person's own consent (a `delegator` relationship);
+- a verified signed peer card;
+- no Restricted content.
+
+It sends a 5-minute grant (ES256, audience-bound, scoped, pseudonymous subject). It never sends a user, Microsoft, GitHub, GitLab or WayPoint token. A peer calling back can use only the READ tools named in its grant, and every call goes through the gate.
+
+**Deterministic mode.** With `COSMO_LLM=off`, every model call is refused. FastMCP calls, Code Mode, Docling, policy checks and kernel handoffs still work end to end. `eval/test_ops_intelligence.py` proves the six properties above, and `COSMO_SKIP_DOCLING=1` skips the slow parse.

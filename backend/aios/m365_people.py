@@ -65,7 +65,8 @@ def _chat_view(perms: Perms, ch: dict[str, Any], me: str, scanned: list) -> dict
         who = (((prev.get("from") or {}).get("user") or {}).get("displayName")) or "Unknown sender"
         u = untrusted.scan(_ms().html_to_text((prev.get("body") or {}).get("content", "")), "teams:chat")
         scanned.append(u)
-        last = {"from": who, "when": prev.get("createdDateTime"), "snippet": u.text[:300]}
+        last = {"from": who, "when": prev.get("createdDateTime"), "snippet": u.text[:300],
+                "you": bool(me) and (((prev.get("from") or {}).get("user") or {}).get("id") == me)}
     return {"ref": _ref(ch.get("id", "")), "chat_id": ch.get("id", ""), "name": _chat_name(ch, me), "topic": ch.get("topic") or "",
             "kind": {"oneOnOne": "1:1", "group": "group", "meeting": "meeting"}.get(ch.get("chatType") or "", "chat"),
             "members": members, "member_count": len(members), "last": last, "web_url": ch.get("webUrl") or ""}
@@ -88,6 +89,11 @@ def teams_chats(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     if kind in ("group", "1:1", "meeting"):
         chats = [c for c in chats if c["kind"] == kind]
     matched = [c for c in chats if _match_chat(want, c)] if want else chats
+    awaiting = bool(args.get("awaiting"))
+    if awaiting:                                          # someone else posted last, recently: a reply may be expected
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(args.get("days") or 7))).strftime("%Y-%m-%dT%H:%M:%S")
+        matched = [c for c in matched if c["last"] and not c["last"].get("you") and c["last"].get("from") != "Unknown sender"
+                   and str(c["last"].get("when") or "") >= since and (c["last"].get("snippet") or "").strip()]
     matched.sort(key=lambda c: (c["last"] or {}).get("when") or "", reverse=True)
     posts: list[dict[str, Any]] = []
     if args.get("posts") and matched and len(matched) <= 3 and perms.need("chat_messages", "Messages in your chats"):
@@ -103,6 +109,7 @@ def teams_chats(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     for c in matched:
         c.pop("chat_id", None)
     return {"query": want, "kind": kind, "chats": matched[: int(args.get("max") or 30)], "total": len(matched),
+            "awaiting": awaiting, "days": int(args.get("days") or 7) if awaiting else None,
             "groups": sum(1 for c in chats if c["kind"] == "group"), "all_chats": len(chats), "posts": posts,
             "posts_requested": bool(args.get("posts")),
             "quarantine_note": untrusted.quarantine_note(scanned), **perms.report()}
@@ -191,11 +198,41 @@ def find_people(perms: Perms, name: str, me_email: str = "") -> tuple[list[dict[
             if e:
                 found[e] = {"name": u.get("displayName") or e, "email": e, "job_title": u.get("jobTitle") or "",
                             "department": u.get("department") or "", "source": "company directory"}
-    for e, p in _known_people(perms).items():
+    known = _known_people(perms)
+    for e, p in known.items():
         if _name_match(name, p["name"], e.split("@")[0]):
             found.setdefault(e, p)
     found.pop(me_email.lower(), None)
+    if not found:                                   # "Jahnavi" for Janhavi, "Amith" for Amit: one letter or two off
+        for e, p in {**known, **{x["email"]: x for x in _directory_near(perms, name) if searched}}.items():
+            if e != me_email.lower() and _close_name(name, p["name"]):
+                found.setdefault(e, p)
     return list(found.values()), searched
+
+
+def _close_name(want: str, full: str) -> bool:
+    """A misspelt name: every word typed is within a letter or two of a word of the person's name (RapidFuzz)."""
+    from rapidfuzz import fuzz
+
+    parts = [w for w in _norm(full).split() if len(w) > 1]
+    typed = [w for w in _norm(want).split() if len(w) > 2]
+    return bool(typed and parts) and all(max(fuzz.ratio(t, w) for w in parts) >= 80 for t in typed)
+
+
+def _directory_near(perms: Perms, name: str) -> list[dict[str, str]]:
+    """Directory people whose name starts like the misspelt one (same first two letters)."""
+    w = _norm(name).split()
+    if not w or len(w[0]) < 3:
+        return []
+    v = w[0][:2].replace("'", "''")
+    q = urllib.parse.urlencode({"$filter": f"startswith(givenName,'{v}') or startswith(displayName,'{v}')",
+                                "$select": "displayName,mail,userPrincipalName", "$top": "50"})
+    out = []
+    for u in perms.pages(f"/users?{q}", "Company directory search", max_pages=1):
+        e = (u.get("mail") or u.get("userPrincipalName") or "").lower()
+        if e:
+            out.append({"name": u.get("displayName") or e, "email": e, "source": "company directory"})
+    return out
 
 
 def people_find(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
@@ -218,9 +255,14 @@ def resolve(perms: Perms, names: list[str], me_email: str) -> tuple[list[dict[st
         n = str(n or "").strip()
         if not n:
             continue
+        if re.fullmatch(r"(?:him|her|them|he|she|they|his|hers)", n, re.I):
+            bad.append({"name": n, "candidates": []})      # "send him a message" with nobody named: ask, never guess
+            continue
         people, _ = find_people(perms, n, me_email)
         exact = [p for p in people if _norm(p["name"]) == _norm(n) or p["email"] == n.lower()]
-        pick = exact if len(exact) == 1 else people
+        first = [p for p in people if (_norm(p["name"]).split() or [""])[0] == _norm(n)
+                 or p["email"].split("@")[0].split(".")[0] == _norm(n)]      # "Amit" -> Amit Kumar, not Amitabh Rao
+        pick = exact if len(exact) == 1 else first if len(first) == 1 else people
         if len(pick) == 1:
             ok.append(pick[0])
         else:
@@ -324,6 +366,10 @@ def _window(args: dict[str, Any], tz: dt.tzinfo) -> tuple[dt.datetime, dt.dateti
     now = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
     day = parse_day(str(args.get("day") or ""), tz)
     if day:
+        part = {"morning": (8, 12), "afternoon": (12, 18), "evening": (17, 21)}.get(str(args.get("part") or "").lower())
+        if part:
+            s = dt.datetime.combine(day, dt.time(part[0]), tz)
+            return max(now, s), dt.datetime.combine(day, dt.time(part[1]), tz)
         s = dt.datetime.combine(day, dt.time(0), tz)
         return max(now, s), s + dt.timedelta(days=1)
     s, e = _ts(args.get("start")), _ts(args.get("end"))
@@ -458,6 +504,9 @@ def book_preview(ctx: Ctx, p: dict[str, Any]) -> dict[str, Any]:
     minutes = max(15, min(int(p.get("duration") or 30), 480))
     start = _ts(p.get("start"))
     note = ""
+    if not start and int(p.get("in_minutes") or 0) > 0:    # "after 30 mins": from now, rounded up to the next 5 minutes
+        n = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=int(p["in_minutes"]))
+        start = (n + dt.timedelta(minutes=(5 - n.minute % 5) % 5)).replace(second=0, microsecond=0)
     if not start:
         day = parse_day(str(p.get("day") or ""), tz)
         at = parse_time(str(p.get("time") or ""))
@@ -468,11 +517,19 @@ def book_preview(ctx: Ctx, p: dict[str, Any]) -> dict[str, Any]:
             s0, e0 = _window(win_args, tz)
             scheds = [s for s in _parse_schedules(_schedule(perms, [me] + [x["email"] for x in people], s0, e0)) if not s["error"]]
             slots = free_slots(scheds, s0, e0, minutes, tz, limit=1) if scheds else []
+            note = "No time was given, so this is the first slot everyone has free."
+            if not slots and day:                # nothing left that day (e.g. after working hours): the next free slot
+                n0 = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0), tz)
+                n1 = n0 + dt.timedelta(days=5)
+                scheds = [s for s in _parse_schedules(_schedule(perms, [me] + [x["email"] for x in people], n0, n1)) if not s["error"]]
+                slots = free_slots(scheds, n0, n1, minutes, tz, limit=1) if scheds else []
+                if slots:
+                    note = (f"Nothing is free for everyone {str(p.get('day') or 'that day')} within working hours, so this is "
+                            "the next slot everyone has free. Change the time before approving if you prefer another.")
             if not slots:
                 return {"title": title, "target": "Outlook Calendar", "summary": [],
-                        "blocked": "I couldn't find a free slot for everyone in that window. Give me a day and time."}
+                        "blocked": "I couldn't find a free slot for everyone in working hours over the next few days. Give me a day and time."}
             start = _utc_dt(slots[0]["start"])
-            note = "No time was given, so this is the first slot everyone has free."
     start = start.astimezone(dt.timezone.utc).replace(second=0, microsecond=0)
     end = start + dt.timedelta(minutes=minutes)
     if start < dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5):
@@ -488,13 +545,26 @@ def book_preview(ctx: Ctx, p: dict[str, Any]) -> dict[str, Any]:
             warnings.append(f"{who} {clash[0]['status']} at that time.")
     if note:
         warnings.insert(0, note)
-    warnings.append("Approving sends the invitation from your Outlook calendar to everyone listed.")
+    note_text = ""
+    if p.get("notify_chat"):
+        if perms.has("send_chat") and perms.has("create_chat"):
+            first = lambda n: n.split()[0] if n else ""  # noqa: E731
+            note_text = str(p.get("notify_text") or "").strip() or (
+                f"Hi {', '.join(first(x['name']) for x in people)}, I've sent you an invite for “{subject}” on {_fmt(start, tz)}"
+                + (" (Teams meeting)" if online else "") + ". Let me know if the time doesn't work.")
+        else:
+            warnings.append("The Teams message can't be sent: it needs ChatMessage.Send and Chat.Create. Only the invite goes out.")
+    warnings.append("Approving sends the invitation from your Outlook calendar to everyone listed"
+                    + (", then the Teams message shown above." if note_text else "."))
     plan = {"subject": subject, "start_utc": _utc(start), "end_utc": _utc(end), "teams_meeting": online,
-            "attendees": [x["email"] for x in people], "body": str(p.get("body") or "")[:2000]}
+            "attendees": [x["email"] for x in people], "body": str(p.get("body") or "")[:2000], "teams_note": note_text[:2000]}
+    summary = [["When", f"{_fmt(start, tz)}, {minutes} min"],
+               ["Attendees", ", ".join(f"{x['name']} <{x['email']}>" for x in people)],
+               ["Teams meeting", "yes" if online else "no"]]
+    if note_text:
+        summary.append(["Teams message", note_text])
     return {"title": title, "target": "Outlook Calendar",
-            "summary": [["When", f"{_fmt(start, tz)}, {minutes} min"],
-                        ["Attendees", ", ".join(f"{x['name']} <{x['email']}>" for x in people)],
-                        ["Teams meeting", "yes" if online else "no"]],
+            "summary": summary,
             "diff": json.dumps(plan, indent=2), "warnings": warnings, "blocked": None}
 
 
@@ -520,6 +590,16 @@ def book_commit(ctx: Ctx, p: dict[str, Any]) -> dict[str, Any]:
 
     append_audit(ctx.principal.audit_id, "calendar", "book_meeting", _ref(ev.get("id", "")), "ALLOW",
                  f"{len(plan['attendees'])} attendee(s); teams={plan['teams_meeting']}")
+    sent = []
+    if plan.get("teams_note"):
+        import html as _html
+
+        from backend.aios import teams_send
+
+        try:
+            sent = teams_send.send(ctx.actor_id, _me_email(ctx), plan["attendees"], "<p>" + _html.escape(plan["teams_note"]) + "</p>")
+        except Exception as e:               # the meeting is booked either way; say the message didn't go
+            sent = [{"to": a, "sent": False, "error": str(e)[:200]} for a in plan["attendees"]]
     return {"booked": True, "subject": ev.get("subject") or plan["subject"], "start": plan["start_utc"], "end": plan["end_utc"],
             "web_link": ev.get("webLink") or "", "join_url": ((ev.get("onlineMeeting") or {}).get("joinUrl")) or "",
-            "attendees": plan["attendees"]}
+            "attendees": plan["attendees"], "messages": sent}

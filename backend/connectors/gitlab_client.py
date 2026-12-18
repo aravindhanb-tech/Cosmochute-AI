@@ -282,6 +282,21 @@ def merge_mr(iid: int, sha: str, squash: bool = True) -> dict[str, Any]:
             "url": res.get("web_url")}
 
 
+def create_mr_discussion(iid: int, body: str) -> dict[str, Any]:
+    """A new discussion thread on a merge request (POST /merge_requests/:iid/discussions)."""
+    res = _ok(*_call("POST", f"/projects/{{project}}/merge_requests/{int(iid)}/discussions", {"body": body}, retries=0), 201)
+    invalidate()
+    notes = res.get("notes") or [{}]
+    return {"discussion_id": res.get("id"), "note_id": notes[0].get("id"), "number": int(iid)}
+
+
+def create_issue(title: str, description: str, labels: list[str] | None = None) -> dict[str, Any]:
+    res = _ok(*_call("POST", "/projects/{project}/issues",
+                     {"title": title, "description": description, "labels": ",".join(labels or [])}, retries=0), 201)
+    invalidate()
+    return {"number": res.get("iid"), "url": res.get("web_url"), "title": res.get("title")}
+
+
 # ---------------------------------------------------------------- webhooks -> live notifications
 
 def verify_webhook(headers: dict[str, Any]) -> bool:
@@ -319,3 +334,29 @@ def _webhook_event(kind: Any, attrs: dict[str, Any], payload: dict[str, Any]) ->
         return {"source": "gitlab", "kind": "issue", "ref": str(attrs.get("iid")), "title": f"Issue #{attrs.get('iid')} {attrs.get('action') or 'updated'}",
                 "detail": attrs.get("title", ""), "url": attrs.get("url"), "prompt": f"Explain GitLab issue #{attrs.get('iid')}"}
     return None
+
+
+def activity() -> dict[str, Any]:
+    """Recent merge requests, issues and pipelines in the connected project, newest first, each with its GitLab link."""
+    if not configured():
+        return {"app": "gitlab", "items": [], "connected": False,
+                "skipped": ["GitLab isn't connected yet. Add your GitLab URL, project and token in the backend settings."]}
+    items: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for label, fn, row in (
+        ("Merge requests", lambda: list_merge_requests("all", 20)["items"],
+         lambda m: {"kind": "Merge request", "title": f"!{m['number']} {m['title']}", "when": m.get("updated_at"),
+                    "url": m.get("html_url"), "where": f"{m.get('state', '')} · {m.get('head_ref') or ''}".strip(" ·")}),
+        ("Issues", lambda: list_issues("all", 20)["items"],
+         lambda i: {"kind": "Issue", "title": f"#{i['number']} {i['title']}", "when": i.get("updated_at"), "url": i.get("html_url"),
+                    "where": i.get("state", "")}),
+        ("Pipelines", lambda: list_pipelines(15)["items"],
+         lambda p: {"kind": "Pipeline", "title": f"Pipeline {p['id']} on {p.get('ref') or ''}".strip(), "when": p.get("updated_at"),
+                    "url": p.get("html_url"), "where": p.get("status", "")}),
+    ):
+        try:
+            items.extend(row(x) for x in fn())
+        except Exception as e:                      # one section failing never hides the others
+            skipped.append(f"{label}: GitLab did not answer ({type(e).__name__}).")
+    items.sort(key=lambda r: str(r.get("when") or ""), reverse=True)
+    return {"app": "gitlab", "items": items, "skipped": skipped, "connected": True, "project": project()}

@@ -142,6 +142,10 @@ export interface DocumentInspectResult {
   highlighted_excerpt?: string;
   highlight_terms?: string[];
   passages?: { section: string; label: string; text: string }[];
+  /** Plain-code summary: sentences taken from the document itself, in reading order. */
+  summary?: string[];
+  /** Section headings found in the document (contents-page leaders and page numbers removed). */
+  sections?: string[];
   conflicts?: TrackedParameter[];
   related_cr?: WaypointCR | null;
   related_approval?: ApprovalDoc | null;

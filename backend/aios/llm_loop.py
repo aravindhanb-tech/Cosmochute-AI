@@ -62,7 +62,25 @@ class Provider:
         return self.kind in ("bedrock", "openai", "cosmo") and not self.problems
 
 
+LLM_CALLS = {"count": 0}
+
+
+def llm_off() -> bool:
+    """COSMO_LLM=off: no language-model call anywhere (cloud or self-hosted). Deterministic paths and the built-in Cosmo
+    model (a small local classifier, not an LLM) keep working."""
+    return os.environ.get("COSMO_LLM", "on").strip().lower() in ("0", "off", "false", "no", "disabled")
+
+
+def guard_llm_call() -> None:
+    """Called right before any request to a language model: counts it, or refuses it when model calls are off."""
+    if llm_off():
+        raise ModelError("model calls are turned off (COSMO_LLM=off)", "none", "")
+    LLM_CALLS["count"] += 1
+
+
 def _bedrock() -> Provider:
+    if llm_off():
+        return Provider("none", problems=["model calls are turned off (COSMO_LLM=off)"])
     from backend.core.config import get_config, load_env
 
     load_env()
@@ -86,6 +104,8 @@ def _bedrock() -> Provider:
 
 
 def _small() -> Provider:
+    if llm_off():
+        return Provider("none", problems=["model calls are turned off (COSMO_LLM=off)"])
     from backend.aios.slm import runtime
 
     c = runtime.config()
@@ -99,8 +119,9 @@ def _small() -> Provider:
 
 
 def _native() -> Provider:
-    if os.environ.get("COSMO_NATIVE_MODEL", "on").strip().lower() in ("0", "off", "false", "no"):
-        return Provider("none", problems=["the built-in Cosmo model is turned off (COSMO_NATIVE_MODEL=off)"])
+    if os.environ.get("COSMO_NATIVE_MODEL", "off").strip().lower() not in ("1", "on", "true", "yes"):
+        # retired: turns are planned by the agents, the semantic router and the other local ML (backend.aios.ml)
+        return Provider("none", problems=["the built-in Cosmo model is retired; the agents and local ML answer instead"])
     from backend.aios.cosmo_native import policy
 
     ver = ""
@@ -248,6 +269,7 @@ class _Bedrock:
             self.messages.append({"role": h["role"], "content": [{"text": h["text"]}]})
 
     def step(self) -> tuple[str, list[dict[str, Any]], str]:
+        guard_llm_call()
         kw: dict[str, Any] = {"modelId": self.p.model, "messages": self.messages, "system": self.system,
                               "inferenceConfig": {"temperature": 0.0, "maxTokens": 1500}}
         if self.tools:
@@ -283,6 +305,7 @@ class _OpenAI:
             {"role": h["role"], "content": h["text"]} for h in _alternate(history + [{"role": "user", "text": user}])]
 
     def step(self) -> tuple[str, list[dict[str, Any]], str]:
+        guard_llm_call()
         body: dict[str, Any] = {"model": self.p.model, "messages": self.messages, "temperature": 0}
         if self.tools:
             body["tools"], body["tool_choice"] = self.tools, "auto"

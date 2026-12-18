@@ -192,8 +192,8 @@ export function ActionConfirmDialog({
               {done.deduplicated ? "Already done earlier (not repeated)." : done.result.summary || "Completed."}
             </div>
             {done.result.url && (
-              <a href={done.result.url} target="_blank" rel="noreferrer">
-                Open result ↗
+              <a className="text-link" href={done.result.url} target="_blank" rel="noreferrer">
+                Open the completed change
               </a>
             )}
           </div>

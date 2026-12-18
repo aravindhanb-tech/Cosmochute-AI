@@ -4,6 +4,7 @@ Run: python eval/test_github_scope.py"""
 
 import json
 import os
+os.environ["COSMO_NATIVE_MODEL"] = "on"      # this file tests the retired model loop itself (opt-in)
 import sys
 import tempfile
 import threading

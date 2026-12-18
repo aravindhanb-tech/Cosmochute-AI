@@ -92,6 +92,22 @@ def _ui_base() -> str:
     return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "http://localhost:3000"
 
 
+def app_origins() -> set[str]:
+    """Origins a sign-in may return to: the main UI plus COSMO_APP_ORIGINS (comma-separated, exact scheme://host:port)."""
+    extra = {o.strip().rstrip("/") for o in os.environ.get("COSMO_APP_ORIGINS", "").split(",") if o.strip()}
+    return {_ui_base()} | extra
+
+
+def return_base(return_to: str | None) -> str:
+    """The allowlisted origin of `return_to`, else the main UI (never an open redirect)."""
+    if return_to:
+        u = urllib.parse.urlparse(return_to)
+        origin = f"{u.scheme}://{u.netloc}".rstrip("/") if u.scheme in ("http", "https") and u.netloc else ""
+        if origin and origin in app_origins():
+            return origin
+    return _ui_base()
+
+
 def status() -> dict[str, Any]:
     """Public: what the sign-in page needs. No tenant ids, client ids, accounts or tokens."""
     cfg = get_config()
@@ -192,7 +208,7 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def build_login_redirect() -> str:
+def build_login_redirect(return_to: str | None = None) -> str:
     cfg = get_config()
     if not cfg.microsoft_account_configured:
         raise PermissionError("Microsoft sign-in is not configured (MICROSOFT_TENANT_ID, MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET).")
@@ -202,7 +218,7 @@ def build_login_redirect() -> str:
     state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     with _LOCK:
         _purge()
-        _PENDING[state] = {"verifier": verifier, "nonce": nonce, "created": time.time()}
+        _PENDING[state] = {"verifier": verifier, "nonce": nonce, "created": time.time(), "ui": return_base(return_to)}
     params = {
         "client_id": cfg.microsoft_client_id,
         "response_type": "code",
@@ -218,8 +234,8 @@ def build_login_redirect() -> str:
     return f"{_authority()}/authorize?{urllib.parse.urlencode(params)}"
 
 
-def error_redirect(message: str) -> str:
-    return f"{_ui_base()}/?ms_error={urllib.parse.quote(message[:300])}"
+def error_redirect(message: str, ui: str | None = None) -> str:
+    return f"{ui or _ui_base()}/?ms_error={urllib.parse.quote(message[:300])}"
 
 
 def _token_request(form: dict[str, str]) -> dict[str, Any]:
@@ -284,12 +300,13 @@ def _map_to_role(claims: dict[str, Any]) -> tuple[str, str]:
 
 def handle_callback(query: dict[str, str]) -> str:
     """Exchange the auth code (PKCE) and return the UI URL to send the browser to."""
-    if query.get("error"):
-        return error_redirect(query.get("error_description") or query["error"])
     with _LOCK:
         pending = _PENDING.pop(query.get("state", ""), None)
+    ui = (pending or {}).get("ui") or _ui_base()
+    if query.get("error"):
+        return error_redirect(query.get("error_description") or query["error"], ui)
     if not pending or not query.get("code"):
-        return error_redirect("Microsoft sign-in expired or was started in another window. Please try again.")
+        return error_redirect("Microsoft sign-in expired or was started in another window. Please try again.", ui)
     cfg = get_config()
     tok = _token_request({
         "grant_type": "authorization_code",
@@ -343,7 +360,7 @@ def handle_callback(query: dict[str, str]) -> str:
     append_audit(role_id, "auth", "microsoft_login", "entra_id", "ALLOW",
                  f"Delegated Microsoft sign-in ({fp}) as {role_id} via {role_source}; granted scopes: {' '.join(bundle['scopes'])}")
     emit("audit", f"Microsoft Entra ID sign-in ({fp}) -> {role_id}")
-    return f"{_ui_base()}/?ms_code={urllib.parse.quote(one_time)}"
+    return f"{ui}/?ms_code={urllib.parse.quote(one_time)}"
 
 
 def exchange_one_time_code(ms_code: str) -> dict[str, Any]:
@@ -414,6 +431,23 @@ def current_session(actor_id: str) -> dict[str, Any]:
         append_audit(actor_id, "auth", "ms_session_bind", "entra_id", "DENY", "Microsoft session belongs to a different role")
         raise PermissionError("This Microsoft session is not bound to the requesting role.")
     return bundle
+
+
+def active_sessions() -> list[dict[str, str]]:
+    """Live sessions for background work (the scheduled brief): session id and Cosmo role only, never tokens."""
+    with _LOCK:
+        _load()
+        _purge()
+        return [{"msid": k, "actor_id": str(v.get("role_id") or "")} for k, v in _SESSIONS.items() if v.get("role_id")]
+
+
+def connected_actors() -> list[str]:
+    return list(dict.fromkeys(s["actor_id"] for s in active_sessions()))
+
+
+def bind_session(msid: str) -> contextvars.Token:
+    """Act under one signed-in person's own delegated session for a background run (unbind() when done)."""
+    return _CURRENT.set(str(msid or ""))
 
 
 def session_alive(msid: str) -> bool:
@@ -496,10 +530,15 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "channel_members": ("ChannelMember.Read.All", "ChannelMember.ReadWrite.All"),
     "people_search": ("User.ReadBasic.All", "User.Read.All", "Directory.Read.All"),
     "free_busy": ("Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"),
+    # The person's own mailbox, read only when already granted (meeting context for an invite with no agenda).
+    "mail": ("Mail.Read", "Mail.ReadBasic", "Mail.ReadWrite"),
     # Write capabilities: used only by confirmed, user-initiated actions (backend/core/actions.py).
     "book_meeting": ("Calendars.ReadWrite",),
     "post_channel_message": ("ChannelMessage.Send",),
     "write_files": ("Files.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All"),
+    "send_chat": ("ChatMessage.Send", "Chat.ReadWrite"),
+    "create_chat": ("Chat.Create", "Chat.ReadWrite"),
+    "share_files": ("Files.ReadWrite.All", "Sites.ReadWrite.All", "Files.ReadWrite"),
 }
 
 
@@ -510,7 +549,8 @@ CAPABILITY_ASK: dict[str, str] = {
     "chats": "Chat.ReadBasic", "chat_messages": "Chat.Read", "post_channel_message": "ChannelMessage.Send",
     "write_files": "Files.ReadWrite.All", "chat_members": "ChatMember.Read", "team_members": "TeamMember.Read.All",
     "channel_members": "ChannelMember.Read.All", "people_search": "User.ReadBasic.All", "free_busy": "Calendars.ReadBasic",
-    "book_meeting": "Calendars.ReadWrite",
+    "book_meeting": "Calendars.ReadWrite", "send_chat": "ChatMessage.Send", "create_chat": "Chat.Create",
+    "share_files": "Files.ReadWrite.All",
 }
 
 
@@ -556,8 +596,16 @@ _CHAT_GET = (re.compile(r"^/me/chats$"), re.compile(r"^/chats/[^/]+/messages$"),
 _POST_ALLOWED = (re.compile(r"^/search/query$"), re.compile(r"^/drives/[^/]+/items/[^/]+/preview$"),
                  re.compile(r"^/me/calendar/getSchedule$"))     # free/busy: reads availability, changes nothing
 # Writes the app can make, and only from a confirmed action (graph(..., write=True)).
-# The only Microsoft 365 write: creating a calendar event, and only from a meeting the user reviewed and approved.
-_WRITE_ALLOWED: tuple = (("POST", re.compile(r"^/me/events$")),)
+# Microsoft 365 writes, each only from an action the user reviewed and approved (graph(..., write=True)):
+# a calendar event; a 1:1 chat with one named person (Graph returns the existing one) and a message in it;
+# read access to one file for the people it is sent to.
+_WRITE_ALLOWED: tuple = (("POST", re.compile(r"^/me/events$")),
+                         ("POST", re.compile(r"^/chats$")),
+                         ("POST", re.compile(r"^/chats/[^/]+/messages$")),
+                         ("POST", re.compile(r"^/drives/[^/]+/items/[^/]+/invite$")),
+                         # a file the user attached in chat, into their own OneDrive "Cosmo uploads" folder
+                         ("PUT", re.compile(r"^/me/drive/root:/Cosmo%20uploads/[^/:]+:/content$")),
+                         ("POST", re.compile(r"^/me/drive/root:/Cosmo%20uploads/[^/:]+:/createUploadSession$")))
 _ID_RE = re.compile(r"^[A-Za-z0-9!_.,:@=\-]{1,400}$")
 
 
@@ -577,6 +625,8 @@ def _check_path(method: str, path: str, write: bool = False) -> None:
         # /chats (1:1 and group DMs), other users, mail and calls are never read.
         raise PermissionError(f"Blocked Graph path {bare}: outside the read-only allow-list.")
     if re.search(r"(^|/)chats(/|$)", bare, re.I):
+        if write and any(m == method and rx.match(bare) for m, rx in _WRITE_ALLOWED):
+            return                                  # an approved message to a person the user named
         if write or method != "GET" or not any(rx.match(bare) for rx in _CHAT_GET):
             raise PermissionError(f"Blocked Graph path {method} {bare}: chats are read-only (your own chat list and messages).")
         return

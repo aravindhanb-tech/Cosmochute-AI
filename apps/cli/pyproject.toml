@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cosmo-cli"
+version = "0.1.0"
+description = "Cosmo in the terminal: brief, ask, approvals and a full-screen TUI"
+requires-python = ">=3.11"
+dependencies = [
+  "typer>=0.12",
+  "textual>=0.80",
+  "rich>=13",
+  "httpx>=0.27",
+  "keyring>=25",
+]
+
+[project.scripts]
+cosmo = "cosmo_cli.cli:main"
+
+[tool.setuptools]
+packages = ["cosmo_cli"]

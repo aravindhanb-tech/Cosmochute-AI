@@ -82,6 +82,19 @@ def _merge_args(st: dict[str, Any], base: dict[str, Any], explicit_window: bool)
     return args
 
 
+def _needs_input(tool: str, args: dict[str, Any]) -> bool:
+    """A remembered step whose tool needs an input this turn doesn't supply (e.g. which meeting to open) can't
+    be replayed: memory never fills in what the person didn't ask about."""
+    try:
+        from backend.aios import gate
+
+        t = gate.REGISTRY.get(tool)
+        req = (t.schema or {}).get("required") or [] if t else []
+    except Exception:
+        return False
+    return any(k not in args for k in req) or bool(t and t.tier.value != "READ")
+
+
 def replay_steps(m: recall.Match, planner_steps: list[Any], explicit_window: bool, step_cls: Any) -> tuple[list[Any], list[str], int]:
     """Merge a matched procedure into this turn's plan. Memory refines the plan, it never removes what was asked:
       * a planner step the procedure covers runs with the procedure's decisive constants (slot values still come
@@ -110,7 +123,7 @@ def replay_steps(m: recall.Match, planner_steps: list[Any], explicit_window: boo
         used += 1
     if m.stage == "exact":
         for tool, (st, how) in by_tool.items():
-            if st["slots"]:
+            if st["slots"] or _needs_input(tool, st["const_args"]):
                 gaps.append(f"{st['target']} needs details this question doesn't give")
                 continue
             steps.append(step_cls(tool, _merge_args(st, {}, explicit_window), f"known procedure ({how})"))

@@ -36,7 +36,25 @@ def current(owner: str, subject_key: str) -> dict[str, Any] | None:
 
 def upsert(owner: str, *, scope: str, kind: str, subject_key: str, statement: str, value: str, confidence: float = 0.6,
            source_turn: str = "") -> tuple[str, str]:
-    """Write one fact. Returns (outcome, item_id): added | reinforced | superseded."""
+    """Write one fact. Returns (outcome, item_id): added | reinforced | superseded. Also mirrored into the bi-temporal
+    graph (memory/temporal_graph.py), where the older value is invalidated with its time, never deleted."""
+    out = _upsert(owner, scope=scope, kind=kind, subject_key=subject_key, statement=statement, value=value,
+                  confidence=confidence, source_turn=source_turn)
+    try:
+        from backend.aios.memory import temporal_graph
+
+        g = temporal_graph.graph()
+        ep = g.add_episode(owner, "living_memory", ref=source_turn or out[1])
+        g.assert_fact(owner, f"{scope}:{owner}", subject_key, value, episode_id=ep, subject_kind="person" if scope == "user" else "team")
+    except Exception:                                    # the Living Memory row is the record; the graph is an index
+        import logging
+
+        logging.getLogger("cosmo.memory").exception("temporal graph mirror failed")
+    return out
+
+
+def _upsert(owner: str, *, scope: str, kind: str, subject_key: str, statement: str, value: str, confidence: float = 0.6,
+            source_turn: str = "") -> tuple[str, str]:
     if scope not in ("user", "team") or kind not in KINDS or not owner or not subject_key:
         raise ValueError("invalid memory item")
     d, now = store.db(), _now()

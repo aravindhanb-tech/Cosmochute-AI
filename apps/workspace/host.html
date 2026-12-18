@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Cosmo Assistant</title>
+  </head>
+  <body>
+    <header class="topbar"><span class="topbar-title">Cosmo Assistant</span></header>
+    <main class="signin">
+      <div class="signin-card host-card" role="status" aria-live="polite">
+        <h1>Starting Cosmo Assistant</h1>
+        <p class="muted">Getting everything ready on this computer. Anything already running is reused.</p>
+        <ol id="steps" class="host-steps" aria-label="Startup steps"></ol>
+        <p id="error" class="error" role="alert" hidden></p>
+        <p class="muted small">Your session is kept in this computer's keychain.</p>
+      </div>
+    </main>
+    <script type="module" src="/src/host.ts"></script>
+  </body>
+</html>

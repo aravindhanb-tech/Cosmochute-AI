@@ -56,9 +56,14 @@ def sources_of(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def run_script(actor_id: str, principal: Any, script: str, *, question: str = "", prefixes: Iterable[str] | None = None,
                limits: sandbox_runner.Limits | None = None) -> CodeModeResult:
+    from backend.aios import observability as obs
+
     specs = sdk_generator.catalog(principal, prefixes)
     proxy = mcp_credential_proxy.CredentialProxy(actor_id, principal, {s.tool for s in specs}, _provenance_for(question))
-    res = sandbox_runner.run(script, sdk_generator.runtime_js(specs), proxy.handle, limits)
+    with obs.span("codemode.sandbox", obs.CHAIN, codemode__tools=len(specs)) as sp:
+        res = sandbox_runner.run(script, sdk_generator.runtime_js(specs), proxy.handle, limits)
+        sp.set_attribute("codemode.status", res.status)
+        sp.set_attribute("codemode.calls", res.calls)
     sources = sources_of(proxy.calls)
     out = CodeModeResult(res.status, res.value, calls=proxy.calls, error=res.error, ms=res.ms, sources=sources,
                          sdk_chars=len(sdk_generator.typescript(specs)), raw_schema_chars=sdk_generator.raw_schema_size(specs))

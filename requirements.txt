@@ -6,3 +6,21 @@ langgraph>=1.3,<2
 langgraph-checkpoint-sqlite>=3.2,<4
 langgraph-checkpoint-postgres>=3.3,<4
 psycopg[binary]>=3.2
+# Operational intelligence layers (backend/aios/mcp, contracts, docparse, memory/temporal_graph, kernel/durable,
+# policy, observability, protocol/a2a). All run in-process locally; external services are optional.
+fastmcp>=4.2,<5
+pydantic>=2.14,<3
+pydantic-ai-slim[openai,bedrock]>=2.82,<3
+docling>=2.159,<3
+graphiti-core>=0.32,<0.33
+temporalio[langgraph]>=1.38,<2
+cedarpy>=4.12,<5
+openfga-sdk>=0.11,<0.12
+opentelemetry-sdk>=1.46,<2
+opentelemetry-exporter-otlp-proto-http>=1.46,<2
+openinference-semantic-conventions>=0.1.48
+a2a-sdk>=1.4,<2
+PyJWT[crypto]>=2.15,<3
+onnxruntime>=1.20,<2
+scikit-learn>=1.5,<2
+rapidfuzz>=3.9,<5

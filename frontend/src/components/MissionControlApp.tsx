@@ -61,10 +61,87 @@ const HISTORY_BUCKETS = [
 ] as const;
 
 type HistoryBucket = (typeof HISTORY_BUCKETS)[number];
-export type LiveNotification = {
-  id: string; kind: "meeting" | "document" | "mention" | "git" | "issue"; source: string; title: string; detail: string;
-  url?: string; join_url?: string; prompt?: string; at?: string; urgent?: boolean; assigned?: boolean;
+export type MeetingFacts = {
+  start: string; end: string; organizer: string; attendees: string[]; attendee_count: number; where: string;
+  agenda: string; your_response: string; recurrence: string; booked_at: string; join_url: string; web_link: string;
+  clashes?: Clash[];
 };
+export type Clash = { subject: string; start: string; end: string; organizer?: string };
+export type TodayMeeting = { subject: string; start: string; end: string; where: string; organizer: string; clashes: Clash[]; join_url: string };
+export type LiveNotification = {
+  id: string; kind: "meeting" | "invite" | "today" | "document" | "mention" | "git" | "issue" | "message" | "share" | "waypoint"; source: string; title: string; detail: string;
+  url?: string; join_url?: string; prompt?: string; at?: string; urgent?: boolean; assigned?: boolean; meeting?: MeetingFacts;
+  today?: TodayMeeting[];
+};
+
+function seenTodayCard(id: string): boolean {
+  try { return window.localStorage.getItem("cosmo.todayCard") === id; } catch { return false; }
+}
+function markTodayCard(id: string) {
+  try { window.localStorage.setItem("cosmo.todayCard", id); } catch { /* private mode: shows again next load */ }
+}
+
+/** "Fri 18 Dec, 11:00–11:30" in the viewer's own time zone, with Today / Tomorrow where it helps. */
+function meetingWhen(start: string, end: string): string {
+  const s = new Date(start);
+  const e = new Date(end);
+  if (Number.isNaN(s.getTime())) return "";
+  const day = new Date(s); day.setHours(0, 0, 0, 0);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((day.getTime() - today.getTime()) / 86_400_000);
+  const t = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const label = diff === 0 ? "Today" : diff === 1 ? "Tomorrow"
+    : s.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return `${label}, ${t(s)}${Number.isNaN(e.getTime()) ? "" : `–${t(e)}`}`;
+}
+
+const RSVP: Record<string, string> = { accepted: "Accepted", tentative: "Tentative", declined: "Declined", "no response": "Not answered yet" };
+
+function MeetingFactsView({ m }: { m: MeetingFacts }) {
+  const people = m.attendees.slice(0, 5).join(", ") + (m.attendee_count > 5 ? ` and ${m.attendee_count - 5} more` : "");
+  return (
+    <dl className="meeting-facts">
+      <dt>When</dt><dd>{meetingWhen(m.start, m.end)}{m.recurrence ? ` · ${m.recurrence}` : ""}</dd>
+      {m.organizer && (<><dt>Organiser</dt><dd>{m.organizer}</dd></>)}
+      {people && (<><dt>Invited</dt><dd>{people}</dd></>)}
+      {m.where && (<><dt>Where</dt><dd>{m.where}</dd></>)}
+      <dt>Agenda</dt><dd className="meeting-agenda">{m.agenda || "No agenda in the invite"}</dd>
+      {m.your_response && m.your_response !== "organizer" && (<><dt>Your reply</dt><dd>{RSVP[m.your_response] || m.your_response}</dd></>)}
+      {m.clashes && m.clashes.length > 0 && (
+        <><dt>Clashes</dt><dd className="meeting-clash">{m.clashes.map((c) => `${c.subject} (${meetingWhen(c.start, c.end)})`).join("; ")}</dd></>
+      )}
+    </dl>
+  );
+}
+
+/** "Your meetings today": what's still ahead, each with its time, and a warning on any two that overlap. */
+function TodayView({ items }: { items: TodayMeeting[] }) {
+  const t = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return (
+    <ul className="today-list">
+      {items.map((m, i) => (
+        <li key={i}>
+          <strong>{t(m.start)}–{t(m.end)}</strong> {m.subject}
+          {m.where ? <span className="muted"> · {m.where}</span> : null}
+          {m.clashes.length > 0 && <div className="meeting-clash">Overlaps {m.clashes.map((c) => c.subject).join(", ")}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A desktop alert as well, when the person turned them on in the browser (shown even if this tab is in the background). */
+function desktopAlert(n: LiveNotification) {
+  if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") return;
+  const clash = n.meeting?.clashes?.length ? ` · clashes with ${n.meeting.clashes.map((c) => c.subject).join(", ")}` : "";
+  const body = n.kind === "today" ? n.detail
+    : `${n.meeting ? meetingWhen(n.meeting.start, n.meeting.end) : ""}${n.kind === "invite" ? ` · ${n.detail}` : ` · ${n.detail}`}${n.kind === "invite" ? "" : clash}`;
+  try {
+    new Notification(n.kind === "invite" ? `New meeting: ${n.title}` : n.title, { body, tag: n.id });
+  } catch {
+    /* some browsers only allow notifications from a service worker: the in-app card still shows */
+  }
+}
 export type NotificationSource = { name: string; label: string; status: "checked" | "not_connected" | "error"; count: number; note: string };
 
 function relTime(ts?: string): string {
@@ -150,6 +227,8 @@ export function MissionControlApp() {
   const [notifSources, setNotifSources] = useState<NotificationSource[]>([]);
   const [notifError, setNotifError] = useState("");
   const [drawerNewIds, setDrawerNewIds] = useState<string[]>([]);
+  const [meetingToasts, setMeetingToasts] = useState<LiveNotification[]>([]);
+  const toastedIdsRef = useRef<Set<string> | null>(null);
 
   const accountRef = useRef<HTMLDivElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -521,9 +600,23 @@ export function MissionControlApp() {
     if (!sessionUser) return;
     try {
       const r = await apiGet<{ items: LiveNotification[]; sources?: NotificationSource[] }>(
-        `/api/aios/notifications${force ? "?refresh=1" : ""}`, sessionUser.user_id);
-      setLiveNotifs(r.items || []);
+        `/api/aios/notifications?tz=${-new Date().getTimezoneOffset()}${force ? "&refresh=1" : ""}`, sessionUser.user_id);
+      const items = r.items || [];
+      setLiveNotifs(items);
       setNotifSources(r.sources || []);
+      // A meeting someone just booked with you (or one about to start) pops up straight away, once per meeting.
+      const meetingItems = items.filter((n) => ((n.kind === "invite" || n.kind === "meeting") && n.meeting) || (n.kind === "today" && n.today?.length));
+      if (toastedIdsRef.current === null) {
+        // First load after sign-in: only invites booked in the last 15 minutes pop up; older ones wait in the drawer.
+        toastedIdsRef.current = new Set(meetingItems
+          .filter((n) => !(n.kind === "invite" && Date.now() - new Date(n.meeting?.booked_at || 0).getTime() < 15 * 60_000)
+            && !(n.kind === "today" && !seenTodayCard(n.id)) && !(n.kind === "meeting"))
+          .map((n) => n.id));
+      }
+      const fresh = meetingItems.filter((n) => !toastedIdsRef.current!.has(n.id));
+      fresh.forEach((n) => toastedIdsRef.current!.add(n.id));
+      fresh.forEach((n) => { if (n.kind === "today") markTodayCard(n.id); desktopAlert(n); });
+      if (fresh.length) setMeetingToasts((prev) => [...fresh, ...prev].slice(0, 3));
       setNotifError("");
     } catch (e) {
       setNotifError(e instanceof Error ? e.message : "Notifications couldn't be checked just now.");
@@ -533,7 +626,7 @@ export function MissionControlApp() {
   useEffect(() => {
     if (!sessionUser) return;
     void loadLiveNotifs();
-    const t = window.setInterval(() => void loadLiveNotifs(), 60_000);
+    const t = window.setInterval(() => void loadLiveNotifs(), 30_000);
     return () => window.clearInterval(t);
   }, [sessionUser?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -558,6 +651,7 @@ export function MissionControlApp() {
   const coreToolsConnected = tools.filter((t) => t.builtin !== false && t.connected).length;
 
   type NotificationEntry = {
+    meeting?: MeetingFacts;
     id: string;
     category: "assigned" | "auto";
     toolId: string;
@@ -575,16 +669,17 @@ export function MissionControlApp() {
 
   // Live feed from the person's own sources: imminent meetings, released documents, Teams mentions, PR/MR/CI updates.
   const notificationsList: NotificationEntry[] = liveNotifs.map((n) => {
-    const assigned = n.kind === "meeting" || n.kind === "mention" || !!n.assigned || /review requested|assigned|you opened/i.test(n.detail || "");
+    const assigned = n.kind === "meeting" || n.kind === "invite" || n.kind === "mention" || n.kind === "message" || n.kind === "share" || !!n.assigned || /review requested|assigned|you opened/i.test(n.detail || "");
     return {
       id: n.id,
       category: assigned ? ("assigned" as const) : ("auto" as const),
-      toolId: n.source === "SharePoint" ? "m365" : n.source === "GitLab" ? "gitlab" : n.source === "GitHub" ? "github"
+      toolId: n.source === "SharePoint" || n.source === "OneDrive" ? "m365" : n.source === "GitLab" ? "gitlab" : n.source === "GitHub" ? "github"
         : n.source === "WayPoint" ? "waypoint" : "teams",
-      badge: n.kind === "meeting" ? (n.detail.startsWith("In progress") ? "Now" : "Soon")
+      meeting: n.meeting,
+      badge: n.kind === "invite" ? "New invite" : n.kind === "meeting" ? (n.detail.startsWith("In progress") ? "Now" : "Soon")
         : n.kind === "document" ? (n.source === "WayPoint" ? "New" : "Released")
-        : n.kind === "mention" ? "Mention" : n.kind === "issue" ? "Issue" : n.source,
-      tone: (n.kind === "meeting" || /fail/i.test(n.title) ? "warn" : n.kind === "document" ? "ok" : "neutral") as "ok" | "warn" | "neutral",
+        : n.kind === "mention" ? "Mention" : n.kind === "message" ? "Message" : n.kind === "share" ? "Shared" : n.kind === "issue" ? "Issue" : n.source,
+      tone: (n.kind === "meeting" || n.kind === "invite" || /fail/i.test(n.title) ? "warn" : n.kind === "document" ? "ok" : "neutral") as "ok" | "warn" | "neutral",
       title: n.title,
       detail: n.detail,
       time: relTime(n.at),
@@ -818,11 +913,11 @@ export function MissionControlApp() {
               setToolViewMode("hub");
               if (window.innerWidth <= 768) setSidebarCollapsed(true);
             }}
-            title="Connect tools · Click to open or drag into Assistant for Split View"
+            title="Apps · Click to open, or drag into Assistant for split view"
           >
             <span className="nav-btn-left">
               <ToolsGridIcon size={15} />
-              {!sidebarCollapsed && <span>Connect tools</span>}
+              {!sidebarCollapsed && <span>Apps</span>}
             </span>
             {!sidebarCollapsed && (
               <span className="badge" style={{ fontSize: 10.5, padding: "1px 6px" }}>
@@ -1026,6 +1121,43 @@ export function MissionControlApp() {
       </div>
 
       {/* Right-Side Hourly Notifications, Assignments & AI Performance Drawer */}
+      {meetingToasts.length > 0 && (
+        <div className="meeting-toasts" role="region" aria-label="New meetings" aria-live="polite">
+          {meetingToasts.map((n) => (
+            <div key={n.id} className="meeting-toast">
+              <div className="between" style={{ gap: 8 }}>
+                <span className={`badge ${n.kind === "invite" ? "ok" : n.kind === "today" && !n.urgent ? "ok" : "warn"}`} style={{ fontSize: 10.5 }}>
+                  {n.kind === "invite" ? "New meeting invite" : n.kind === "today" ? "Today" : n.detail}
+                </span>
+                <button type="button" className="meeting-toast-close" aria-label="Dismiss"
+                  onClick={() => setMeetingToasts((prev) => prev.filter((x) => x.id !== n.id))}>×</button>
+              </div>
+              <div className="meeting-toast-title">{n.title}</div>
+              {(n.kind === "invite" || n.kind === "today") && <div className="muted" style={{ fontSize: 12 }}>{n.detail}</div>}
+              {n.meeting && <MeetingFactsView m={n.meeting} />}
+              {n.kind === "today" && n.today && <TodayView items={n.today} />}
+              <div className="row" style={{ gap: 12, marginTop: 4, alignItems: "center" }}>
+                <button type="button" className="btn btn-primary" style={{ fontSize: 12 }}
+                  onClick={() => {
+                    setMeetingToasts((prev) => prev.filter((x) => x.id !== n.id));
+                    markNotifsAsSeen([n.id]);
+                    selectSession(null);
+                    setDraftMessages([]);
+                    setPendingPrompt(n.prompt || `Prepare me for the meeting ${n.title}`);
+                    setTab("ask");
+                  }}>{n.kind === "today" ? "Show my day" : "Prepare me for it"}</button>
+                {n.meeting?.join_url && (
+                  <a className="text-link" style={{ fontSize: 12 }} href={n.meeting.join_url} target="_blank" rel="noreferrer">Join the Teams meeting</a>
+                )}
+                {!n.meeting?.join_url && n.meeting?.web_link && (
+                  <a className="text-link" style={{ fontSize: 12 }} href={n.meeting.web_link} target="_blank" rel="noreferrer">Open in Outlook</a>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {notificationsOpen && (
         <div className="notif-backdrop" onClick={() => setNotificationsOpen(false)}>
           <aside className="notif-drawer" onClick={(e) => e.stopPropagation()} aria-label="Notifications">
@@ -1034,6 +1166,10 @@ export function MissionControlApp() {
                 <BellIcon size={17} />
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700 }}>Notifications &amp; Activity</div>
+                  {typeof window !== "undefined" && "Notification" in window && Notification.permission === "default" && (
+                    <button type="button" className="text-link" style={{ fontSize: 11.5, padding: 0, background: "none", border: 0 }}
+                      onClick={() => void Notification.requestPermission()}>Turn on desktop alerts for meetings</button>
+                  )}
                   <div className="muted" style={{ fontSize: 11.5 }}>
                     Hourly checks, assigned work &amp; assistant performance
                   </div>
@@ -1143,9 +1279,10 @@ export function MissionControlApp() {
                     <div className="muted" style={{ fontSize: 11.5, textAlign: "left", lineHeight: 1.4 }}>
                       {n.detail}
                     </div>
+                    {n.meeting && <MeetingFactsView m={n.meeting} />}
                     <div className="between" style={{ width: "100%", marginTop: 2 }}>
                       <span className="muted" style={{ fontSize: 10.5 }}>{n.time}</span>
-                      <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent)" }}>Open in chat →</span>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent)" }}>{n.meeting ? "Prepare me for it →" : "Open in chat →"}</span>
                     </div>
                   </button>
                 ))

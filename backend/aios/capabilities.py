@@ -16,7 +16,7 @@ from typing import Any
 
 _CACHE: dict[str, tuple[float, set[str]]] = {}
 _TTL = 120
-ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "ontology.impact", "git.changes"}
+ALWAYS = {"index.answer", "documents.open_file", "notifications.check", "approvals.pending", "brief.daily_ops", "ops.ci_triage", "ontology.impact", "git.changes"}
 
 
 def _microsoft(actor_id: str) -> set[str]:
@@ -34,7 +34,7 @@ def _microsoft(actor_id: str) -> set[str]:
         if any(caps.get(cap) for cap, _ in needs):
             out.add(tool)
     if caps.get("calendar"):
-        out |= {"calendar.meetings", "calendar.bookings", "calendar.meeting_detail"}
+        out |= {"calendar.meetings", "calendar.bookings", "calendar.meeting_detail", "calendar.get_meeting_details"}
     return out
 
 
@@ -67,7 +67,8 @@ def _gitlab() -> set[str]:
         if not gitlab_client.configured():
             return set()
         level = gitlab_client.access_level()
-        out = {"gitlab.list_mrs", "gitlab.list_issues", "gitlab.mr_inspect", "gitlab.pipelines"} if level >= gitlab_client.REPORTER else set()
+        out = {"gitlab.list_mrs", "gitlab.list_issues", "gitlab.mr_inspect", "gitlab.pipelines", "gitlab.mr_discussion",
+               "gitlab.create_issue"} if level >= gitlab_client.REPORTER else set()
         if level >= gitlab_client.DEVELOPER:
             out |= {"gitlab.draft_fix_mr", "gitlab.merge_mr"}
         return out
@@ -81,7 +82,7 @@ def _waypoint() -> set[str]:
 
         ok = getattr(waypoint_client, "configured", None)
         return {"waypoint.requirement", "waypoint.projects", "waypoint.search", "waypoint.change_requests", "waypoint.recent",
-                "waypoint.draft_cr", "waypoint.approve_cr"} if (ok() if callable(ok) else True) else set()
+                "waypoint.draft_cr", "waypoint.approve_cr", "waypoint.add_document"} if (ok() if callable(ok) else True) else set()
     except Exception:
         return set()
 
@@ -92,12 +93,39 @@ def usable_tools(principal: Any) -> set[str]:
     key = getattr(principal, "audit_id", "") or ""
     hit = _CACHE.get(key)
     if hit and hit[0] > time.time():
-        return hit[1]
-    out = ALWAYS | _microsoft(principal.actor_id) | _github() | _gitlab() | _waypoint()
+        remote = hit[1]
+    else:                                   # GitHub / GitLab / WayPoint ask their servers: cached briefly
+        remote = _github() | _gitlab() | _waypoint()
+        _CACHE[key] = (time.time() + _TTL, remote)
+    # Microsoft comes from the token's own scopes (no network), so a fresh sign-in counts immediately
+    out = ALWAYS | _microsoft(principal.actor_id) | remote
     out |= {n for n in gate.REGISTRY if n.startswith("test.")}     # synthetic tools registered by the test suites
-    out &= set(gate.REGISTRY)
-    _CACHE[key] = (time.time() + _TTL, out)
-    return out
+    return out & set(gate.REGISTRY)
+
+
+_MICROSOFT = {"teams", "calendar", "sharepoint", "microsoft", "mail"}
+
+
+def source_connected(principal: Any, source: str) -> bool:
+    """The person holds a live credential for this app (Microsoft sign-in, GitHub / GitLab / WayPoint connection)."""
+    tools = usable_tools(principal)
+    if source in _MICROSOFT:
+        return "access.scopes" in tools
+    from backend.aios import gate
+
+    return any(gate.REGISTRY[n].source == source for n in tools if n not in ALWAYS)
+
+
+def credential_covers(principal: Any, tool: str, tier: str) -> bool:
+    """Fail-closed credential check used by the policy layer. Changes need the tool itself granted; a read needs a live
+    credential for its app (the tool then checks its exact scopes and names any missing permission plainly)."""
+    from backend.aios import gate
+
+    if tool in usable_tools(principal):
+        return True
+    t = gate.REGISTRY.get(tool)
+    return bool(t and str(tier) == "READ" and t.source not in ("cosmo", "index", "git", "ontology")
+                and source_connected(principal, t.source))
 
 
 def summary(principal: Any) -> dict[str, Any]:

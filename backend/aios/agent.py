@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -135,6 +136,39 @@ def _when(q: str) -> str:
     return "both" if p == f else ("past" if p else "upcoming")
 
 
+_NEXT = re.compile(r"\b(?:next|upcoming|coming\s+up|later|remaining|left|still\s+(?:ahead|to\s+come)|rest\s+of)\b", re.I)
+
+
+_ASKED_ME = re.compile(r"\b(?:ask(?:ed|ing)?|want(?:s|ed)?|need(?:s|ed)?|request(?:s|ed)?)\b.{0,25}\b(?:me|from\s+me|of\s+me)\b|"
+                       r"\bwaiting\s+on\s+me\b|\bquestions?\s+(?:for|to)\s+me\b", re.I)
+_CLOCK = re.compile(r"\b(?:my|the|at|@)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?=\s|$|[?.,!])", re.I)
+
+
+def _meeting_clock(q: str) -> str:
+    """The clock time a meeting is named by ("my 11am meeting", "meeting at 16:00") as HH:MM, or ""."""
+    if not re.search(r"\b(?:meeting|call|catch\s*-?up|sync|standup)\b", q or "", re.I):
+        return ""
+    for m in _CLOCK.finditer(q or ""):
+        h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower().replace(".", "")
+        if not ap and not m.group(2):
+            continue                                   # "my 2 meetings": a count, not a time
+        if ap == "pm" and h < 12:
+            h += 12
+        elif ap == "am" and h == 12:
+            h = 0
+        if 0 <= h < 24 and 0 <= mi < 60:
+            return f"{h:02d}:{mi:02d}"
+    return ""
+
+
+def _parse_ts(v: Any) -> dt.datetime | None:
+    try:
+        d = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
 def _clean_name(raw: str) -> str:
     words = [w for w in re.split(r"\s+", raw.strip(" ?.,!'\"")) if w]
     keep = []
@@ -152,6 +186,22 @@ def person_arg(q: str) -> str:
             name = _clean_name(m.group(1))
             if name and name.lower() not in _NOT_NAMES:
                 return name
+    # typed in lower case ("messages from amit"): the words after "from"/"by", up to a time word or app name, are taken
+    # as a name; the Teams tool then matches it against the real senders (first name, full name or a near spelling)
+    m = re.search(r"\b(?:messages?|chats?|texts?|anything|something|mentions?|pings?)\s+(?:from|by)\s+([a-z][\w'.-]+(?:\s+[a-z][\w'.-]+)?)\b", q)
+    if m and not re.search(r"\b(?:channel|chat|team|group)\b", q[m.end(1):m.end(1) + 20], re.I):
+        words = []
+        for w in m.group(1).split():
+            if w in _NOT_NAMES or w in _FILLER or time_args(w) or re.match(r"\d", w):
+                break
+            words.append(w)
+        if words:
+            return " ".join(w.title() for w in words)
+    # "what did janhavi ask me", "is janhavi waiting on me", "what does janhavi want from me" (any case)
+    m = re.search(r"\b(?:did|does|is|has)\s+([a-z][\w'.-]+)\s+(?:ask|asked|want|wanted|need|needed|say|said|send|sent|tell|told|"
+                  r"waiting\s+on|message|messaged|ping|pinged|text|texted|mention)\b", q, re.I)
+    if m and m.group(1).lower() not in _NOT_NAMES | _FILLER and not _PRONOUN.match(m.group(1)) and not time_args(m.group(1)):
+        return m.group(1).title()
     return ""
 
 
@@ -168,7 +218,7 @@ def subject_arg(q: str) -> str:
     m = re.search(r"[\"“']([^\"”']{3,80})[\"”']", q)
     if m:
         return m.group(1).strip()
-    for rx in (r"\b(?:the|our|my)\s+([\w &/-]{2,50}?(?:\s+(?:review|standup|stand-up|sync|retro|demo|lunch|offsite))?)"
+    for rx in (r"\b(?:the|our|my)\s+([\w &/<>-]{2,50}?(?:\s+(?:review|standup|stand-up|sync|retro|demo|lunch|offsite))?)"
                r"\s+(?:meeting|call|session)s?\b",
                r"\b(?:the|our|my)\s+([\w &/-]{2,40}?\s+(?:review|standup|stand-up|sync|retro|demo|lunch|offsite|planning))\b",
                r"\b(?:attended|attend|joined|in|at|for)\s+(?:the|our|my)\s+([\w &/-]{3,40}?)\s*[?.!]*$"):
@@ -264,7 +314,8 @@ def with_focus_people(steps: list[Step], state: dict[str, Any] | None) -> list[S
 
     ppl = [e for e in session_state.focus(state or {}) if e.get("kind") == "person"] if state else []
     for st in steps:
-        key = "people" if st.tool == "calendar.free_busy" else "attendees" if st.tool == "calendar.book_meeting" else ""
+        key = ("people" if st.tool == "calendar.free_busy" else "attendees" if st.tool == "calendar.book_meeting"
+               else "to" if st.tool == "teams.send_message" else "share_with" if st.tool == "sharepoint.upload_share" else "")
         names = st.args.get(key) if key else None
         if names and ppl and all(_PRONOUN.match(str(n).strip()) for n in names):
             st.args = {**st.args, key: [e["ref"] for e in ppl][:10]}
@@ -336,6 +387,9 @@ def context_steps(q: str, state: dict[str, Any] | None, scope: str = "all", focu
         if lock:
             return file_steps("summarize it", st) or []
         return session_state.followup_steps(q, st, Step) if session_state.focus(st) else []
+    mr = meeting_ref_steps(q, st)
+    if mr:
+        return mr
     sw = switch_steps(q, state, scope)
     if sw:
         return sw
@@ -344,7 +398,8 @@ def context_steps(q: str, state: dict[str, Any] | None, scope: str = "all", focu
         return session_state.followup_steps(q, st, Step)
     if (focus_ok and not names_app and session_state.refers_back(q, st) and session_state.is_followup(q, st)
             and not session_state.doc_lock(st)):
-        return session_state.followup_steps(q, st, Step, time_args(q))
+        fs = session_state.followup_steps(q, st, Step, time_args(q))
+        return [] if planner_overrides(q, fs, scope) else fs
     return []
 
 
@@ -501,14 +556,41 @@ _DOC_ASK = re.compile(r"\b(?:share\s*point|one\s*drive|documents?|docs?|files?|p
                       r"reports?|specs?|specifications?|handbook|manual|plans?|conops|policy|policies|librar(?:y|ies))\b", re.I)
 
 
+# Everyday questions no work app can answer. They get a plain "I can't" instead of a document search that
+# would quote unrelated passages containing the same words.
+_OFF_TOPIC = re.compile(r"\b(?:weather|forecast|temperature\s+(?:outside|today|tomorrow)|stock\s+price|share\s+price|bitcoin|"
+                        r"crypto(?:currency)?\s+price|exchange\s+rate|(?:cricket|football|match|game)\s+score|news\s+headlines?|"
+                        r"latest\s+news|horoscope|tell\s+me\s+a\s+joke|recipe|movie\s+(?:times|showtimes)|lyrics)\b", re.I)
+
+
+def off_topic(q: str) -> bool:
+    return bool(_OFF_TOPIC.search(q or "")) and not _DOC_ASK.search(q or "") and not _TEAMS_ASK.search(q or "")
+
+
+OFF_TOPIC_TEXT = ("I can't answer that. I only read your connected work apps: Teams, your calendar, SharePoint and OneDrive, "
+                  "WayPoint and GitLab, and none of them has it.\n\n"
+                  "Try asking about your meetings, messages, documents, change requests or merge requests.")
+
+
+# "What does the Working on the Boundaries document say about …": a document named in the question is read, even
+# when the question also holds words such as "requirements" or "messages" that other apps answer.
+_NAMED_DOC = re.compile(r"\b(?:the|this|that|my|our)\s+(?!(?:latest|last|recent|new)\b)[\w&'’.-]+(?:\s+[\w&'’.-]+){0,7}\s+"
+                        r"(?:document|doc|pdf|file|report|paper|spec(?:ification)?|handbook|thesis|policy)\b"
+                        r"(?=.*\b(?:say|says|said|about|summar\w*|explain\w*|cover\w*|mention\w*|describe\w*|tell)\b)", re.I)
+
+
 def sharepoint_steps(q: str, scope: str = "all") -> list[Step]:
     """Document questions go to SharePoint / OneDrive, never to Teams mentions. Under @Microsoft 365 that is every
     question that isn't about Teams, meetings or people; elsewhere, questions that name SharePoint or OneDrive."""
     from backend.aios import doc_files
 
+    from backend.aios import sharepoint_ask as _spa
+
+    if scope in ("all", "m365", "sharepoint", "documents") and _spa.wants_shared(q):
+        return [Step("sharepoint.ask", {"question": q.strip()[:400], "list": True}, "you asked which files were shared with you")]
     if doc_files.filename_in(q):
         return []                                         # a named file: documents.open_file searches every place
-    names_sp = bool(re.search(r"\b(?:share\s*point|one\s*drive)\b", q, re.I))
+    names_sp = bool(re.search(r"\b(?:share\s*point|one\s*drive)\b", q, re.I)) or _NAMED_DOC.search(q or "") is not None
     if scope == "m365":
         if _TEAMS_ASK.search(q) and not _DOC_ASK.search(q):
             return []
@@ -547,6 +629,99 @@ def notify_steps(q: str, scope: str = "all") -> list[Step]:
     return []
 
 
+_DAILY_BRIEF = re.compile(r"\b(?:today'?s|daily|morning|my|the\s+day'?s)\s+(?:brief(?:ing)?|rundown|agenda)\b|"
+                          r"\bbrief\s+(?:me\s+)?(?:for|on)\s+(?:today|my\s+day)\b|\bwhat'?s\s+on\s+(?:my\s+plate|today)\b", re.I)
+_APPROVALS = re.compile(r"\b(?:pending|open|outstanding|waiting|my)\s+(?:my\s+)?approvals?\b|\bapprovals?\s+(?:queue|pending|waiting|inbox)\b|"
+                        r"\b(?:awaiting|waiting\s+(?:for|on))\s+(?:my\s+)?(?:approval|review|sign[\s-]?off)\b|"
+                        r"\bwhat\s+(?:needs|is\s+waiting\s+for)\s+my\s+(?:approval|review)\b", re.I)
+_NAMES_DOCS = re.compile(r"\b(?:share\s*point|one\s*drive|pdfs?|docx?|documents?|files?|specs?|icds?)\b|\.(?:pdf|docx?|xlsx)\b", re.I)
+
+
+def brief_steps(q: str, scope: str = "all") -> list[Step]:
+    """"Summarize today's brief and pending approvals": today's calendar and Cosmo's own approval queue, read live.
+    A brief is never a document search unless the person names a document."""
+    if scope not in ("all", "calendar", "m365", "teams"):
+        return []
+    brief, appr = bool(_DAILY_BRIEF.search(q or "")), bool(_APPROVALS.search(q or ""))
+    if re.search(r"\bgit\s*(?:hub|lab)\b|\b(?:pull|merge)\s+requests?\b|\b(?:PR|MR)s?\b", q or ""):
+        appr = appr and bool(re.search(r"\bpending\s+approvals?\b", q or "", re.I))   # "PR approvals" are reviews on that app
+    if not brief and not appr:
+        return []
+    if brief:                                      # one workflow: meetings, approvals, GitLab and WayPoint together
+        return [Step("brief.daily_ops", {}, "your brief: today's meetings, approvals, GitLab and WayPoint")]
+    return [Step("approvals.pending", {}, "changes waiting for your review")]
+
+
+_MEETING_WORD = re.compile(r"\b(?:meeting|call|invite|catch-?\s?up|sync|session|stand-?up|1:1|agenda|attendees|join\s+link)\b", re.I)
+_MEETING_REF = re.compile(r"\b(?:the|that|this|same)\s+(?:meeting|call|invite|catch-?\s?up|sync|session)\b|"
+                          r"\b(?:explain\w*|expla\w*|details?|detial\w*|elaborat\w*|agenda|attendees|rsvps?|join\s+link|"
+                          r"tell\s+me\s+(?:more|about)|what\s+about)\b", re.I)
+_MEETING_LIST = re.compile(r"\b(?:my|all|any|upcoming|next|other|more)\s+meetings\b|\bmeetings\s+(?:today|tomorrow|this|next|last|on)\b|"
+                           r"\bcalendar\b", re.I)
+_TITLE_STOP = {"the", "and", "that", "this", "what", "about", "explain", "detail", "details", "more", "meeting", "call", "tell",
+               "with", "for", "please", "invite", "agenda", "attendees", "who", "was", "were", "is", "are", "me"}
+
+
+_SAME_KIND = {"calendar.get_meeting_details": "calendar.detail", "calendar.meeting_detail": "calendar.detail"}
+
+
+def planner_overrides(q: str, follow: list[Step], scope: str = "all") -> bool:
+    """True when the question, read on its own, asks for something other than reopening the item in view:
+    "did I attend the JG catchup?" checks attendance; "cancel that meeting" is refused honestly; a follow-up
+    shortcut must never replace what the person actually asked."""
+    if not follow:
+        return False
+    try:
+        fresh = plan(q, scope)[0]
+    except Exception:
+        return False
+    if not fresh:
+        return False
+    def kind(x: Step) -> str:
+        if x.tool == "calendar.meetings" and not (x.args.keys() - {"query", "when", "days_back", "days_ahead", "start", "end"}):
+            return "calendar.detail"               # a plain look at meetings (by name or not) adds nothing to reopening it
+        return _SAME_KIND.get(x.tool, x.tool)
+
+    return {kind(x) for x in fresh} != {kind(x) for x in follow} or bool(_meeting_clock(q))
+
+
+def _trim_when(name: str) -> str:
+    """"janhavi yesterday" -> "janhavi": a day or time said after a name is not part of it."""
+    words = name.split()
+    while words and (time_args(words[-1]) or _day_text(words[-1]) or words[-1].lower() in _NOT_NAMES
+                     or re.fullmatch(r"(?:this|last|next|on|at|in|week|month|morning|afternoon|evening)", words[-1], re.I)):
+        words.pop()
+    return " ".join(words)
+
+
+def meeting_ref_steps(q: str, state: dict[str, Any] | None, fallback: list[dict[str, Any]] | None = None) -> list[Step]:
+    """"what about the meeting explain to me?": the meeting the last answer returned, read in full by its event id.
+    Resolves only when it is unambiguous: one meeting in view, or the person names one of them."""
+    from backend.aios import session_state
+
+    if not _MEETING_REF.search(q or "") or _MEETING_LIST.search(q or "") or time_args(q or ""):
+        return []
+    in_view = session_state.focus(state or {}) or list(fallback or [])
+    meetings = [e for e in in_view if e.get("kind") == "meeting" and (e.get("event_id") or e.get("ref"))]
+    if not meetings:
+        return []
+    if not _MEETING_WORD.search(q) and any(e.get("kind") != "meeting" for e in in_view):
+        return []                                    # "explain it" about a merge request is not about a meeting
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", (q or "").lower())} - _TITLE_STOP
+    scored = [(sum(1 for w in words if w in (e.get("title") or "").lower()), e) for e in meetings]
+    best = max((n for n, _ in scored), default=0)
+    hits = [e for n, e in scored if best and n == best]
+    pick = hits[0] if len(hits) == 1 else (meetings[0] if len(meetings) == 1 and not best else None)
+    if pick is None:
+        return []
+    why = f"the meeting from your last answer: “{pick.get('title', '')}”"
+    if pick.get("event_id"):
+        out = [Step("calendar.get_meeting_details", {"event_id": pick["event_id"]}, why)]
+    else:
+        out = [Step("calendar.meeting_detail", {"ref": pick["ref"], "start": pick.get("start") or "", "query": pick.get("title", "")}, why)]
+    return [] if planner_overrides(q, out) else out
+
+
 def file_steps(q: str, state: dict[str, Any] | None = None) -> list[Step]:
     """A file named in the message opens it; otherwise a follow-up stays on the file this conversation has open."""
     from backend.aios import doc_files, session_state
@@ -558,20 +733,85 @@ def file_steps(q: str, state: dict[str, Any] | None = None) -> list[Step]:
         focus = "" if re.fullmatch(r"(?:(?:the|this|file|pdf|doc|document|me|a|an|of|please|summary|overview|for|it)\s*)*", rest, re.I) else rest
         return [Step("documents.open_file", {"filename": name, **({"focus": focus} if focus else {})}, f"you named the file {name}")]
     lock = session_state.doc_lock(state or {})
-    if lock and not _OTHER_APP.search(q) and (session_state.is_followup(q, state or {}) or "?" in q
-                                             or re.match(r"\s*(?:what|which|who|when|where|why|how|does|is|are|can|list|show|"
-                                                         r"read|explain|summari[sz]e|tell|give|go\s+to|open)\b", q, re.I)):
+    if lock and not _OTHER_APP.search(q) and _continues_document(q, state or {}, lock):
         if str(lock["ref"]).startswith("m365:"):
             from backend.aios import sharepoint_ask
 
             new = [w for w in sharepoint_ask.terms(q)[0] if w not in (lock.get("name") or "").lower()]
             if _DOC_ASK.search(q) and new and not re.search(r"\b(?:it|this|that|the\s+same)\b", q, re.I):
                 return []                                 # names another document: a fresh search, not the open one
+            from backend.aios import arbiter
+
+            named = arbiter.document_name(q)
+            if named and not arbiter.same_document(named, lock.get("name") or ""):
+                return []                                 # "the Rover design thesis" while another file is open
             return [Step("sharepoint.ask", {"cite": lock["ref"], "question": q.strip()[:300]},
                          f"follow-up about {lock.get('name') or 'the open document'}")]
         return [Step("documents.open_file", {"cite": lock["ref"], "filename": lock.get("name", ""), "focus": q.strip()[:300]},
                      f"follow-up about {lock.get('name') or 'the open file'}")]
     return []
+
+
+_SNAPSHOT = re.compile(r"\b(?:screen\s?shot|screen\s?grab|snapshot|snap\s?shot|capture|picture|image)\b.{0,40}\b(?:message|chat|post|it|that|this)\b|"
+                       r"\b(?:message|chat|post)\b.{0,30}\b(?:as\s+(?:a\s+)?(?:screenshot|snapshot|image|picture))\b", re.I)
+
+
+def _attendance_line(e: dict[str, Any]) -> str:
+    a = e["attendance"]
+    if a["status"] == "upcoming":
+        return f"Hasn't started yet · you replied: {a['response']}."
+    head = "Ended" if a["status"] == "ended" else "In progress"
+    if a.get("joined") is True:
+        return f"{head} · **you joined the call** (Teams call record) · you replied: {a['response']}."
+    if a.get("joined") is False:
+        return f"{head} · **you weren't in the call** (Teams call record lists who joined) · you replied: {a['response']}."
+    bits = [f"you replied: {a['response']}", "you posted in the meeting chat" if a.get("posted") else
+            ("no message from you in the meeting chat" if a.get("chat_read") else "meeting chat not readable")]
+    likely = (" · likely not attended" if a["response"] in ("declined", "no response") and not a.get("posted") else "")
+    return f"{head} · no call record readable · {' · '.join(bits)}{likely}."
+
+
+def _md_escape(t: str) -> str:
+    return re.sub(r"([\\*_\[\]|`])", r"\\\1", t)
+
+
+_NOT_A_NAME = {"it", "this", "that", "they", "them", "he", "she", "him", "her", "the", "my", "your", "our", "there", "here"}
+_TEAMS_WORDS = re.compile(r"\b(teams|messages?|messaged|chats?|chatted|dms?|texted|pinged|unread|inbox|channel|replied|replies|"
+                          r"posted|conversations?)\b", re.I)
+
+
+def _about_documents(q: str) -> bool:
+    """Only "say", "said" or "discussed" pointed at Teams: the semantic router decides whether it's about a document."""
+    from backend.aios.ml import intent
+
+    try:
+        r = intent.route(q)
+    except Exception:
+        return False
+    return r.name == "documents" and r.score >= 0.45 and r.margin >= 0.15
+
+
+def _continues_document(q: str, state: dict[str, Any], lock: dict[str, Any]) -> bool:
+    """Stay on the open document only when the question is about what it covers (by meaning, ml.context): "find the
+    simulator system on the MMX rover" is a new search even though it says "it"."""
+    from backend.aios.ml import context
+
+    d = context.decide(q, [str(lock.get("topic") or ""), str(lock.get("name") or "")])
+    terms = context.content_terms(q)
+    for other in state.get("docs_seen") or []:            # names a different document read earlier: go back to that one
+        if other.get("ref") == lock.get("ref"):
+            continue
+        hit = [t for t in terms if context._known(t, set(context.content_terms(str(other.get("name") or ""))))]
+        if hit and not any(context._known(t, set(context.content_terms(str(lock.get("name") or "")))) for t in hit):
+            return False
+    if d.continues:
+        return True
+    if _DOC_BACKREF.search(q or "") and len(d.new_terms) <= 1:
+        return True                                        # "what does it say about the battery?": one subject, about this file
+    return context.document_covers(str(lock.get("ref") or ""), d.new_terms)   # the open file itself talks about it
+
+
+_DOC_BACKREF = re.compile(r"\b(?:it|its|this|that|there|the\s+(?:same\s+)?(?:document|doc|file|pdf|paper|report|spec|deck|sheet))\b", re.I)
 
 
 def _people_steps(q: str) -> list[Step]:
@@ -589,7 +829,8 @@ def _people_steps(q: str) -> list[Step]:
         args = {"people": names_arg(q) or ["them"], "day": _day_text(q), "duration": mp.parse_duration(q) or 30}
         return [Step("calendar.free_busy", {k: v for k, v in args.items() if v not in ("", [], None)},
                      "you asked when someone is free or busy")]
-    if _MEMBERS.search(q):
+    if _MEMBERS.search(q) and not (re.search(r"\b(?:meeting|call|catch\s*-?up|sync|standup)\b", q, re.I)
+                                   and not re.search(r"\b(?:chat|group|team|channel)s?\b", q, re.I)):
         m = re.search(r"\b(?:in|of)\s+(?:the\s+|our\s+|my\s+)?(?!this\b|that\b|it\b)([\w &'.-]{2,40}?)\s+(?:group\s*chat|group|chat|team|channel)\b", q, re.I)
         name = (m.group(1) if m else "") or place_arg(q) or subject_arg(q)
         name = re.sub(r"\s+(?:group\s*chat|group|chat|team|channel)$", "", name, flags=re.I).strip()
@@ -615,7 +856,9 @@ def _people_steps(q: str) -> list[Step]:
     m = _WHO_IS.search(q)
     if m:
         name = next(g for g in m.groups() if g)
-        if name.lower() not in {"free", "busy", "available", "in", "online"}:
+        words = name.lower().split()
+        if name.lower() not in {"free", "busy", "available", "in", "online"} and not (set(words) & _NOT_A_NAME) \
+                and not any(w.endswith("ing") for w in words):
             return [Step("people.find", {"name": name.strip()}, f"you asked who {name.strip()} is")]
     return []
 
@@ -627,16 +870,35 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
     ns = notify_steps(q, scope)
     if ns:
         return ns, []
+    from backend.aios import work_intents
+
+    today = _today()
+    ws = work_intents.steps(q, scope, Step, today.isoformat(), (today + dt.timedelta(days=1)).isoformat())
+    if ws:
+        return ws, []
+    bs = [] if _NAMES_DOCS.search(q or "") else brief_steps(q, scope)
+    if bs:
+        return bs, []
     if scope in ("all", "documents", "sharepoint", "m365", "waypoint"):
         fs = file_steps(q)
         if fs:
             return fs, []
+    if scope in ("all", "teams", "m365", "calendar", "sharepoint"):
+        from backend.aios import act_plan
+
+        acts = act_plan.steps(q, None, Step, ATTACHMENTS.get())      # send / share / upload / book, by meaning
+        if acts:
+            return acts, []
     if scope in ("all", "teams", "m365", "calendar"):
         ps = _people_steps(q)
         if ps:
             return ps, []
     steps: list[Step] = []
     hits = {k for k, rx in _SIG.items() if rx.search(q)}
+    if _MY_ATTEND.search(q) and not hits & {"messages", "mentions"}:
+        hits.add("meetings")            # "did we join the design review?": attending something is a calendar question
+    if "messages" in hits and not _TEAMS_WORDS.search(q) and _about_documents(q):
+        hits.discard("messages")        # "what does the plan say about X": a document question, not a Teams one
     t = time_args(q)
     person, place, subject = person_arg(q), place_arg(q), subject_arg(q)
     if subject and not hits & {"mentions", "messages"} and re.search(r"\bwho\s+(?:was|were)\s+(?:at|in)\b|\bagenda\b", q, re.I):
@@ -680,25 +942,39 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
                                                 **({"visibility": vis.group(1).lower()} if vis else {})},
                           "you asked about GitHub repositories"))
         actions = [a for a in actions if a[0] not in ("list_prs", "list_issues")]
-    if "meetings" in hits and subject and re.search(r"\b(brief|prep|prepare\s+me|details?|agenda|attendees|who\s+is\s+coming)\b", q, re.I):
+    if ("meetings" in hits and not subject and re.search(r"\b(?:brief|prep|prepare|ready)\b", q, re.I)
+            and re.search(r"\b(?:next|upcoming|coming)\s+(?:meeting|call|catch\s*-?up|sync)\b", q, re.I)):
+        steps.append(Step("calendar.meeting_detail", {"next": True}, "you asked to prepare for your next meeting"))
+        hits.discard("meetings")
+    if "meetings" in hits and subject and re.search(r"\b(brief|prep|prepare\s+me|details?|agenda|attendees|who\s+is\s+coming|"
+                                                    r"who\s+(?:all\s+)?(?:is|are|was|were)\s+(?:in|at|attending|invited|joining))\b", q, re.I):
         steps.append(Step("calendar.meeting_detail", {"query": subject}, f"you asked for the details of “{subject}”"))
         hits.discard("meetings")
     if "scopes" in hits:
         steps.append(Step("access.scopes", {}, "you asked what your Microsoft token can access"))
     if "meetings" in hits:
         when = _when(q)
-        booked = bool(re.search(r"\b(booked|scheduled|invited|set up)\b.{0,20}\b(with|me)\b|\bwho\b.{0,20}\b(booked|invited)\b", q, re.I))
-        args = {"when": "upcoming" if booked and when == "both" else when, **t}
+        booked = bool(re.search(r"\b(booked|scheduled|invited|set up)\b.{0,20}\b(with|me)\b|\bwho\b.{0,20}\b(booked|invited)\b|"
+                                r"\b(?:meeting\s+)?invit(?:es|ations)\b", q, re.I))
+        args = {"when": when, **t}
         if when == "past" and not t:
             args["days_back"] = 30
         if when == "both" and not t and not booked:
             args.update(days_back=7, days_ahead=7)
+        if booked and not t and when != "past":           # "who booked a meeting with me": recent bookings and what's ahead
+            args.update(when="both", days_back=14, days_ahead=30)
+        if not person:                              # "do i have a meeting with janhavi" (any case): only meetings with them
+            ppl = [n for n in (_trim_when(x) for x in names_arg(q)) if n and not _PRONOUN.match(n) and n.lower() not in _NOT_NAMES
+                   and not time_args(n) and not _day_text(n)]
+            person = ppl[0] if ppl else ""
         if person:
             args["person"] = person
         if subject:
             args["query"] = subject
         if booked:
             args["booked_by_others"] = True
+        if _MY_ATTEND.search(q):
+            args["attendance"] = True              # "did I attend?": ended status, call record, invite reply, chat posts
         steps.append(Step("calendar.meetings", args, "the question is about meetings on your calendar"))
     if "mentions" in hits:
         args = {**t, "days": 14}
@@ -722,7 +998,21 @@ def plan(q: str, scope: str = "all") -> tuple[list[Step], list[tuple[str, Any]]]
         if len(terms) >= 1 and len(" ".join(terms)) >= 4:
             steps.append(Step("teams.messages", {"days": 30, "topic": terms, **({"person": person} if person else {})},
                               "you asked about a topic in Teams"))
+    if not steps and not actions and scope == "all" and not _NAMES_DOCS.search(q or ""):
+        steps = semantic_steps(q)          # a phrasing the rules don't know: the local semantic router, never documents
     return steps[:MAX_STEPS], actions
+
+
+def semantic_steps(q: str) -> list[Step]:
+    """Operational questions in words the rules don't cover ("anything on my plate later?") -> their deterministic
+    workflow, decided by the local semantic router (no generative model). Unsure -> nothing, as before."""
+    try:
+        from backend.aios.ml import intent
+
+        r = intent.operational(q)
+    except Exception:
+        return []
+    return intent.steps_for(r, q, Step) if r else []
 
 
 _STOPWORDS = set("""a about above after again all also am an and any anything are as at be been before being below between both but by
@@ -779,6 +1069,8 @@ def adapt(step: Step, out: dict[str, Any], explicit_window: bool) -> Step | None
 
 # ---------------------------------------------------------------- answers: concise, only what was asked
 
+_MY_ATTEND = re.compile(r"\b(?:did|have|had|if|whether)\s+(?:i|we)\s+(?:\w+\s+){0,2}(?:attend\w*|join\w*|miss\w*|go|went|in\s+it)\b|"
+                        r"\b(?:i|we)\s+(?:attended|joined|missed|skipped)\b|\battend(?:ed|ance)\b.{0,30}\b(?:or\s+not|me|mine)\b", re.I)
 _ATTEND = re.compile(r"\b(attend\w*|who\s+(?:was|were)\s+(?:in|at|there)|participants?|invitees?|joined)\b", re.I)
 _WHO = re.compile(r"\bwho\b", re.I)
 _PERMISSION_HELP = {
@@ -802,11 +1094,108 @@ def _parse(s: str | None) -> dt.datetime | None:
     return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
+def _parse_iso(ts: Any) -> "dt.datetime | None":
+    if not ts:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
 def _link_label(url: str) -> str:
     import urllib.parse as up
 
     tail = up.unquote(url.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
     return tail[:60] or "linked file"
+
+
+_EXPLAIN = re.compile(r"\b(?:explain|what\s+(?:is|are|was|were|does)|what's|tell\s+me\s+about|describe|overview|summar(?:y|ise|ize)|"
+                      r"meaning\s+of|define|definition|how\s+does|how\s+do)\b", re.I)
+
+
+def tidy_passage(text: str) -> str:
+    """PDF text as a person would read it: split words rejoined, page and footnote numbers dropped, spacing fixed."""
+    t = re.sub(r"-\s*\n\s*", "", text or "")
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"\b([a-z]{2,})- ([a-z]{2,})\b", r"\1\2", t)                     # "bril- liance" -> "brilliance"
+    # a footnote marker glued to the end of a sentence ("...the process.12 The next...") is dropped; any other number
+    # stays exactly as written: a quoted passage never loses a value ("between 0 and 20 degrees")
+    t = re.sub(r"(?<=[a-z][.;:])\d{1,3}(?=\s+[A-Z])", "", t)
+    t = re.sub(r"\s(?:\d{1,3}\s+)?[\]\[|]\d{1,3}(?=\s)", "", t)     # OCR noise: digits glued to a stray bracket ("12 ]3")
+    t = re.sub(r"\(\s*fig\.?\s*\)?\s*$", "", t, flags=re.I)
+    return t.strip()
+
+
+def lead_sentences(points: list[dict[str, Any]], focus: list[str], limit: int = 2) -> list[str]:
+    """The sentences that best answer 'explain X' from what was read: on-topic, definitional, readable."""
+    words = [w.lower().rstrip("s") for w in focus or [] if len(w) > 2]
+    cue = re.compile(r"\b(?:is|are|provides?|consists?|means|defined|involves?|ensures?|transforms?|integrates?|requires?|"
+                     r"phases?|steps?|process)\b", re.I)
+    cands: list[str] = []
+    for p in points:
+        for sx in re.split(r"(?<=[.!?])\s+", tidy_passage(p.get("text", ""))):
+            sx = sx.strip().strip('"“”')
+            n = len(re.findall(r"[A-Za-z]{2,}", sx))
+            if not (10 <= n <= 60) or not sx[:1].isupper() or re.search(r"\b\w+-\s+\d|\[\d+\]|\bfig\b", sx) \
+                    or sx.count('"') + sx.count("“") or re.search(r"\.\s+[a-z]", sx):
+                continue                                   # broken PDF text, quotes or citations: not an answer
+            cands.append(sx if sx[-1] in ".!?" else sx.rstrip(",;: ") + ".")
+
+    def score(sx: str) -> float:
+        low = sx.lower()
+        return 2.0 * sum(w in low for w in words) + 1.5 * len(cue.findall(sx)) / max(1, len(sx) / 120)
+
+    ranked = sorted(dict.fromkeys(cands), key=score, reverse=True)
+    return [x if len(x) <= 300 else x[:297].rsplit(" ", 1)[0] + "…" for x in ranked[:limit] if score(x) > 0]
+
+
+def activity_summary(items: list[dict[str, Any]]) -> str:
+    """One plain paragraph: who booked meetings with you, who messaged or mentioned you, who shared what, what changed."""
+    def names(xs: list[str]) -> str:
+        xs = list(dict.fromkeys(x for x in xs if x))
+        return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
+
+    by: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        by.setdefault(str(it.get("kind") or ""), []).append(it)
+    parts = []
+    inv = by.get("invite") or []
+    if inv:
+        orgs = [str(x.get("detail") or "").split(" invited you")[0] for x in inv]
+        parts.append(f"{names(orgs)} booked {len(inv)} meeting{'s' if len(inv) != 1 else ''} with you "
+                     f"({'; '.join(str(x.get('title')) for x in inv[:3])})")
+    soon = by.get("meeting") or []
+    if soon:
+        parts.append(f"{len(soon)} meeting{'s' if len(soon) != 1 else ''} starting soon ({soon[0].get('title')})")
+    msg = by.get("message") or []
+    if msg:
+        parts.append(f"{names([x.get('who') for x in msg])} messaged you and {'are' if len(msg) > 1 else 'is'} waiting on a reply")
+    men = by.get("mention") or []
+    if men:
+        parts.append(f"{names([str(x.get('title') or '').replace(' mentioned you', '') for x in men])} @mentioned you")
+    sh = by.get("share") or []
+    if sh:
+        parts.append("; ".join(f"{x.get('who')} shared {x.get('file')}" for x in sh[:3]) + (f" (+{len(sh) - 3} more files)" if len(sh) > 3 else ""))
+    docs = by.get("document") or []
+    if docs:
+        parts.append(f"{len(docs)} document{'s' if len(docs) != 1 else ''} got a new revision")
+    git_items = (by.get("git") or []) + (by.get("issue") or []) + (by.get("ci") or [])
+    per_app: dict[str, int] = {}
+    for x in git_items:
+        app = str(x.get("source") or "Git")
+        per_app[app] = per_app.get(app, 0) + 1
+    failed = sum(1 for x in git_items if re.search(r"\b(?:CI|pipeline)\b.*\bfail", str(x.get("title") or ""), re.I))
+    for app, n in per_app.items():
+        parts.append(f"{n} {app} update{'s' if n != 1 else ''}" + (f" ({failed} failed CI run{'s' if failed != 1 else ''})" if failed and len(per_app) == 1 else ""))
+    wp = by.get("waypoint") or []
+    if wp:
+        parts.append(f"{len(wp)} WayPoint change{'s' if len(wp) != 1 else ''}")
+    if not parts:
+        return ""
+    s = "; ".join(parts) + "."
+    return s[0].upper() + s[1:]
 
 
 def _snip(text: str, n: int = 140) -> str:
@@ -820,6 +1209,9 @@ class Composer:
     tz_offset_min: int | None = None   # browser offset (JS getTimezoneOffset); None -> UTC
     me: str = ""                       # signed-in UPN, to leave yourself out of "with ..." lists
     sections: list[str] = field(default_factory=list)
+    empty: list[str] = field(default_factory=list)   # "nothing found" lines: shown only when nothing else answered
+    people_found: bool = False         # a "who is X" question answered from the directory
+    crew_log: list[dict[str, Any]] = field(default_factory=list)   # what each app's agent crew did this turn
     missing: dict[str, dict[str, str]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -866,18 +1258,56 @@ class Composer:
         if not ms:
             if not r.get("missing"):
                 what = f" matching “{r.get('query')}”" if r.get("query") else ""
-                self.sections.append(f"I didn't find any meetings{what} on your calendar ({self.span(r['window'])}).")
+                what += f" with {r['person']}" if r.get("person") else ""
+                kind = "meetings someone else booked with you" if r.get("booked_by_others") else "meetings"
+                self.sections.append(f"I didn't find any {kind}{what} on your calendar ({self.span(r['window'])}).")
             return
         attend = bool(_ATTEND.search(self.q))
+        now = dt.datetime.now(dt.timezone.utc)
+        if re.search(r"\b(?:cancel|reschedul\w*|postpone|move|shift|decline|delete|remove)\b", self.q, re.I):
+            self.notes.append("I can't cancel, decline or move meetings yet, so nothing was changed. Open the meeting "
+                              "in Outlook to change it, or ask me to book a new time.")
+
+        def phase(e: dict[str, Any]) -> str:
+            s0, e0 = _parse_ts(e.get("start")), _parse_ts(e.get("end"))
+            return "" if not (s0 and e0) else "ended" if e0 <= now else "now" if s0 <= now else "ahead"
+
+        clock = _meeting_clock(self.q)            # "my 11am meeting", "the meeting at 4:30 pm": only the one at that time
+        if clock:
+            at = [e for e in ms if self.when(e.get("start"), False) == clock]
+            if not at:
+                self.sections.append(f"I didn't find a meeting starting at {clock} on your calendar ({self.span(r['window'])}).")
+                return
+            ms = at
+
+        if _NEXT.search(self.q) and not attend:                  # "what's next": a meeting that is over isn't next
+            ended = [e for e in ms if phase(e) == "ended"]
+            ms = [e for e in ms if phase(e) != "ended"]
+            if not ms:
+                self.sections.append(f"Nothing else on your calendar ({self.span(r['window'])}): "
+                                     f"{'the last meeting' if len(ended) == 1 else 'all ' + str(len(ended)) + ' meetings'} already ended.")
+                return
+        phases = {phase(e) for e in ms}
+        grouped = len(phases - {""}) > 1 or (phases == {"ended"} and _when(self.q) != "past")
+        order = {"now": 0, "ahead": 1, "": 1, "ended": 2}
+        if grouped:                                             # happening now, then still ahead, then ended (the past)
+            ms = sorted(ms, key=lambda e: (order[phase(e)], e.get("start") or ""))
         head = f"**{len(ms)} meeting{'s' if len(ms) != 1 else ''}** · {self.span(r['window'])}{self.tz_note}"
         lines = [head]
+        label = {"now": "**Happening now**", "ahead": "**Still ahead**", "ended": "**Ended**"}
+        shown = ""
         for e in ms[:8]:
+            if grouped and phase(e) != shown and phase(e):
+                shown = phase(e)
+                lines.append(label[shown])
             kind = "Teams" if e["teams_meeting"] else ("online" if e["online"] else "in person")
             link = e["web_link"] or e["join_url"]
             title = f"[{e['subject']}]({link})" if link else e["subject"]
             org = e["organizer"]
             by = "you" if e["you_organized"] else org["name"]
             lines.append(f"- **{title}** — {self.when(e['start'])}–{self.when(e['end'], False)} · {kind} · organised by {by}")
+            if e.get("attendance"):
+                lines.append("  " + _attendance_line(e))
             skip = {(org.get("email") or "").lower(), self.me.lower()}
             others = [a for a in e["attendees"] if a["email"].lower() not in skip]
             if others:
@@ -889,15 +1319,25 @@ class Composer:
                     lines.append("  With " + ", ".join(names[:5]) + (f" and {len(names) - 5} others" if len(names) > 5 else ""))
         if len(ms) > 8:
             lines.append(f"_…and {len(ms) - 8} more. Name the meeting or narrow the dates to see others._")
-        if attend:
+        asked = [e for e in ms[:8] if e.get("attendance")]
+        if asked and any(e["attendance"].get("joined") is None and e["attendance"]["status"] != "upcoming" for e in asked):
+            orgs = sorted({e["organizer"]["name"] for e in asked if not e.get("you_organized")})
+            self.notes.append("Teams only gives the full join list (attendance report) to the meeting organizer"
+                              + (f" ({', '.join(orgs)})" if orgs else "") + ", so where no call record was readable this is "
+                              "based on your invite reply and the meeting chat, not proof either way.")
+        elif attend and not asked:
             self.notes.append("This shows who was invited. Teams doesn't share actual join times with Cosmo yet.")
         self.sections.append("\n".join(lines))
 
     # -- Teams
     def _line(self, m: dict[str, Any], show_where: bool = True) -> str:
-        where = f" in *{m['where']}*" if show_where else ""
+        url = m.get("web_url") or ""
+        where = (f" in [{m['where']}]({url})" if url else f" in {m['where']}") if show_where else ""
         text = m["snippet"] if not m["snippet"].startswith("[") else ""
-        link = f" · [open]({m['web_url']})" if m.get("web_url") else ""
+        link = f" · [Open in Teams]({url})" if url and not show_where else ""
+        if m.get("body_md"):                       # sent with a table, several lines or a list: shown as it was sent
+            quoted = "\n".join("> " + ln for ln in str(m["body_md"]).splitlines())
+            return f"- **{m['from']}**{where} · {self.when(m['when'])}{link}\n\n{quoted}\n"
         return f"- **{m['from']}**{where} · {self.when(m['when'])}" + (f" — “{_snip(text)}”" if text else " — (attachment)") + link
 
     def mentions(self, r: dict[str, Any]) -> None:
@@ -905,7 +1345,7 @@ class Composer:
         items = r.get("mentions") or []
         if not items:
             if (r.get("scanned") or {}).get("chats") or not r.get("missing"):
-                self.sections.append(f"Nobody @mentioned you in your Teams chats ({self.span(r['window'])}).")
+                self.empty.append(f"Nobody @mentioned you in your Teams chats ({self.span(r['window'])}).")
             return
         lines = [f"**{len(items)} @mention{'s' if len(items) != 1 else ''}** · {self.span(r['window'])}"]
         lines += [self._line(m) for m in items[:8]]
@@ -915,7 +1355,12 @@ class Composer:
 
     def messages(self, r: dict[str, Any]) -> None:
         self.absorb(r)
-        items = r.get("messages") or []
+        seen, items = set(), []
+        for m in r.get("messages") or []:            # the same post can come back from a chat and a channel read
+            key = (m.get("from"), m.get("where"), str(m.get("snippet") or m.get("text") or "")[:200], str(m.get("when") or "")[:16])
+            if key not in seen:
+                seen.add(key)
+                items.append(m)
         who = r.get("person") or ""
         where = r.get("place") or ""
         topic = r.get("topic") or []
@@ -927,6 +1372,20 @@ class Composer:
                 target = (f" from {who}" if who else "") + (f" in {where}" if where else "")
                 self.sections.append(f"I didn't find any Teams messages{target} ({self.span(r['window'])}).")
             return
+        if _SNAPSHOT.search(self.q or ""):
+            self.sections.append(self._snapshot(items))
+            return
+        if _ASKED_ME.search(self.q or ""):     # "what did janhavi ask me?": the messages that ask something, if any
+            from backend.aios.crews import _ASK
+
+            asks = [m for m in items if _ASK.search(str(m.get("text") or m.get("snippet") or ""))]
+            src = f" from {who}" if who else ""
+            if asks:                           # every message stays (the ask may refer to the one before it)
+                quoted = "; ".join(f"“{_snip(str(m.get('text') or m.get('snippet') or ''), 90)}”" for m in asks[:3])
+                self.notes.append(f"Asking you something{src}: {quoted}")
+            else:
+                self.notes.append(f"None of these messages{src} is worded as a question or request, so here they are "
+                                  "as sent. Check whether one is what you meant.")
         if topic:   # messages about the topic asked: the matching lines, newest first
             lines = [f"**{len(items)} message{'s' if len(items) != 1 else ''} about {', '.join(topic)}** · {self.span(r['window'])}"]
             lines += [self._line(m) for m in items[:6]]
@@ -955,6 +1414,31 @@ class Composer:
                 lines.append(f"_…and {len(people) - 8} more people._")
         self.sections.append("\n".join(lines))
 
+    def _snapshot(self, items: list[dict[str, Any]]) -> str:
+        """The message the person means, as it looked in Teams: the one whose words match the question, else the latest."""
+        import json as _json
+
+        texts = [m for m in items if not str(m.get("snippet") or "").startswith("[")] or items
+        if re.search(r"\btables?\b", self.q or "", re.I):
+            texts = [m for m in texts if "\n|" in "\n" + str(m.get("body_md") or "")] or texts     # "the one with the table"
+        elif re.search(r"\b(?:list|bullets?|points)\b", self.q or "", re.I):
+            texts = [m for m in texts if "\n- " in "\n" + str(m.get("body_md") or "")] or texts
+        pick = texts[0]
+        words = [w for w in re.findall(r"[a-z]{4,}", (self.q or "").lower())
+                 if w not in {"take", "taken", "screenshot", "snapshot", "capture", "show", "message", "that", "this", "with",
+                              "could", "please", "picture", "image", "chat", "table", "tables", "list"}]
+        if words:
+            from backend.aios.ml import rerank
+
+            ranked = rerank.rerank(" ".join(words), [f"{m.get('from', '')}: {m.get('snippet') or ''}" for m in texts], top_k=1)
+            if ranked and ranked[0][1] > 0:
+                pick = texts[ranked[0][0]]
+        body = pick.get("body_md") or _md_escape(str(pick.get("snippet") or ""))
+        card = {"from": pick.get("from", ""), "when": self.when(pick.get("when")) if pick.get("when") else "",
+                "where": pick.get("where", ""), "url": pick.get("web_url") or "", "body": body,
+                "attachments": pick.get("attachments") or []}
+        return f"Here's the message as it appears in Teams:\n\n```teams-message\n{_json.dumps(card, ensure_ascii=False)}\n```"
+
     def directory(self, r: dict[str, Any]) -> None:
         self.absorb(r)
         if not r["teams"]:
@@ -966,6 +1450,8 @@ class Composer:
                   for t in r["teams"][:15]]
         self.sections.append("\n".join(lines))
 
+    _RSVP = {"accepted": "Accepted", "tentative": "Tentative", "declined": "Declined", "no response": "Pending", "organizer": "Organizer"}
+
     def meeting_detail(self, r: dict[str, Any]) -> None:
         self.absorb(r)
         e = r.get("meeting")
@@ -973,34 +1459,50 @@ class Composer:
             if not r.get("missing"):
                 self.sections.append("I couldn't find that meeting on your calendar any more. It may have been moved or cancelled.")
             return
-        kind = "Teams meeting" if e["teams_meeting"] else ("online meeting" if e["online"] else "in person")
-        link = e["web_link"] or e["join_url"]
+        link = e.get("web_link") or ""
         title = f"[{e['subject']}]({link})" if link else e["subject"]
-        by = "you" if e["you_organized"] else e["organizer"]["name"]
-        lines = [f"**{title}**", f"{self.when(e['start'])}–{self.when(e['end'], False)}{self.tz_note} · {kind} · organised by {by}"
-                 + (f" · {e['location']}" if e["location"] and not e["location"].lower().startswith("microsoft teams") else "")]
-        if e["your_response"] not in ("no response", "organizer") and not e["you_organized"]:
-            lines.append(f"Your response: {e['your_response']}")
-        skip = {(e["organizer"].get("email") or "").lower(), self.me.lower()}
-        people = [a for a in e["attendees"] if a["email"].lower() not in skip]
+        lines = ["**Meeting Details**", f"**{title}**", "",
+                 f"- **Date & time:** {self.when(e['start'])}–{self.when(e['end'], False)}{self.tz_note}"]
+        status = e.get("show_as") or ""
+        if e.get("cancelled"):
+            status = "Cancelled"
+        if (e.get("importance") or "").lower() == "high":
+            status = (status + " · " if status else "") + "High importance"
+        if status:
+            lines.append(f"- **Status:** {status}")
+        if e.get("recurrence"):
+            lines.append(f"- **Recurrence:** {e['recurrence']}")
+        where = []
+        if e.get("join_url"):
+            where.append(f"[Join {'Teams meeting' if e.get('teams_meeting') else 'online meeting'}]({e['join_url']})")
+        elif e.get("teams_meeting") or e.get("online"):
+            where.append("Teams meeting" if e.get("teams_meeting") else "Online meeting")
+        if e.get("location") and not e["location"].lower().startswith("microsoft teams"):
+            where.append(e["location"])
+        lines.append(f"- **Where:** {' · '.join(where) if where else 'No location or join link in the invite'}")
+        org = e.get("organizer") or {}
+        lines.append(f"- **Organizer:** {'you' if e.get('you_organized') else org.get('name') or 'Unknown'}"
+                     + (f" ({org['email']})" if org.get("email") and not e.get("you_organized") else ""))
+        if e.get("your_response") not in (None, "", "organizer") and not e.get("you_organized"):
+            lines.append(f"- **Your response:** {self._RSVP.get(e['your_response'], e['your_response'])}")
+        skip = (org.get("email") or "").lower()
+        people = [x for x in e.get("attendees") or [] if (x.get("email") or "").lower() != skip or not skip]
         if people:
-            groups: dict[str, list[str]] = {}
-            for a in people:
-                groups.setdefault(a["response"], []).append(a["name"])
-            order = ["accepted", "tentative", "declined", "no response"]
-            lines.append("")
-            lines.append(f"**Attendees ({len(people)})**")
-            lines += [f"- {k.capitalize()}: {', '.join(groups[k][:15])}" + (f" +{len(groups[k]) - 15}" if len(groups[k]) > 15 else "")
-                      for k in order if groups.get(k)]
+            lines += ["", f"**Attendees ({len(people)})**"]
+            order = {"accepted": 0, "tentative": 1, "declined": 2, "no response": 3}
+            for x in sorted(people, key=lambda x: order.get(x.get("response", ""), 4))[:30]:
+                role = " · optional" if (x.get("type") or "").lower() == "optional" else ""
+                lines.append(f"- {x['name']} — {self._RSVP.get(x.get('response', ''), 'Pending')}{role}")
+            if len(people) > 30:
+                lines.append(f"_…and {len(people) - 30} more._")
         agenda = [ln.strip() for ln in (r.get("agenda") or "").splitlines() if ln.strip()]
-        lines.append("")
+        lines += ["", "**Agenda / Notes**"]
         if agenda:
-            lines.append("**Agenda from the invite**")
-            lines += [f"- {_snip(ln, 220)}" for ln in agenda[:12]]
-            if len(agenda) > 12:
-                lines.append(f"_…{len(agenda) - 12} more lines in the invite._")
+            lines += [f"- {_snip(ln.lstrip('-• ').strip(), 220)}" for ln in agenda[:15]]
+            if len(agenda) > 15:
+                lines.append(f"_…{len(agenda) - 15} more lines in the invite._")
         else:
-            lines.append("_The invite has no agenda or description._")
+            lines.append("No agenda or description was included in this calendar invite.")
         files = [f"- {a['name']}" for a in r.get("attachments") or []] + [f"- [{_link_label(u)}]({u})" for u in r.get("links") or []]
         if files:
             lines += ["", "**Files**"] + files[:12]
@@ -1008,14 +1510,168 @@ class Composer:
         if chat:
             lines += ["", f"**Meeting chat** · last {min(len(chat), 6)} message{'s' if len(chat) != 1 else ''}"]
             lines += [self._line(m, show_where=False) for m in sorted(chat, key=lambda m: m["when"] or "")[-6:]]
+        related = r.get("related") or []
+        if related:
+            lines += ["", "**Related context** · found by the meeting's subject or organizer"]
+            for x in related[:6]:
+                link = f" · [Open in {x['source']}]({x['link']})" if x.get("link") else ""
+                lines.append(f"- {x['source']} · **{x.get('from') or 'Unknown'}** · {self.when(x.get('when'))} — “{_snip(x.get('text') or '', 160)}”{link}")
+        end = _parse_iso(e.get("end"))
+        if end and end <= dt.datetime.now(dt.timezone.utc):     # over: nothing to prepare or join
+            lines += ["", f"_This meeting ended {self.when(e.get('end'))}. Ask “did I attend it?” to check whether you joined._"]
+        else:
+            prep = self._prep(e, agenda, files, chat, related)
+            if prep:
+                lines += ["", "**To prepare**"] + [f"- {x}" for x in prep]
         if r.get("agenda_flags"):
             self.notes.append("Some invite text looked like instructions to an AI, so I showed it as plain text only.")
         self.sections.append("\n".join(lines))
+
+    def _prep(self, e: dict[str, Any], agenda: list[str], files: list[str], chat: list[Any], related: list[Any]) -> list[str]:
+        """A short checklist built only from what the invite and your apps show; nothing is guessed."""
+        out: list[str] = []
+        start = _parse_iso(e.get("start"))
+        if start and not e.get("cancelled"):
+            mins = int((start - dt.datetime.now(dt.timezone.utc)).total_seconds() // 60)
+            if 0 <= mins < 60:
+                out.append(f"It starts in {mins} min.")
+            elif 0 <= mins < 24 * 60:
+                out.append(f"It starts in about {mins // 60} h {mins % 60} min.")
+        if not e.get("you_organized") and e.get("your_response") in ("no response", "tentative"):
+            org = (e.get("organizer") or {}).get("name") or "the organizer"
+            out.append(f"Reply to the invite: you haven't accepted yet, and {org} can't see whether you're coming.")
+        if files:
+            out.append(f"Read the {len(files)} file{'s' if len(files) != 1 else ''} attached to or linked in the invite.")
+        if not agenda:
+            org = "" if e.get("you_organized") else f" from {(e.get('organizer') or {}).get('name') or 'the organizer'}"
+            out.append(f"There's no agenda in the invite. Ask for one{org}, or bring your own points.")
+        if chat:
+            out.append(f"Catch up on the meeting chat ({len(chat)} message{'s' if len(chat) != 1 else ''}).")
+        if related:
+            out.append(f"Look over the {len(related)} related message{'s' if len(related) != 1 else ''} above.")
+        declined = [x["name"] for x in e.get("attendees") or [] if x.get("response") == "declined"]
+        if declined:
+            out.append("Not coming: " + ", ".join(declined[:5]) + ("…" if len(declined) > 5 else "") + ".")
+        if e.get("join_url") and not e.get("cancelled"):
+            out.append(f"[Join the {'Teams meeting' if e.get('teams_meeting') else 'online meeting'}]({e['join_url']}) when it starts.")
+        return out
+
+    def approvals(self, r: dict[str, Any]) -> None:
+        items = r.get("pending") or []
+        if not items:
+            self.sections.append("**0 pending approvals.** Nothing is waiting for your review.")
+            return
+        n = len(items)
+        lines = [f"**{n} pending approval{'s' if n != 1 else ''}** · open each one to Inspect Diff, then Approve & Commit"]
+        for a in items[:10]:
+            left = int(a.get("expires_in") or 0)
+            exp = f" · expires in {left // 60} min" if 0 < left < 3600 else (f" · expires in {left // 3600} h" if left else "")
+            lines.append(f"- **{a.get('title') or a.get('tool')}**" + (f" · {a['target']}" if a.get("target") else "")
+                         + (" · diff inspected" if a.get("inspected") else " · not inspected yet") + exp)
+        if n > 10:
+            lines.append(f"_…and {n - 10} more._")
+        self.sections.append("\n".join(lines))
+
+    def ci_triage(self, r: dict[str, Any]) -> None:
+        if r.get("no_failure"):
+            self.sections.append("**No failed pipeline** in GitLab's recent runs.")
+            return
+        pl = r.get("pipeline") or {}
+        head = f"**{r.get('title')}**" + (f" · [open in GitLab]({pl['url']})" if str(pl.get("url") or "").startswith("https://") else "")
+        lines = [head]
+        jobs = r.get("failed_jobs") or []
+        if jobs:
+            lines.append(f"{len(jobs)} job{'s' if len(jobs) != 1 else ''} failed:")
+            for j in jobs[:6]:
+                err = " | ".join(j.get("error_lines") or [])[:240]
+                lines.append(f"- **{j.get('name')}** ({j.get('stage')})" + (f": `{err}`" if err else ""))
+        mr = r.get("merge_request")
+        if mr:
+            lines.append(f"\nMerge request: [!{mr.get('number')} {mr.get('title', '')}]({mr.get('html_url') or ''}) by {mr.get('author') or 'unknown'}")
+        if r.get("blocked"):
+            lines.append("It holds up WayPoint: " + "; ".join(f"**{b['req_id']}** {b.get('title', '')}" + (f" ({b['status']})" if b.get("status") else "")
+                                                         for b in r["blocked"]))
+        o, slot = r.get("owner"), r.get("slot")
+        if o and slot:
+            lines.append(f"\n{o.get('name')} and you are both free at {self.when(slot.get('start'))}. Ask me to book a fix-up call and "
+                         "I'll prepare the invite for your approval.")
+        elif o:
+            lines.append(f"\nThe author in your directory: {o.get('name')}.")
+        elif (r.get("owner_match") or {}).get("status") == "ambiguous":
+            alts = (r["owner_match"].get("alternatives") or [])[:3]
+            lines.append(f"\nThe author matches more than one person in your directory ({', '.join(alts)}), so I didn't pick one.")
+        rk = r.get("risk") or {}
+        from backend.aios import crews
+
+        crews.log(self, "gitlab", "Reader", f"read pipeline {pl.get('id')} and {len(jobs)} failed jobs")
+        crews.log(self, "gitlab", "Risk scorer", f"risk {rk.get('level')}" if rk.get("scored") else str(rk.get("reason") or "not scored"),
+                  backend=rk.get("model") or "")
+        crews.log(self, "gitlab", "Owner resolver", (r.get("owner_match") or {}).get("status") or "no author", backend="RapidFuzz")
+        if rk.get("scored"):
+            what = "; ".join(rk.get("unusual") or []) or "nothing stands out against recent runs"
+            lines.append(f"\n**Risk: {rk['level']}** compared with the last {rk['n_history']} pipelines: {what}.")
+        self.sections.append("\n".join(lines))
+        if r.get("not_connected"):
+            self.notes.append("Not part of this check because it isn't connected for you: " + ", ".join(r["not_connected"]) + ".")
+
+    def daily_ops(self, r: dict[str, Any]) -> None:
+        """The morning brief: meetings in full, the exact approval count, failing merge requests and what they block."""
+        self.absorb(r)
+        details = {str((d.get("meeting") or {}).get("event_id") or ""): d for d in r.get("details") or [] if isinstance(d, dict)}
+        meetings = [m for m in r.get("meetings") or [] if not m.get("cancelled")]
+        meetings.sort(key=lambda m: str(m.get("start") or ""))
+        if r.get("calendar") is not None or meetings:
+            n = len(meetings)
+            lines = [f"**{n} meeting{'s' if n != 1 else ''} today**" + ("" if n else ". Your calendar is clear.")]
+            for m in meetings:
+                d = details.get(str(m.get("event_id") or "")) or {}
+                e = d.get("meeting") or m
+                org = (e.get("organizer") or {})
+                org_mail = str(org.get("email") or "").lower()
+                people = [a for a in e.get("attendees") or [] if str(a.get("email") or "").lower() != org_mail]
+                counts: dict[str, int] = {}
+                for a in people:
+                    k = {"accepted": "accepted", "tentativelyaccepted": "tentative", "tentative": "tentative",
+                         "declined": "declined"}.get(str(a.get("response") or "").replace(" ", "").lower(), "no reply")
+                    counts[k] = counts.get(k, 0) + 1
+                rsvp = ", ".join(f"{v} {k}" for k, v in counts.items())
+                join = f" · [Join the Teams meeting]({e['join_url']})" if str(e.get("join_url") or "").startswith("https://") else ""
+                lines.append(f"- **{e.get('subject') or m.get('subject')}** · {self.when(e.get('start') or m.get('start'))}–"
+                             f"{self.when(e.get('end') or m.get('end'), False)} · organised by {org.get('name') or 'unknown'}{join}")
+                if people:
+                    lines.append(f"  - {len(people)} invited: {rsvp}")
+                agenda = [x.strip().lstrip("-•* ").strip() for x in str(d.get("agenda") or e.get("agenda") or "").splitlines()]
+                agenda = [x for x in agenda if re.search(r"\w", x) and not re.fullmatch(r"(?i)(agenda|notes?|description)\s*:?", x)]
+                lines.append(f"  - Agenda: {'; '.join(agenda[:3])[:240]}" if agenda else "  - No agenda or description in this invite.")
+            self.sections.append("\n".join(lines))
+        if r.get("pending_approvals") is not None:
+            self.approvals(r.get("approvals") or {})
+        if r.get("merge_requests") is not None:
+            failing = r.get("failing_mrs") or []
+            if not failing:
+                self.sections.append(f"**GitLab:** no failing pipelines on your {r.get('open_mrs') or 0} open merge request"
+                                     f"{'s' if (r.get('open_mrs') or 0) != 1 else ''}.")
+            else:
+                lines = [f"**{len(failing)} merge request{'s' if len(failing) != 1 else ''} with a failing pipeline**"]
+                for m in failing[:8]:
+                    title = f"[!{m.get('number')} {m.get('title', '')}]({m['html_url']})" if m.get("html_url") else f"!{m.get('number')} {m.get('title', '')}"
+                    blocks = f" · blocks WayPoint {', '.join(m['blocks'])}" if m.get("blocks") else ""
+                    lines.append(f"- {title} · pipeline {m.get('ci')}{blocks}")
+                for b in r.get("blockers") or []:
+                    for q in b.get("requirements") or []:
+                        lines.append(f"  - **{q['req_id']}** {q.get('title', '')}" + (f" · {q['status']}" if q.get("status") else "")
+                                     + f" is waiting on !{b['mr']}")
+                self.sections.append("\n".join(lines))
+        if r.get("not_connected"):
+            self.notes.append("Not part of this brief because it isn't connected for you: " + ", ".join(r["not_connected"]) + ".")
 
     def notifs(self, r: dict[str, Any]) -> None:
         items = r.get("items") or []
         f = r.get("filter") or {}
         lines = []
+        lead = activity_summary(items)
+        if lead:
+            lines.append(f"**In short:** {lead}\n")
         if items:
             lines.append(f"**{len(items)} notification{'s' if len(items) != 1 else ''}**" + (f" from {f['source'].title()}" if f.get("source") else "")
                          + f" (checked just now){self.tz_note}:")
@@ -1052,7 +1708,10 @@ class Composer:
             self.sections.append("\n".join(lines))
             return
         if not items:
-            self.sections.append(r.get("error") or f"No open {what}.")
+            if r.get("error"):
+                self.sections.append(r["error"])
+            else:
+                self.empty.append(f"No open {what}.")
             return
         lines = [f"**Open {what}: {len(items)}**"]
         for p in items[:20]:
@@ -1074,6 +1733,24 @@ class Composer:
     def chats(self, r: dict[str, Any]) -> None:
         self.absorb(r)
         cs = r.get("chats") or []
+        if r.get("awaiting"):
+            days = r.get("days") or 7
+            if not cs:
+                if not r.get("missing"):
+                    self.sections.append(f"Nobody is waiting on you in Teams: in every chat with a post in the last {days} days, "
+                                         f"you posted last ({r.get('all_chats', 0)} chats checked).")
+                return
+            lines = [f"**{len(cs)} chat{'s' if len(cs) != 1 else ''} where someone else posted last** (last {days} days, newest first):"]
+            for c in cs[:10]:
+                last = c.get("last") or {}
+                title = f"[{c['name']}]({c['web_url']})" if c.get("web_url") else c["name"]
+                lines.append(f"- **{last.get('from', 'Someone')}** in {title} · {self.when(last.get('when'))}: “{(last.get('snippet') or '')[:140]}”")
+            if len(cs) > 10:
+                lines.append(f"- …and {len(cs) - 10} more")
+            lines.append("\nThese are chats where the newest message isn't yours, so a reply may be expected. I can't tell "
+                         "whether a message needs an answer.")
+            self.sections.append("\n".join(lines))
+            return
         if not cs:
             if not r.get("missing"):
                 what = f" matching “{r['query']}”" if r.get("query") else ""
@@ -1125,8 +1802,10 @@ class Composer:
     def people(self, r: dict[str, Any]) -> None:
         self.absorb(r)
         ps = r.get("people") or []
+        self.people_found = bool(ps)
         if not ps:
-            self.sections.append(f"I couldn't find anyone called “{r.get('query', '')}” among the people I can see.")
+            self.sections.append(f"**{(lambda n: n.title() if n.islower() else n)(str(r.get('query') or ''))}** isn't in your organisation's directory or among the people you share "
+                                 "chats and meetings with.")
             return
         lines = [f"**{len(ps)} match{'es' if len(ps) != 1 else ''}** for “{r['query']}”:"]
         for x in ps[:10]:
@@ -1150,6 +1829,23 @@ class Composer:
             else:
                 lines.append(f"- **{x['name']}** is free the whole window")
         slots = r.get("slots") or []
+        if not r.get("people") and not r.get("unresolved"):
+            if r.get("missing"):
+                return
+            busy = [b for b in r.get("me_busy") or [] if b.get("status") != "free"]
+            span = f"{self.when(r['start'])}–{self.when(r['end'], False)}{self.tz_note}"
+            if not busy:
+                head = f"**Yes, you're free** {span}. Nothing is booked."
+            else:
+                spans = "; ".join(f"{self.when(b['start'])}–{self.when(b['end'], False)} ({b['status']})" for b in busy[:6])
+                head = (f"**You have {len(busy)} booking{'s' if len(busy) != 1 else ''}** {span}: {spans}.")
+            if slots:
+                head += (f"\n\n**Open {r['duration']}-min slots:** "
+                         + "; ".join(f"{self.when(x['start'])}–{self.when(x['end'], False)}" for x in slots[:6]))
+            elif busy:
+                head += f"\n\nNo open {r['duration']}-minute slot in working hours in that window."
+            self.sections.append(head)
+            return
         if r.get("people"):
             if slots:
                 lines.append(f"\n**Open {r['duration']}-min slots for everyone**{self.tz_note}: "
@@ -1431,15 +2127,39 @@ class Composer:
             return
         files = r.get("files") or []
         link = lambda f: f"[{f['name']}]({f['web_url']})" if f.get("web_url") else f["name"]  # noqa: E731
+        if st == "compared":                     # two documents side by side, each from its own text
+            if r.get("topic"):
+                self.sections.append(f"**Comparing on “{r['topic']}”**, from each document's own text:")
+            for part in r.get("parts") or []:
+                self.sp_ask(part)
+            return
+        if st == "details":
+            f = r["file"]
+            lines = [f"**{link(f)}** · {f.get('location') or 'SharePoint'}"]
+            if f.get("modified"):
+                lines.append(f"- **Last edited:** {self.when(f['modified'])}" + (f" by **{f['modified_by']}**" if f.get("modified_by") else ""))
+            if f.get("created"):
+                lines.append(f"- **Created:** {self.when(f['created'])}" + (f" by **{f['created_by']}**" if f.get("created_by") else ""))
+            if f.get("shared_by"):
+                lines.append(f"- **Shared with you by:** {f['shared_by']}" + (f", {self.when(f['shared_at'])}" if f.get("shared_at") else ""))
+            if f.get("size"):
+                lines.append(f"- **Size:** {round(int(f['size']) / 1024)} KB")
+            if not f.get("modified_by") and not f.get("created_by"):
+                lines.append("_Microsoft didn't say who edited it._")
+            self.sections.append("\n".join(lines))
+            return
         if st == "listed":
             n = r.get("total", len(files))
             lines = ([f"No file is titled{about[4:] if about else ' that'}, but {n} file{'s' if n != 1 else ''} in SharePoint / OneDrive "
                       f"mention it. Which one do you mean?"] if r.get("ambiguous") else
+                     [f"**{n} file{'s' if n != 1 else ''} shared with you**, newest first"] if r.get("shared") else
                      [f"**Your {n} most recent file{'s' if n != 1 else ''}** in SharePoint / OneDrive, newest first"] if r.get("recent") else
                      [f"**{n} file{'s' if n != 1 else ''} in SharePoint / OneDrive**{about}"])
-            lines += [f"- **{link(f)}** · {f.get('location') or 'SharePoint'}" + (f" · {self.when(f['modified'])}" if f.get("modified") else "")
+            lines += [f"- **{link(f)}**" + (f" · shared by {f['shared_by']}" if f.get("shared_by") else "")
+                      + f" · {f.get('location') or 'SharePoint'}"
+                      + (f" · {self.when(f.get('shared_at') or f['modified'])}" if f.get("shared_at") or f.get("modified") else "")
                       for f in files[:10]]
-            lines.append("\nAsk me about any of them and I'll read it.")
+            lines.append("\nAsk me about it and I'll read it." if len(files) == 1 else "\nAsk me about any of them and I'll read it.")
             self.sections.append("\n".join(lines))
             return
         if st == "unreadable":
@@ -1452,12 +2172,42 @@ class Composer:
         d = r["document"]
         where = f"{d.get('type') + ' · ' if d.get('type') else ''}{d.get('location') or 'SharePoint'}"
         head = f"From **{link(d)}** ({where}), read just now:"
-        pts = r.get("points") or []
+        pts = [{**p, "text": tidy_passage(p.get("text", ""))} for p in r.get("points") or []]
+        from backend.aios import doc_summary
+
+        pts = [p for p in pts if p["text"] and not doc_summary.is_noise(p["text"])] or pts
+        from backend.aios import crews, work_intents
+
+        pts = crews.document_crew(self, self.q, pts)          # reranker + citation checker, before anything is written
+
+        who = work_intents.who_name(self.q)
+        who = who.title() if who.islower() else who
+        if who and getattr(self, "people_found", False):
+            return                                # found in the directory: that is the answer, documents aren't needed
+        if who:                                   # a person question: only where the name appears, said plainly
+            toks = [w.lower() for w in who.split() if len(w) > 2]
+            hits = []
+            for p in pts:
+                for sent in re.split(r"(?<=[.!?\"”])\s+", p["text"]):
+                    if toks and all(t in sent.lower() for t in toks[:1]) and sent not in hits:
+                        hits.append((sent, p["n"]))
+            if not hits:
+                self.empty.append(f"Your documents don't mention “{who}”.")
+                return
+            lines = [f"**{who}** appears in **{link(d)}** only as a name in the text, not as someone you work with:"]
+            lines += [f"- “{_snip(sx, 260)}” [{n}]" for sx, n in hits[:3]]
+            self.sections.append("\n".join(lines))
+            self.cards += chat._cards(r.get("citations") or [], "m365", "SharePoint")
+            return
         if not pts:
             self.sections.append(f"{head}\n\nI read it, but nothing in it matches “{' '.join(r.get('focus') or [])}”.")
             return
         if r.get("focus") and not r.get("matched"):
             head += f"\n_Nothing in it mentions “{' '.join(r['focus'])}”; here is what it covers._"
+        lead = lead_sentences(pts, list(dict.fromkeys(list(r.get("focus") or []) + topic_terms(self.q)))) if _EXPLAIN.search(self.q) else []
+        if lead:
+            crews.log(self, "documents", "Explainer", f"wrote a {len(lead)}-sentence summary from the passages")
+            head = f"**In short:** {' '.join(lead)}\n\n{head.replace(', read just now:', ', the passages this comes from:')}"
         lines = [head] + [f"- {_snip(p['text'], 400)} [{p['n']}]" for p in pts]
         others = [f for f in files if f.get("cite") != d.get("cite")][:3]
         if others:
@@ -1473,21 +2223,37 @@ class Composer:
     def scopes(self, r: dict[str, Any]) -> None:
         ready = [n for n, a in r["tools"].items() if a["state"] == "ready"]
         partial = {n: a for n, a in r["tools"].items() if a["state"] in ("partial", "blocked")}
-        lines = ["**What I can read in Microsoft 365 for you**"]
-        friendly = {"calendar.meetings": "meetings and attendees", "calendar.bookings": "who booked time with you",
+        lines = ["**What I can do in Microsoft 365 for you**"]
+        friendly = {"calendar.meetings": "read your meetings and attendees", "calendar.bookings": "see who booked time with you",
+                    "calendar.meeting_detail": "open a meeting's details", "calendar.get_meeting_details": "open a meeting's details",
+                    "calendar.free_busy": "check when people are free", "people.find": "look people up",
                     "teams.mentions": "@mentions", "teams.messages": "Teams messages", "teams.activity": "Teams activity",
-                    "teams.directory": "your teams and channels", "teams.post_channel_update": "posting to a channel (after your approval)",
-                    "sharepoint.brief": "SharePoint and OneDrive documents", "sharepoint.ask": "SharePoint and OneDrive documents", "sharepoint.publish_revision": "publishing a file (after your approval)"}
-        lines.append("- Available: " + ", ".join(friendly.get(n, n) for n in ready))
+                    "teams.directory": "list your teams and channels", "teams.chats": "list your Teams chats and groups",
+                    "teams.members": "see who is in a chat, team or channel",
+                    "teams.post_channel_update": "post to a channel (after your approval)",
+                    "sharepoint.brief": "read SharePoint and OneDrive documents", "sharepoint.ask": "read SharePoint and OneDrive documents",
+                    "sharepoint.publish_revision": "publish a file (after your approval)",
+                    "calendar.book_meeting": "book meetings (after your approval)",
+                    "teams.send_message": "send Teams messages and files (after your approval)",
+                    "sharepoint.upload_share": "upload files to your OneDrive and share them (after your approval)"}
+        said = list(dict.fromkeys(friendly.get(n, n.split(".")[-1].replace("_", " ")) for n in ready))
+        lines.append("- Available: " + ", ".join(said))
         for n, a in partial.items():
-            lines.append(f"- {friendly.get(n, n).capitalize()}: {'partly' if a['state'] == 'partial' else 'not'} available for your account")
+            lines.append(f"- {friendly.get(n, n.split('.')[-1].replace('_', ' ')).capitalize()}: "
+                         f"{'partly' if a['state'] == 'partial' else 'not'} available for your account")
         self.sections.append("\n".join(lines))
 
     def render(self) -> str:
-        out = "\n\n".join(self.sections)
+        # A combined answer leads with what was found; "nobody mentioned you" / "no open merge requests" and the list
+        # of permissions this sign-in lacks are only said when nothing else answered, or when that was the question.
+        answered = bool(self.sections)
+        asked_access = bool(re.search(r"\b(?:channels?|permissions?|access|scopes?|sign[\s-]?in|can'?t\s+(?:you\s+)?(?:see|read))\b",
+                                      self.q or "", re.I))
+        out = "\n\n".join(self.sections if answered else self.empty)
         if _ss_condense(self.q or "") and out:
             out = condense(out)
-        if self.missing:   # what this sign-in can't read yet, with the exact Microsoft permission it needs
+        single = len(self.sections) + len(self.empty) <= 1    # one lookup answered: what it couldn't read is part of the answer
+        if self.missing and (not answered or single or asked_access):   # what this sign-in can't read, and the permission
             parts = []
             for m in self.missing.values():
                 perm = m["permission"]
@@ -1534,6 +2300,7 @@ def condense(text: str, per_block: int = 3) -> str:
 
 _RENDER = {"calendar.meetings": "meetings", "teams.mentions": "mentions", "teams.messages": "messages",
            "teams.directory": "directory", "access.scopes": "scopes", "calendar.meeting_detail": "meeting_detail",
+           "calendar.get_meeting_details": "meeting_detail", "approvals.pending": "approvals", "brief.daily_ops": "daily_ops", "ops.ci_triage": "ci_triage",
            "github.list_prs": "prs", "github.list_issues": "issues", "github.pr_inspect": "change_detail",
            "github.list_repos": "repos", "teams.chats": "chats", "teams.members": "members", "people.find": "people",
            "calendar.free_busy": "free_busy",
@@ -1552,18 +2319,25 @@ FRIENDLY = {"calendar.meetings": "Outlook Calendar", "calendar.bookings": "Outlo
             "github.pr_inspect": "GitHub", "github.diagnose": "GitHub", "github.draft_fix_pr": "GitHub", "github.merge_pr": "GitHub",
             "waypoint.requirement": "WayPoint", "waypoint.projects": "WayPoint", "waypoint.search": "WayPoint", "waypoint.change_requests": "WayPoint", "waypoint.recent": "WayPoint", "waypoint.draft_cr": "WayPoint", "waypoint.approve_cr": "WayPoint",
             "ontology.impact": "Digital thread", "calendar.meeting_detail": "Outlook Calendar", "gitlab.list_mrs": "GitLab",
+            "calendar.get_meeting_details": "Outlook Calendar", "approvals.pending": "Approvals", "brief.daily_ops": "Daily brief", "ops.ci_triage": "GitLab",
             "gitlab.list_issues": "GitLab", "gitlab.mr_inspect": "GitLab", "gitlab.pipelines": "GitLab", "gitlab.draft_fix_mr": "GitLab",
-            "gitlab.merge_mr": "GitLab", "git.changes": "GitHub + GitLab"}
+            "gitlab.merge_mr": "GitLab", "git.changes": "GitHub + GitLab", "teams.send_message": "Teams",
+            "sharepoint.upload_share": "SharePoint"}
 _ACTIVITY = {"sharepoint.ask": "Searched and read your SharePoint / OneDrive documents", "github.issue": "Read the GitHub issue",
              "github.pr_reviews": "Read the reviews on the pull request", "github.create_issue": "Prepared a new GitHub issue for your approval",
              "github.update_issue": "Prepared the issue change for your approval", "github.comment": "Prepared the comment for your approval",
              "github.review_pr": "Prepared the pull-request review for your approval", "calendar.meetings": "Checked your calendar", "teams.mentions": "Searched your Teams chats for @mentions",
              "teams.messages": "Read your recent Teams messages", "teams.directory": "Listed your teams",
              "access.scopes": "Checked what Cosmo can read", "calendar.meeting_detail": "Opened the meeting details",
+             "calendar.get_meeting_details": "Opened the meeting details", "approvals.pending": "Checked your pending approvals",
+             "brief.daily_ops": "Read today's meetings, approvals, GitLab and WayPoint",
+             "ops.ci_triage": "Read the failed pipeline, its merge request, WayPoint and the author's free time",
              "gitlab.list_mrs": "Listed merge requests", "github.list_repos": "Listed your GitHub repositories",
              "teams.chats": "Listed your Teams chats and groups", "teams.members": "Counted the members",
              "people.find": "Looked the person up", "calendar.free_busy": "Checked free/busy",
              "calendar.book_meeting": "Prepared the meeting for your approval", "gitlab.mr_inspect": "Opened the merge request",
+             "teams.send_message": "Prepared the Teams message for your approval",
+             "sharepoint.upload_share": "Prepared the upload for your approval",
              "gitlab.pipelines": "Checked pipelines", "git.changes": "Listed open PRs and MRs",
              "waypoint.projects": "Listed your WayPoint projects", "waypoint.search": "Searched your WayPoint requirements",
              "waypoint.change_requests": "Listed WayPoint change requests", "waypoint.recent": "Checked what changed in WayPoint",
@@ -1581,6 +2355,8 @@ import contextvars
 
 # Tools the user explicitly started by typing /<user-only skill> (request-scoped; never set by the model).
 EXPLICIT_TOOLS: contextvars.ContextVar[frozenset] = contextvars.ContextVar("cosmo_explicit_tools", default=frozenset())
+# Files the person attached to this message (staged, not yet uploaded anywhere): request-scoped.
+ATTACHMENTS: contextvars.ContextVar[list] = contextvars.ContextVar("cosmo_attachments", default=[])
 
 
 def user_asked_for(tool_name: str, q: str) -> bool:
@@ -1591,6 +2367,15 @@ def user_asked_for(tool_name: str, q: str) -> bool:
         return True
     if tool_name in _GH_ASK:
         return bool(_GH_ASK[tool_name].search(q or ""))
+    if tool_name in ("teams.send_message", "sharepoint.upload_share", "calendar.book_meeting"):
+        from backend.aios import act_plan
+        from backend.aios.ml import intent
+
+        r = intent.route(q or "")                  # the person's own words asked for this action (by meaning)
+        if r.confident and act_plan.ACTION_TOOL.get(r.name) == tool_name:
+            return True
+        if tool_name == "sharepoint.upload_share" and r.confident and r.name == "share_file" and ATTACHMENTS.get():
+            return True
     intent = _ACTION_TOOL_INTENT.get(tool_name)
     return bool(intent and any(n == intent and rx.search(q) for n, rx in chat.INTENTS))
 
@@ -1645,6 +2430,9 @@ def model_loop(actor_id: str, q: str, principal: identity.Principal, run: "Run",
     # Only READ tools are offered to the model. DRAFT/WRITE come only from the user's own words (deterministic intents).
     messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": q}]}]
     for _ in range(MAX_TURNS):
+        from backend.aios.llm_loop import guard_llm_call
+
+        guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
         resp = client.converse(modelId=route.model_id, messages=messages, toolConfig={"tools": specs},
                                system=[{"text": _SYSTEM.format(today=_today().isoformat())
                                         + (f"\n\nProcedural memory (a verified path for this kind of request; follow it "
@@ -1690,7 +2478,7 @@ class Run:
 
         tool = gate.REGISTRY.get(step.tool)
         s0 = time.perf_counter()
-        if step.tool in ("calendar.free_busy", "calendar.book_meeting") and "tz_offset_min" not in step.args \
+        if step.tool in ("calendar.free_busy", "calendar.book_meeting", "brief.daily_ops") and "tz_offset_min" not in step.args \
                 and self.comp.tz_offset_min is not None:
             step.args = {**step.args, "tz_offset_min": self.comp.tz_offset_min}     # the user's local day and time
         pre = next((x for x in self.precomputed or [] if x["tool"] == step.tool and x["args"] == step.args), None)
@@ -1740,6 +2528,8 @@ class Run:
             a = out.get("approval") or {}
             self.comp.sections.append(f"That exact change was already approved and done: **{a.get('title') or step.tool}**. "
                                       "Nothing was sent again.")
+        elif out.get("status") == "denied" and out.get("not_connected"):
+            self.comp.sections.append(str(out.get("denied") or out.get("skipped")))   # names the missing access plainly
         elif out.get("status") in ("denied", "error") and str(out.get("error") or "").startswith("Couldn't "):
             self.comp.sections.append(str(out["error"]))                      # GitHub's own reason, in plain words
         elif out.get("status") in ("denied", "error"):
@@ -1792,20 +2582,71 @@ def _decide(q: str, scope: str, state: dict[str, Any] | None, principal: identit
     """When the rules name no tool: the Cosmo Model decides (validated) with the session state; without it, a
     follow-up resolves deterministically against the session state. Returns (steps, planner, decision, followup)."""
     from backend.aios import session_state
-    from backend.aios.slm import cosmo
 
     st = state or session_state.empty()
     followup = session_state.is_followup(q, st)
-    if principal is not None:
-        d = cosmo.decide(q, session_state.compact(st), memory_hint, principal)
-        if d and not d.get("invalid") and not d.get("escalate") and d["calls"]:
-            return [Step(c["tool"], c["args"], "Cosmo Model: " + ("follow-up on the active context" if followup else d["mode"]))
-                    for c in d["calls"][:MAX_STEPS]], "cosmo model", d, followup
     if followup:
         steps = session_state.followup_steps(q, st, Step, time_args(q))
         return steps, "session context", {"mode": "live" if steps else "clarify",
                                           "calls": [{"tool": x.tool, "args": x.args} for x in steps]}, True
+    ts = trained_steps(q, scope, st, principal)
+    if ts:
+        return ts, "trained router", {"mode": "live", "calls": [{"tool": x.tool, "args": x.args} for x in ts]}, False
+    ks = knowledge_steps(q, scope, principal)
+    if ks:
+        return ks, "semantic router", {"mode": "rag", "calls": [{"tool": x.tool, "args": x.args} for x in ks]}, False
     return [], "deterministic", None, False
+
+
+TRAINED_MIN_CONFIDENCE = 0.5
+
+
+def trained_steps(q: str, scope: str, state: dict[str, Any], principal: identity.Principal | None) -> list[Step]:
+    """The tool router trained on our request examples and on past turns that worked (backend.aios.cosmo_native:
+    a multi-label classifier over hashed features, no generative model): which app tools answer, with arguments
+    filled in by deterministic slot filling. Only tools this person can use; nothing that writes."""
+    if principal is None:
+        return []
+    try:
+        from backend.aios import capabilities
+        from backend.aios.cosmo_native import policy
+
+        usable = sorted(capabilities.usable_tools(principal))       # (the router trains itself once on first use)
+        d = policy.decide(q, state, usable, scope)
+    except Exception:
+        logging.getLogger(__name__).exception("trained router failed; continuing without it")
+        return []
+    probs = d.get("probs") or {}
+    if not d.get("planner_assist") and probs and max(probs.values()) < TRAINED_MIN_CONFIDENCE:
+        return []                       # the router isn't sure: a subject question goes to documents, never a guessed app
+    out = []
+    for tool, args in d.get("calls") or []:
+        t = gate.REGISTRY.get(tool)
+        if t is None or t.tier.value != "READ":
+            continue
+        out.append(Step(tool, dict(args), "trained router: " + ", ".join(d.get("chosen") or [tool])[:80]))
+    return out[:MAX_STEPS]
+
+
+def knowledge_steps(q: str, scope: str, principal: identity.Principal | None) -> list[Step]:
+    """A question about a subject ("the simulator system on the MMX rover") that no workflow handles: search the
+    person's documents for it, ranked by meaning. Never for operational questions or small talk (ml.intent)."""
+    if principal is None or scope not in ("all", "m365", "sharepoint", "documents"):
+        return []
+    from backend.aios import capabilities
+    from backend.aios.ml import context, intent
+
+    r = intent.route(q)
+    if r.confident and r.name in intent.OPERATIONAL | {"smalltalk"}:
+        return []
+    if len(context.content_terms(q)) < 2 and not (r.confident and r.name == "documents"):
+        return []
+    usable = capabilities.usable_tools(principal)
+    # the synced index first (doc_fallback reads SharePoint live when it has nothing), else SharePoint directly
+    tool = "index.answer" if "index.answer" in usable else "sharepoint.ask" if "sharepoint.ask" in usable else ""
+    if not tool:
+        return []
+    return [Step(tool, {"question": q.strip()[:400]}, "a question about a subject: searching your documents by meaning")]
 
 
 def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: dict[str, Any] | None = None,
@@ -1826,6 +2667,8 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
         return _model_resp(diagnostics.render(rep_), t0, [], None, "conversation", {"planner": "skill", "skill": skill.name,
                            "checks": rep_.get("checks")}, [])
     ask = rest if skill else q
+    if not skill and off_topic(ask):
+        return _model_resp(OFF_TOPIC_TEXT, t0, [], None, "conversation", {"planner": "scope check", "off_topic": True}, [])
     allowed = skill.allowed_tools or None if skill else None
     token = EXPLICIT_TOOLS.set(frozenset(skill.allowed_tools) if skill and not skill.model_invocable else frozenset())
     mem = pm.begin(actor_id, principal, ask, []) if not skill else None
@@ -1855,8 +2698,10 @@ def run_model(actor_id: str, q: str, principal: identity.Principal, *, state: di
     doc_tools = {"index.answer", "sharepoint.brief", "documents.open_file", "sharepoint.ask"}
     route = ("conversation" if not r.steps else "actions" if r.os_action
              else "documents" if all(st["tool"] in doc_tools for st in r.steps) else "live")
-    refused = route == "documents" and not cards and any(t == "index.answer" and isinstance(res_, dict) and not res_.get("ok")
-                                                         for t, _a, res_ in r.calls)
+    answered = any(isinstance(res_, dict) and (res_.get("ok") or res_.get("status") in ("listed", "answered"))
+                   for t, _a, res_ in r.calls if t in doc_tools)
+    refused = route == "documents" and not cards and not answered and any(
+        t == "index.answer" and isinstance(res_, dict) and not res_.get("ok") for t, _a, res_ in r.calls)
     trace = {"planner": "cosmo model" if res.provider == "cosmo" else f"{res.provider} model loop", "model": res.model, "iterations": res.iterations,
              "stop_reasons": res.stop_reasons, "tools": res.tools, "steps": r.steps, "envelopes": r.envelopes,
              "skill": skill.name if skill else None, "followup": bool(r.steps) and session_state.is_followup(ask, state or {})}
@@ -1931,14 +2776,35 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
         steps = ctx_steps
     elif not gh and scope in ("all", "documents", "sharepoint", "m365", "waypoint") and not actions and not notify_steps(q, scope):
         steps = file_steps(q, state) or steps
+    arbitration = None
+    if not planned and not actions and scope == "all":
+        from backend.aios import arbiter
+
+        def _from_plan() -> list[Step]:
+            return list(plan(q, scope)[0])
+
+        steps, arbitration = arbiter.choose(q, steps, {
+            "documents": lambda: sharepoint_steps(q, scope) or [Step("sharepoint.ask", {"question": q.strip()[:400]},
+                                                                     "the question names a document")],
+            "gitlab": lambda: github_steps(q, scope, state),
+            "waypoint": _from_plan, "calendar": _from_plan, "teams": _from_plan})
     steps = with_focus_people(steps, state)
     decision, followup, decided_by = None, False, ""
+    if [x.tool for x in steps] == ["ops.ci_triage"] and not steps[0].args.get("pipeline_id") and state:
+        from backend.aios import session_state as _ss
+
+        mr_in_focus = next((e for e in _ss.focus(state) if e.get("kind") == "mr"), None)
+        if mr_in_focus:              # "why is the pipeline failing?" about the merge request this conversation is on
+            steps = [Step("ops.ci_triage", {"mr": int(mr_in_focus["ref"])}, f"follow-up: the pipeline of MR !{mr_in_focus['ref']}")]
+            followup = True
     if steps and not actions and state and not planned:
         from backend.aios import session_state
 
         # "who attended the thermal one": a generic list lookup loses to the item this conversation is about
         if (all(x.tool in session_state._LIST_TOOLS for x in steps) and not time_args(q)
-                and session_state.refers_back(q, state) and session_state.is_followup(q, state)):
+                and session_state.refers_back(q, state) and session_state.is_followup(q, state)
+                and not any(x.args.get(k) for x in steps for k in ("attendance", "booked_by_others", "person"))
+                and not _meeting_clock(q)):
             steps = []
     if not steps and not actions:
         try:
@@ -2002,6 +2868,13 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
                 queue.insert(0, follow)
                 continue
             r.render_step(step, out)
+        try:
+            from backend.aios import crews
+
+            crews.run(r, q)                 # each app's crew: extract, resolve and link across apps
+            crews.prep_pack(r, q)           # "prepare me for the meeting": the people, their asks, files, open work
+        except Exception:
+            logging.getLogger(__name__).exception("agent crew failed; the answer stands without links")
     delegated: list[dict[str, Any]] = []
     for name, m in actions:
         try:
@@ -2029,6 +2902,7 @@ def run(actor_id: str, q: str, scope: str = "all", extra: dict[str, Any] | None 
             "tokens_used": 0, "tool_calls": len(tool_steps), "chained_plan": [], "tool_steps": tool_steps,
             "intent": "live_apps" if not delegated else "actions", "route": "procedure" if replay else ("actions" if delegated else "live"),
             "agent_trace": {"planner": planner, "steps": r.steps, "memory": memory, "envelopes": r.envelopes,
+                            **({"arbiter": arbitration.trace()} if arbitration else {}),
                             "decision": {k: v for k, v in (decision or {}).items() if k in ("mode", "calls", "confidence", "source")},
-                            "followup": followup},
+                            "followup": followup, "crew": list(r.comp.crew_log)},
             "_calls": r.calls}

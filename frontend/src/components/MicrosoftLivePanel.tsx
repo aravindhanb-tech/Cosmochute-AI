@@ -31,7 +31,9 @@ type Overview = {
 const box: React.CSSProperties = { border: "1px solid var(--border, #e5e5e5)", borderRadius: 10, padding: "10px 12px", minWidth: 0 };
 const head: React.CSSProperties = { fontWeight: 600, fontSize: 12.5, marginBottom: 6 };
 const row: React.CSSProperties = { fontSize: 12, padding: "3px 0", display: "flex", gap: 6, alignItems: "baseline", minWidth: 0 };
-const linkBtn: React.CSSProperties = { background: "none", border: 0, padding: 0, color: "var(--accent, #2563eb)", cursor: "pointer", fontSize: 12, textAlign: "left" };
+const linkBtn: React.CSSProperties = { background: "none", border: 0, padding: 0, color: "var(--accent, #2563eb)", cursor: "pointer", fontSize: 12,
+  textDecoration: "underline", textUnderlineOffset: 3, textDecorationThickness: 1, textAlign: "left", minWidth: 0, flex: "0 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const list: React.CSSProperties = { maxHeight: 320, overflowY: "auto", minWidth: 0 };
 const fmt = (d?: string) => (d ? d.slice(0, 16).replace("T", " ") : "");
 
 function asList<T>(r: Listish<T>): { items: T[]; skipped: string | null } {
@@ -48,6 +50,8 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
+  const [fileView, setFileView] = useState<"recent" | "all">("recent");
+  const [allFiles, setAllFiles] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
   const [drives, setDrives] = useState<Record<string, { items: MsDrive[]; skipped: string | null }>>({});
   const [path, setPath] = useState<{ drive_id: string; item_id: string; name: string }[]>([]);
   const [children, setChildren] = useState<{ items: MsFile[]; skipped: string | null } | null>(null);
@@ -207,28 +211,31 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
       ) : (
         <button type="button" style={linkBtn} title="Open in source viewer" onClick={() => openSource(f.cite, f.name)}>{f.name}</button>
       )}
-      <span className="muted" style={{ whiteSpace: "nowrap" }}>· {fmt(f.modified)}</span>
-      {f.web_url && <a className="muted" href={f.web_url} target="_blank" rel="noreferrer" title="Open in Microsoft 365">↗</a>}
+      <span className="muted" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>· {fmt(f.modified)}</span>
+      {f.web_url && (
+        <a className="text-link text-link-quiet" style={{ flexShrink: 0 }} href={f.web_url} target="_blank" rel="noreferrer">
+          {/-my\.sharepoint\./i.test(f.web_url) ? "Open in OneDrive" : "Open in SharePoint"}
+        </a>
+      )}
     </div>
   );
 
-  const files = hits ?? { items: data?.recent_files?.items ?? [], skipped: data?.recent_files?.skipped ?? null };
-  const caps = data?.capabilities || {};
+  const showAll = (v: "recent" | "all") => {
+    setFileView(v);
+    setHits(null);
+    if (v === "all" && !allFiles) {
+      apiGet<Listish<MsFile>>("/api/m365/myfiles", actor.user_id)
+        .then((r) => setAllFiles(asList(r)))
+        .catch((e) => setAllFiles({ items: [], skipped: String(e?.message || e) }));
+    }
+  };
+  const files = hits ?? (fileView === "all"
+    ? (allFiles ?? { items: [], skipped: null })
+    : { items: data?.recent_files?.items ?? [], skipped: data?.recent_files?.skipped ?? null });
 
   return (
     <div style={{ margin: "10px 16px", display: "grid", gap: 10 }}>
-      <div className="row" style={{ gap: 8, fontSize: 12.5, flexWrap: "wrap" }}>
-        <span className="badge ok">Live · Microsoft Graph v1.0 · delegated</span>
-        <span className="muted" style={{ flex: 1 }}>
-          Signed in as <b>{actor.email || actor.name}</b> · role {actor.role} · writes only when you confirm · {Object.entries(caps).filter(([, v]) => v).map(([k]) => k.replace("_", " ")).join(", ") || "profile only"}
-        </span>
-        <button type="button" className="btn" style={{ fontSize: 12 }} onClick={load}>Refresh</button>
-      </div>
-      {(data?.write_scopes_on_token?.length ?? 0) > 0 && (
-        <div className="muted" style={{ fontSize: 11.5 }}>
-          Write permissions granted: {data!.write_scopes_on_token!.join(", ")}. They are used only for actions you preview and confirm.
-        </div>
-      )}
+
       <ActionConfirmDialog
         userId={actor.user_id}
         request={request}
@@ -251,10 +258,22 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 <button className="btn" type="submit" style={{ fontSize: 12 }}>Search</button>
                 {hits && <button className="btn" type="button" style={{ fontSize: 12 }} onClick={() => setHits(null)}>Clear</button>}
               </form>
-              <div style={head}>{hits ? `Results (${hits.items.length})` : "Recent files"}</div>
+              <div className="between" style={head}>
+                <span>{hits ? `Results (${hits.items.length})` : fileView === "all" ? `My files (${files.items.length})` : `Recent files (${files.items.length})`}</span>
+                {!hits && (
+                  <span className="row" style={{ gap: 4 }}>
+                    <button type="button" className={`filter-pill ${fileView === "recent" ? "active" : ""}`} onClick={() => showAll("recent")}>Recent</button>
+                    <button type="button" className={`filter-pill ${fileView === "all" ? "active" : ""}`} onClick={() => showAll("all")}>All files</button>
+                  </span>
+                )}
+              </div>
               <Skip text={files.skipped} />
-              {!files.skipped && files.items.length === 0 && <div className="muted" style={{ fontSize: 12 }}>No files found.</div>}
-              {files.items.slice(0, 15).map((f) => fileRow(f))}
+              {fileView === "all" && !hits && !allFiles && <div className="muted" style={{ fontSize: 12 }}>Loading...</div>}
+              {!files.skipped && files.items.length === 0 && (fileView === "recent" || allFiles) && <div className="muted" style={{ fontSize: 12 }}>No files found.</div>}
+              <div style={list}>
+                {files.items.map((f) => fileRow(f, f.is_folder && f.drive_id
+                  ? () => browse([{ drive_id: f.drive_id as string, item_id: f.id, name: f.name }]) : undefined))}
+              </div>
             </div>
 
             <div style={box}>
@@ -264,8 +283,11 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                 <div key={s.id}>
                   <div style={row}>
                     <button type="button" className="btn" style={{ fontSize: 11.5, padding: "1px 7px" }} onClick={() => toggleSite(s.id)}>{drives[s.id] ? "▾" : "▸"}</button>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.name}</span>
-                    {s.web_url && <a className="muted" href={s.web_url} target="_blank" rel="noreferrer">↗</a>}
+                    {s.web_url ? (
+                      <a className="text-link" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }} href={s.web_url} target="_blank" rel="noreferrer">{s.name}</a>
+                    ) : (
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{s.name}</span>
+                    )}
                   </div>
                   {drives[s.id] && (
                     <div style={{ paddingLeft: 26 }}>
@@ -329,7 +351,7 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
                   )}
                 </div>
               ))}
-              <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>Private 1:1 and group chats are never read.</div>
+              <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>Chat messages are read only when you ask about them.</div>
             </div>
 
             {channel && (
@@ -363,8 +385,8 @@ export function MicrosoftLivePanel({ actor, focus }: { actor: RoleUser; focus: "
           {!data?.events?.skipped && (data?.events?.items || []).length === 0 && <div className="muted" style={{ fontSize: 12 }}>No upcoming events.</div>}
           {(data?.events?.items || []).map((ev, i) => (
             <div key={i} style={row}>
-              <b>{fmt(ev.start)}</b> <span>{ev.subject}</span>
-              {ev.web_url && <a className="muted" href={ev.web_url} target="_blank" rel="noreferrer">↗</a>}
+              <b>{fmt(ev.start)}</b>{" "}
+              {ev.web_url ? <a className="text-link" href={ev.web_url} target="_blank" rel="noreferrer">{ev.subject}</a> : <span>{ev.subject}</span>}
             </div>
           ))}
         </div>

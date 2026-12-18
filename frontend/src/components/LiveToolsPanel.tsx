@@ -66,6 +66,7 @@ const STATE: Record<string, { label: string; cls: string }> = {
   blocked: { label: "Not available", cls: "bad" },
   not_signed_in: { label: "Sign in", cls: "warn" },
   source_enforced: { label: "Connected", cls: "ok" },
+  not_configured: { label: "Not connected", cls: "warn" },
 };
 
 const DECISION: Record<string, { label: string; cls: string }> = {

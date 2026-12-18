@@ -1,4 +1,5 @@
 "use client";
+import { AppActivity } from "./AppActivity";
 import { useEffect, useState } from "react";
 import { apiGet, fileHref } from "@/lib/api";
 import { githubEmptyText, pullBadge, runBadge, runPrChecks } from "@/lib/github";
@@ -30,10 +31,10 @@ import type { LiveToolsStatus } from "@/lib/types";
 import { useGitHubWorkbench } from "./GitHubWorkbench";
 
 const TOOL_SPACE_NAMES: Record<string, string> = {
-  m365: "Microsoft 365 Space",
-  teams: "Microsoft Teams Space",
-  waypoint: "WayPoint Space",
-  github: "GitHub Space",
+  m365: "Documents · SharePoint & OneDrive",
+  teams: "Conversations · Microsoft Teams",
+  waypoint: "Engineering record · WayPoint",
+  github: "Code · GitHub",
 };
 
 function isBySignedInUser(actor: RoleUser, ...vals: (string | null | undefined)[]): boolean {
@@ -67,7 +68,6 @@ function ToolHistoryTable({ items, emptyText }: { items: ToolHistoryItem[]; empt
             <th>Action</th>
             <th>Target</th>
             <th>Details</th>
-            <th>Account</th>
             <th>Status</th>
           </tr>
         </thead>
@@ -78,7 +78,6 @@ function ToolHistoryTable({ items, emptyText }: { items: ToolHistoryItem[]; empt
               <td><span className="badge">{h.kind}</span></td>
               <td className="mono" style={{ fontSize: 11.5 }}>{h.target}</td>
               <td style={{ fontSize: 12 }}>{h.detail}</td>
-              <td className="muted mono" style={{ fontSize: 11 }}>{h.actor_email}</td>
               <td>
                 <span className={`badge ${h.status === "DENY" || h.status === "Flagged" ? "bad" : "ok"}`}>
                   {h.status}
@@ -140,8 +139,8 @@ export function ConnectedAppsView({
   toolHistory?: ToolHistoryItem[];
   onRefresh?: () => void;
 }) {
-  const [m365Tab, setM365Tab] = useState<"approvals" | "history">("approvals");
-  const [teamsTab, setTeamsTab] = useState<"cards" | "history">("cards");
+  const [m365Tab, setM365Tab] = useState<"approvals" | "history">("history");
+  const [teamsTab, setTeamsTab] = useState<"cards" | "history">("history");
   const [wpTab, setWpTab] = useState<"requirements" | "crns" | "tree" | "interfaces" | "history">("requirements");
   const [ghTab, setGhTab] = useState<"pulls" | "issues" | "actions" | "activity" | "codeowners" | "history">("pulls");
   const [prChecks, setPrChecks] = useState<Record<number, GitHubPrCheckResult | { error: string } | "running">>({});
@@ -156,11 +155,18 @@ export function ConnectedAppsView({
   type MsSection<T> = { items: T[]; skipped: string | null; error: string | null };
   const [msLive, setMsLive] = useState<{
     connected: boolean;
-    recent_files?: MsSection<{ id: string; name: string; modified?: string; is_folder?: boolean }>;
+    recent_files?: MsSection<{ id: string; name: string; modified?: string; is_folder?: boolean; web_url?: string }>;
     sites?: MsSection<{ id: string; name: string; web_url?: string }>;
     teams?: MsSection<{ id: string; name: string; description?: string }>;
-    events?: MsSection<{ subject: string; start?: string; online?: boolean }>;
+    events?: MsSection<{ subject: string; start?: string; online?: boolean; web_url?: string }>;
   } | null>(null);
+  const [gitlabAct, setGitlabAct] = useState<{ items: { kind: string; title: string; when?: string; url?: string; where?: string }[];
+    skipped?: string[]; connected?: boolean; project?: string } | null>(null);
+  useEffect(() => {
+    apiGet<typeof gitlabAct>("/api/gitlab/activity", actor.user_id)
+      .then(setGitlabAct)
+      .catch(() => setGitlabAct({ items: [], skipped: ["GitLab did not answer just now."] }));
+  }, [actor.user_id]);
   useEffect(() => {
     apiGet<typeof msLive>("/api/m365/overview", actor.user_id)
       .then(setMsLive)
@@ -173,6 +179,7 @@ export function ConnectedAppsView({
     teams: "all",
     waypoint: "all",
     github: "all",
+    gitlab: "all",
   });
 
   const coreTools = tools.filter((t) => t.builtin !== false);
@@ -189,6 +196,7 @@ export function ConnectedAppsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actor.user_id]);
   const liveState = (toolId: string): string | undefined => {
+    if (toolId === "gitlab") return gitlabAct ? (gitlabAct.connected ? "ready" : "not_configured") : undefined;
     const key = toolId === "github" ? "github" : toolId === "waypoint" ? "waypoint" : ["m365", "teams"].includes(toolId) ? "microsoft" : "";
     return key ? live?.connectors[key]?.state : undefined;
   };
@@ -225,6 +233,14 @@ export function ConnectedAppsView({
         { id: "interfaces", label: "Interfaces" },
       ];
     }
+    if (toolId === "gitlab") {
+      return [
+        { id: "all", label: "All" },
+        { id: "Merge request", label: "Merge requests" },
+        { id: "Issue", label: "Issues" },
+        { id: "Pipeline", label: "Pipelines" },
+      ];
+    }
     if (toolId === "github") {
       return [
         { id: "all", label: "All" },
@@ -241,7 +257,7 @@ export function ConnectedAppsView({
     filterId: string
   ): {
     summary: string;
-    items: { id: string; title: string; meta: string; status: string; tone: "ok" | "warn" | "bad" | "neutral" }[];
+    items: { id: string; title: string; meta: string; status: string; tone: "ok" | "warn" | "bad" | "neutral"; url?: string }[];
   } {
     if (toolId === "m365") {
       const pendingList = docs.filter((d) => d.status !== "Approved" && d.status !== "Rejected");
@@ -258,6 +274,7 @@ export function ConnectedAppsView({
         meta: f.modified ? `Modified ${msFmt(f.modified)}` : "Recent in OneDrive / SharePoint",
         status: f.is_folder ? "Folder" : "File",
         tone: "neutral" as const,
+        url: f.web_url,
       }));
       const siteItems = (msLive?.sites?.items || []).map((x) => ({
         id: `s-${x.id}`,
@@ -265,6 +282,7 @@ export function ConnectedAppsView({
         meta: x.web_url ? x.web_url.replace(/^https?:\/\//, "") : "SharePoint site",
         status: "Site",
         tone: "ok" as const,
+        url: x.web_url,
       }));
       let items = [...recentItems, ...siteItems, ...approvalItems];
       if (filterId === "recent") items = recentItems;
@@ -292,6 +310,7 @@ export function ConnectedAppsView({
         meta: `${msFmt(e.start)}${e.online ? " · Teams meeting" : ""}`,
         status: "Meeting",
         tone: "neutral" as const,
+        url: e.web_url,
       }));
       const cItems = teamsCards.map((c) => ({
         id: c.card_id,
@@ -387,6 +406,17 @@ export function ConnectedAppsView({
       };
     }
 
+    if (toolId === "gitlab") {
+      const all = (gitlabAct?.items || []).map((x, i) => ({
+        id: `gl-${i}`, title: x.title, meta: `${x.where ? `${x.where} · ` : ""}${msFmt(x.when)}`, status: x.kind,
+        tone: "neutral" as const, url: x.url,
+      }));
+      const items = filterId === "all" ? all : all.filter((x) => x.status === filterId);
+      const summary = !gitlabAct ? "Loading GitLab..." : !gitlabAct.connected ? "Not connected yet"
+        : `${gitlabAct.project || "GitLab project"} · ${all.filter((x) => x.status === "Merge request").length} merge request(s) · ${all.filter((x) => x.status === "Issue").length} issue(s)`;
+      return { summary, items };
+    }
+
     return { summary: "", items: [] };
   }
 
@@ -394,17 +424,22 @@ export function ConnectedAppsView({
     const hasRestricted = actor.groups?.includes("restricted");
     if (toolId === "m365") {
       void hasRestricted;
-      return `Live SharePoint & OneDrive from your Microsoft account (delegated, read-only) for ${actor.role}. Open a file to read it in the source viewer.`;
+      return "Documents app · reads SharePoint and OneDrive live, as you. Answers cite the exact file and page.";
     }
     if (toolId === "teams") {
-      return `Live Teams, channels and meetings from your Microsoft account (delegated, read-only). Private chats are never read.`;
+      return "Conversations app · chats, channels and meetings, read live as you. Nothing is posted without your approval.";
     }
     if (toolId === "waypoint") {
       const wpRole = waypointAllocations?.waypoint_role || "viewer";
-      return `WayPoint (${wpRole}): browse Product Tree L-1–L6, read-only requirements, ICDs & Deviation/Waiver CRNs.`;
+      return `Engineering record · product tree, requirements, ICDs and change requests (${wpRole}). Changes wait for your approval.`;
+    }
+    if (toolId === "gitlab") {
+      return gitlabAct && !gitlabAct.connected
+        ? "Code app · connect GitLab to see merge requests, issues and pipelines. Merges always wait for your approval."
+        : "Code app · merge requests, issues and pipelines, read with your GitLab access. Merges wait for your approval.";
     }
     if (toolId === "github") {
-      return `GitHub for ${actor.role}: live pull requests, issues, GitHub Actions runs and CODEOWNERS from ${github.pulls.repo ?? "the connected repository"}.`;
+      return `Code app · pull requests, issues and CI runs${github.pulls.repo ? ` in ${github.pulls.repo}` : ""}. Fixes are drafted; merges wait for your approval.`;
     }
     return "";
   }
@@ -414,15 +449,17 @@ export function ConnectedAppsView({
       <div className="apps-hub-shell">
         <div className="between apps-hub-header">
           <div className="row" style={{ gap: 8 }}>
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, letterSpacing: "-0.02em" }}>
-              Connected Tools
-            </h2>
-            <span className="badge">{actor.email || actor.role}</span>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, letterSpacing: "-0.02em" }}>Apps</h2>
+              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                The apps Cosmo works across. Reads run live with your own access; every change waits for your review.
+              </div>
+            </div>
           </div>
           {live && (
             <span className="badge ok">
-              {Object.entries(live.connectors).filter(([k, c]) => k !== "index" && c.state === "ready").length} /{" "}
-              {Object.keys(live.connectors).filter((k) => k !== "index").length} connected
+              {coreTools.filter((t) => ["ready", "partial", "source_enforced"].includes(liveState(t.tool_id) ?? "")).length} /{" "}
+              {coreTools.length} connected
             </span>
           )}
         </div>
@@ -436,13 +473,16 @@ export function ConnectedAppsView({
             return (
               <div key={t.tool_id} className="app-hub-card">
                 <div className="between" style={{ alignItems: "flex-start", gap: 8, flexShrink: 0 }}>
-                  <div className="row" style={{ gap: 9, alignItems: "center", minWidth: 0 }}>
+                  <div className="row" style={{ gap: 9, alignItems: "center", minWidth: 0, flex: 1, flexWrap: "nowrap" }}>
                     <ToolAppIcon id={t.tool_id} size={22} />
-                    <div style={{ minWidth: 0 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {t.name}
                       </div>
-                      <div className="muted" style={{ fontSize: 11 }}>{brief.summary}</div>
+                      <div className="muted" title={brief.summary}
+                           style={{ fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {brief.summary}
+                      </div>
                     </div>
                   </div>
                   <span style={{ flexShrink: 0 }} title="Live state from your token / the source system">
@@ -492,17 +532,24 @@ export function ConnectedAppsView({
                         }}
                       >
                         <div className="between" style={{ gap: 8 }}>
-                          <span
-                            style={{
-                              fontSize: 12.5,
-                              fontWeight: 600,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {it.title}
-                          </span>
+                          {it.url ? (
+                            <a
+                              href={it.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={`Open ${it.title}`}
+                              style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                                       minWidth: 0, color: "var(--accent, #2563eb)", textDecoration: "none" }}
+                            >
+                              {it.title}
+                            </a>
+                          ) : (
+                            <span
+                              style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+                            >
+                              {it.title}
+                            </span>
+                          )}
                           <span className={`badge ${it.tone === "neutral" ? "" : it.tone}`} style={{ fontSize: 10, flexShrink: 0 }}>
                             {it.status}
                           </span>
@@ -525,7 +572,7 @@ export function ConnectedAppsView({
                       onViewModeChange?.("app");
                     }}
                   >
-                    Open {TOOL_SPACE_NAMES[t.tool_id]?.replace("Microsoft ", "") || "Space"}
+                    Open {t.name}
                   </button>
                 </div>
               </div>
@@ -537,8 +584,6 @@ export function ConnectedAppsView({
   }
 
   const toolId = activeTool?.tool_id || "m365";
-  const accountEmail = activeTool?.account_email || actor.email || actor.user_id;
-  const entraRole = activeTool?.entra_role || actor.entra_role || actor.role;
 
   const m365History = historyFor("m365");
   const teamsHistory = historyFor("teams");
@@ -603,7 +648,7 @@ export function ConnectedAppsView({
             style={{ fontSize: 12 }}
             onClick={() => onViewModeChange?.("hub")}
           >
-            ← All Tools
+            ← All apps
           </button>
           {activeTool && (
             <div className="row" style={{ gap: 9, minWidth: 0 }}>
@@ -613,18 +658,22 @@ export function ConnectedAppsView({
                   {TOOL_SPACE_NAMES[activeTool.tool_id] || activeTool.name}
                 </div>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  Connected as <b>{actor.name || actor.role}</b> ({accountEmail}) · Entra Role: <b>{entraRole}</b>
-                  {activeTool.scopes?.length ? ` · Scopes: ${activeTool.scopes.join(", ")}` : ""}
+                  Runs with your own access · reads are live · changes wait for your review
                 </div>
               </div>
             </div>
           )}
         </div>
-        <span className="badge ok">SSO Linked</span>
+        <span className="badge ok">Connected</span>
       </div>
 
       {(toolId === "m365" || toolId === "teams") && <MicrosoftLivePanel actor={actor} focus={toolId} />}
       {toolId === "waypoint" && <WaypointSignIn userId={actor.user_id} />}
+      {toolId === "gitlab" && (
+        <>
+          <AppActivity app="gitlab" userId={actor.user_id} kinds={["Merge request", "Issue", "Pipeline"]} />
+        </>
+      )}
 
       {/* ================== MICROSOFT 365 SPACE (UNIFIED FULL-WIDTH) ================== */}
       {toolId === "m365" && (
@@ -633,8 +682,8 @@ export function ConnectedAppsView({
             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
               {(
                 [
+                  { id: "history", label: "Activity" },
                   { id: "approvals", label: `Review queue (${docs.length})` },
-                  { id: "history", label: `Your Activity (${m365History.length})` },
                 ] as const
               ).map((t) => (
                 <button
@@ -649,15 +698,12 @@ export function ConnectedAppsView({
               ))}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              Cosmo review queue (two-step sign-off) · your live SharePoint is above
+              Your files, newest first · open any item in Microsoft 365
             </span>
           </div>
 
           {m365Tab === "history" ? (
-            <ToolHistoryTable
-              items={m365History}
-              emptyText={`No recorded SharePoint / Word actions yet for ${accountEmail}.`}
-            />
+            <AppActivity app="m365" userId={actor.user_id} />
           ) : (
             <div className="table-scroll">
               <table className="data-table">
@@ -717,9 +763,9 @@ export function ConnectedAppsView({
             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
               {(
                 [
-                  { id: "cards", label: `In-app cards (${teamsCards.length})` },
-                  { id: "history", label: `Your Activity (${teamsHistory.length})` },
-                ] as const
+                  { id: "history", label: "Activity" },
+                  ...(teamsCards.length ? [{ id: "cards", label: `Cosmo cards (${teamsCards.length})` }] : []),
+                ] as { id: "history" | "cards"; label: string }[]
               ).map((t) => (
                 <button
                   key={t.id}
@@ -733,16 +779,11 @@ export function ConnectedAppsView({
               ))}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              Cosmo in-app cards · your live Teams is above
+              Your meetings and chats, newest first · open any item in Teams
             </span>
           </div>
 
-          {teamsTab === "history" && (
-            <ToolHistoryTable
-              items={teamsHistory}
-              emptyText={`No recorded Teams actions yet for ${accountEmail}.`}
-            />
-          )}
+          {teamsTab === "history" && <AppActivity app="teams" userId={actor.user_id} />}
 
           {teamsTab === "cards" && teamsCards.length === 0 && (
             <div className="muted" style={{ fontSize: 12.5, padding: 10 }}>
@@ -907,7 +948,7 @@ export function ConnectedAppsView({
                           <td className="mono"><b>{n.node_level}</b></td>
                           <td className="mono"><b>{n.node_id}</b></td>
                           <td>{n.name}</td>
-                          <td><span className="badge ok">Owned by {accountEmail}</span></td>
+                          <td><span className="badge ok">Yours</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -986,7 +1027,7 @@ export function ConnectedAppsView({
           {wpTab === "history" && (
             <ToolHistoryTable
               items={wpHistory}
-              emptyText={`No recorded WayPoint CRN or requirement checks yet for ${accountEmail}.`}
+              emptyText={`No recorded WayPoint CRN or requirement checks yet.`}
             />
           )}
         </>
@@ -1285,7 +1326,7 @@ export function ConnectedAppsView({
             ))}
 
           {ghTab === "history" && (
-            <ToolHistoryTable items={githubHistory} emptyText={`No recorded GitHub actions yet for ${accountEmail}.`} />
+            <ToolHistoryTable items={githubHistory} emptyText={`No recorded GitHub actions yet.`} />
           )}
         </>
       )}

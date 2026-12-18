@@ -98,7 +98,7 @@ export function ToolConnectorsPanel({
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Microsoft Teams Adaptive Cards (Scoped to {actor.team_space})</h3>
             {teamsCards.length === 0 ? (
-              <div className="muted">No Teams Adaptive Cards in this scoped Team Space yet.</div>
+              <div className="muted">No Cosmo cards yet.</div>
             ) : (
               teamsCards.map((c) => (
                 <div key={c.card_id} className="card card-accent" style={{ marginBottom: 8 }}>

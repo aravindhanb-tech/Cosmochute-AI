@@ -224,8 +224,8 @@ check("runtime: COSMO_MODEL_* configures the endpoint", runtime.available() and 
 chat("what were my previous teams meetings?", sid="conv-m")
 DETAIL_CALLS.clear()
 rm = chat("tell me more about it", sid="conv-m")
-check("model loop: follow-up decided by Cosmo Model with session state",
-      (rm.get("agent_trace") or {}).get("planner") == "cosmo model" and DETAIL_CALLS)
+check("follow-up: decided from the session state, not a model (the Cosmo model is retired, even when configured)",
+      (rm.get("agent_trace") or {}).get("planner") == "session context" and DETAIL_CALLS)
 MODE["decision"] = "write"
 DETAIL_CALLS.clear()
 rw = chat("tell me more about it", sid="conv-m")
@@ -261,9 +261,11 @@ rv = router.handle({"user": ACTOR, "message": "Hi", "tool_scope": "all", "input_
 check("voice: spoken request runs the loop, no speech returned", rv.get("input_mode") == "voice" and "speech" not in rv)
 for t in ("teams.post_channel_update", "sharepoint.publish_revision", "teams.prepare_card"):
     check(f"microsoft read-only: {t} not registered", t not in gate.REGISTRY)
-check("microsoft: the only non-READ Microsoft tool is the approval-gated meeting booking",
-      {t.name for t in gate.REGISTRY.values() if t.source in ("calendar", "teams", "sharepoint", "m365", "microsoft")
-       and t.tier.value != "READ"} == {"calendar.book_meeting"}
+_ms_writes = [t for t in gate.REGISTRY.values() if t.source in ("calendar", "teams", "sharepoint", "m365", "microsoft")
+             and t.tier.value != "READ"]
+check("microsoft: every non-READ Microsoft tool is an approval-gated WRITE (book a meeting, send a Teams message, upload & share)",
+      {t.name for t in _ms_writes} == {"calendar.book_meeting", "teams.send_message", "sharepoint.upload_share"}
+      and all(t.tier.value == "WRITE" and t.preview and t.commit and not t.handler for t in _ms_writes)
       and gate.REGISTRY["calendar.book_meeting"].tier.value == "WRITE")
 check("microsoft read-only: no Teams post route", "/api/teams/post" not in server.ROUTES_POST)
 rp = chat("post to the general teams channel", sid="conv-p")
@@ -413,7 +415,7 @@ notifications.SOURCES["mentions"] = lambda a, p: []
 feed = notifications.live_feed(ACTOR, refresh=True)
 kinds = {(i["kind"], i["source"]) for i in feed["items"]}
 check("notify: imminent meeting with one-click brief", any(i["kind"] == "meeting" and i["title"] == "Launch readiness"
-                                                           and i["prompt"].startswith("Brief me") and i.get("urgent") for i in feed["items"]))
+                                                           and i["prompt"].startswith(("Brief me", "Prepare me for the meeting")) and i.get("urgent") for i in feed["items"]))
 check("notify: past meetings not flagged", not any(i["title"] == "Avionics sync" for i in feed["items"]))
 check("notify: GitLab review request for this user", any(i["source"] == "GitLab" and "MR !7" in i["title"] for i in feed["items"]))
 check("notify: webhook deduplicated", sum(1 for i in feed["items"] if i["source"] == "GitLab" and i["title"].startswith("MR !7 update")) == 1)

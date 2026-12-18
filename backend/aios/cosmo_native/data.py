@@ -174,9 +174,49 @@ def from_turns(limit: int = 5000) -> list[tuple[str, list[str], set[str]]]:
     except Exception:
         return []
     out = []
-    for r in rows:
+    for i, r in enumerate(rows):
         dec = r.get("decision") if isinstance(r.get("decision"), dict) else {}
+        if not dec and r.get("decision_json"):              # rows come from SQLite: the decision is stored as JSON
+            try:
+                import json
+
+                dec = json.loads(r["decision_json"]) or {}
+            except (TypeError, ValueError):
+                dec = {}
         tools = {c.get("tool") for c in dec.get("calls", []) if isinstance(c, dict)} & set(LABELS)
-        if r.get("intent") and tools and int(r.get("exit_code", 1)) == 0:
-            out.append((str(r["intent"]), ["none"], tools))
+        if not (r.get("intent") and tools and int(r.get("exit_code", 1)) == 0 and int(r.get("citations_ok", 1) or 0)):
+            continue
+        nxt = rows[i + 1] if i + 1 < len(rows) else None
+        if nxt and nxt.get("state_key") == r.get("state_key") and _rephrased(str(r["intent"]), str(nxt.get("intent") or "")):
+            continue                   # asked again in other words right after: this answer probably missed
+        if not _consistent(str(r["intent"]), tools):
+            continue                   # the tools that ran don't fit what was asked: never learn a misroute
+        out.append((str(r["intent"]), ["none"], tools))
     return out
+
+
+# What each confidently understood request should be answered from (ml.intent route -> tool prefixes).
+_ROUTE_TOOLS = {"calendar": ("calendar.",), "teams_messages": ("teams.",), "mentions": ("teams.",),
+                "documents": ("sharepoint.", "index.", "documents."), "ci": ("ops.", "gitlab.", "git."),
+                "gitlab_mrs": ("gitlab.", "git."), "approvals": ("approvals.",), "brief": ("brief.",),
+                "notifications": ("notifications.",)}
+
+
+def _consistent(text: str, tools: set[str]) -> bool:
+    """A stored turn is kept for training only if its tools agree with what the request means."""
+    try:
+        from backend.aios.ml import intent
+
+        r = intent.route(text)
+    except Exception:
+        return True
+    want = _ROUTE_TOOLS.get(r.name) if r.confident else None
+    return want is None or any(t.startswith(want) for t in tools)
+
+
+def _rephrased(a: str, b: str) -> bool:
+    try:
+        from rapidfuzz import fuzz
+    except Exception:
+        return False
+    return a.strip().lower() != b.strip().lower() and fuzz.token_set_ratio(a.lower(), b.lower()) >= 75

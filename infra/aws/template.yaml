@@ -203,6 +203,56 @@ Resources:
         - LambdaInvokePolicy:
             FunctionName: !Ref ResultExtractorFunction
 
+  # ---------------- durable review waits (multi-day human approval; backend/aios/kernel/durable)
+  ApprovalTokenTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "cosmo-approval-tokens-${EnvironmentName}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: approval_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: approval_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  ApprovalTokenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.approval_wait.store_token
+      Environment:
+        Variables:
+          COSMO_APPROVAL_TOKEN_TABLE: !Ref ApprovalTokenTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ApprovalTokenTable
+
+  ApprovalExpireFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: backend.lambdas.approval_wait.expire
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref AuroraSecret
+
+  ApprovalWaitStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: approval_wait.asl.json
+      DefinitionSubstitutions:
+        ApprovalTokenFunctionArn: !GetAtt ApprovalTokenFunction.Arn
+        ApprovalExpireFunctionArn: !GetAtt ApprovalExpireFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApprovalTokenFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApprovalExpireFunction
+
   AuroraSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -233,6 +283,12 @@ Outputs:
   StateMachineArn:
     Description: AWS Step Functions Continuous Planning Harness ARN
     Value: !Ref AgenticOSStateMachine
+  ApprovalWaitStateMachineArn:
+    Description: Durable review waits (set COSMO_APPROVAL_STATE_MACHINE_ARN and COSMO_DURABLE=stepfunctions)
+    Value: !Ref ApprovalWaitStateMachine
+  ApprovalTokenTableName:
+    Description: Task tokens for review waits (COSMO_APPROVAL_TOKEN_TABLE)
+    Value: !Ref ApprovalTokenTable
   AuroraEndpoint:
     Description: Aurora PostgreSQL Serverless v2 Endpoint
     Value: !GetAtt AuroraCluster.Endpoint.Address

@@ -1,0 +1,1374 @@
+{
+  "$defs": {
+    "ApprovalCommittedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string"
+        },
+        "event": {
+          "const": "approval_committed",
+          "default": "approval_committed",
+          "type": "string"
+        },
+        "status": {
+          "default": "committed",
+          "enum": [
+            "committed",
+            "rejected",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "approval_id",
+        "status",
+        "title"
+      ],
+      "title": "ApprovalCommittedEvent",
+      "type": "object"
+    },
+    "ApprovalDiffBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "default": "",
+          "type": "string"
+        },
+        "approval_id": {
+          "type": "string"
+        },
+        "diff": {
+          "default": "",
+          "description": "filled after Inspect Diff",
+          "type": "string"
+        },
+        "diff_hash": {
+          "default": "",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "default": "",
+          "type": "string"
+        },
+        "status": {
+          "default": "approval_required",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "[label, value] rows",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "target": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "type": {
+          "const": "approval_diff",
+          "default": "approval_diff",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "approval_id",
+        "title",
+        "tool",
+        "app",
+        "target",
+        "status",
+        "summary",
+        "warnings",
+        "idempotency_key",
+        "diff",
+        "diff_hash",
+        "steps"
+      ],
+      "title": "ApprovalDiffBlock",
+      "type": "object"
+    },
+    "ApprovalPendingEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string"
+        },
+        "event": {
+          "const": "approval_pending",
+          "default": "approval_pending",
+          "type": "string"
+        },
+        "thread_id": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "tool": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "approval_id",
+        "title",
+        "tool",
+        "thread_id"
+      ],
+      "title": "ApprovalPendingEvent",
+      "type": "object"
+    },
+    "ApprovalSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "default": "",
+          "type": "string"
+        },
+        "approval_id": {
+          "type": "string"
+        },
+        "expires_in_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inspected": {
+          "default": false,
+          "type": "boolean"
+        },
+        "status": {
+          "default": "staged",
+          "enum": [
+            "staged",
+            "inspected"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "approval_id",
+        "title",
+        "tool",
+        "app",
+        "target",
+        "status",
+        "inspected",
+        "expires_in_s"
+      ],
+      "title": "ApprovalSummary",
+      "type": "object"
+    },
+    "Attendee": {
+      "additionalProperties": false,
+      "properties": {
+        "email": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "default": "",
+          "enum": [
+            "required",
+            "optional",
+            "resource",
+            ""
+          ],
+          "type": "string"
+        },
+        "rsvp": {
+          "default": "Pending",
+          "enum": [
+            "Accepted",
+            "Tentative",
+            "Declined",
+            "Pending",
+            "Organizer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "role",
+        "rsvp"
+      ],
+      "title": "Attendee",
+      "type": "object"
+    },
+    "DailyBriefBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "items": {
+            "$ref": "#/$defs/ApprovalSummary"
+          },
+          "type": "array"
+        },
+        "blocked_items": {
+          "description": "WayPoint ids held up by those merge requests",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failing_mrs": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open merge requests with a failing pipeline; None when GitLab wasn't read"
+        },
+        "meetings": {
+          "items": {
+            "$ref": "#/$defs/MeetingSummary"
+          },
+          "type": "array"
+        },
+        "pending_approvals": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None when the approval queue was not part of this turn"
+        },
+        "title": {
+          "default": "Today",
+          "type": "string"
+        },
+        "type": {
+          "const": "daily_brief",
+          "default": "daily_brief",
+          "type": "string"
+        },
+        "window": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "title",
+        "window",
+        "meetings",
+        "pending_approvals",
+        "approvals",
+        "failing_mrs",
+        "blocked_items"
+      ],
+      "title": "DailyBriefBlock",
+      "type": "object"
+    },
+    "DoclingExcerptBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "doc_id": {
+          "type": "string"
+        },
+        "excerpts": {
+          "items": {
+            "$ref": "#/$defs/Excerpt"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "default": "",
+          "type": "string"
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/$defs/Table"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "docling_excerpt",
+          "default": "docling_excerpt",
+          "type": "string"
+        },
+        "web_url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "doc_id",
+        "title",
+        "revision",
+        "web_url",
+        "excerpts",
+        "tables"
+      ],
+      "title": "DoclingExcerptBlock",
+      "type": "object"
+    },
+    "DocumentSource": {
+      "additionalProperties": false,
+      "properties": {
+        "doc_id": {
+          "type": "string"
+        },
+        "origin": {
+          "default": "sharepoint",
+          "enum": [
+            "sharepoint",
+            "waypoint",
+            "library"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "default": "",
+          "type": "string"
+        },
+        "section": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "document_source",
+          "default": "document_source",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "doc_id",
+        "title",
+        "origin",
+        "url",
+        "revision",
+        "section"
+      ],
+      "title": "DocumentSource",
+      "type": "object"
+    },
+    "Excerpt": {
+      "additionalProperties": false,
+      "properties": {
+        "n": {
+          "type": "integer"
+        },
+        "section": {
+          "default": "",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "section",
+        "text"
+      ],
+      "title": "Excerpt",
+      "type": "object"
+    },
+    "GitLabMRStatusBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "description": "the diff's files, when one merge request was opened",
+          "items": {
+            "$ref": "#/$defs/MRFile"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/MRItem"
+          },
+          "type": "array"
+        },
+        "pipelines": {
+          "items": {
+            "$ref": "#/$defs/Pipeline"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "gitlab_mr_status",
+          "default": "gitlab_mr_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "items",
+        "files",
+        "pipelines"
+      ],
+      "title": "GitLabMRStatusBlock",
+      "type": "object"
+    },
+    "MRFile": {
+      "additionalProperties": false,
+      "properties": {
+        "additions": {
+          "default": 0,
+          "type": "integer"
+        },
+        "deletions": {
+          "default": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "title": "MRFile",
+      "type": "object"
+    },
+    "MRItem": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "default": "",
+          "type": "string"
+        },
+        "blocks": {
+          "description": "WayPoint ids this merge request's failing pipeline holds up",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "draft": {
+          "default": false,
+          "type": "boolean"
+        },
+        "merge_status": {
+          "default": "",
+          "type": "string"
+        },
+        "mr_iid": {
+          "type": "integer"
+        },
+        "pipeline_status": {
+          "default": "",
+          "type": "string"
+        },
+        "source_branch": {
+          "default": "",
+          "type": "string"
+        },
+        "state": {
+          "default": "",
+          "type": "string"
+        },
+        "target_branch": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "web_url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mr_iid",
+        "title",
+        "state",
+        "draft",
+        "author",
+        "source_branch",
+        "target_branch",
+        "pipeline_status",
+        "merge_status",
+        "web_url",
+        "blocks"
+      ],
+      "title": "MRItem",
+      "type": "object"
+    },
+    "MeetingDetailBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "agenda": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "agenda_note": {
+          "default": "",
+          "description": "set when the invite has no agenda",
+          "type": "string"
+        },
+        "attachments": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attendees": {
+          "items": {
+            "$ref": "#/$defs/Attendee"
+          },
+          "type": "array"
+        },
+        "end": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "importance": {
+          "default": "",
+          "type": "string"
+        },
+        "join_url": {
+          "default": "",
+          "type": "string"
+        },
+        "location": {
+          "default": "",
+          "type": "string"
+        },
+        "organizer": {
+          "$ref": "#/$defs/Person"
+        },
+        "recurrence": {
+          "default": "",
+          "type": "string"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/RelatedItem"
+          },
+          "type": "array"
+        },
+        "start": {
+          "type": "string"
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "type": "string"
+        },
+        "type": {
+          "const": "meeting_detail",
+          "default": "meeting_detail",
+          "type": "string"
+        },
+        "web_link": {
+          "default": "",
+          "type": "string"
+        },
+        "you_organized": {
+          "default": false,
+          "type": "boolean"
+        },
+        "your_rsvp": {
+          "default": "Pending",
+          "enum": [
+            "Accepted",
+            "Tentative",
+            "Declined",
+            "Pending",
+            "Organizer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "subject",
+        "start",
+        "end",
+        "timezone",
+        "status",
+        "importance",
+        "recurrence",
+        "organizer",
+        "you_organized",
+        "your_rsvp",
+        "attendees",
+        "join_url",
+        "location",
+        "web_link",
+        "agenda",
+        "agenda_note",
+        "attachments",
+        "related"
+      ],
+      "title": "MeetingDetailBlock",
+      "type": "object"
+    },
+    "MeetingSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "attendee_count": {
+          "default": 0,
+          "type": "integer"
+        },
+        "end": {
+          "type": "string"
+        },
+        "event_id": {
+          "description": "Microsoft Graph event id: a follow-up reads this exact event",
+          "type": "string"
+        },
+        "join_url": {
+          "default": "",
+          "type": "string"
+        },
+        "location": {
+          "default": "",
+          "type": "string"
+        },
+        "online": {
+          "default": false,
+          "type": "boolean"
+        },
+        "organizer": {
+          "$ref": "#/$defs/Person"
+        },
+        "start": {
+          "type": "string"
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "teams_meeting": {
+          "default": false,
+          "type": "boolean"
+        },
+        "timezone": {
+          "default": "UTC",
+          "type": "string"
+        },
+        "web_link": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "subject",
+        "start",
+        "end",
+        "timezone",
+        "organizer",
+        "online",
+        "teams_meeting",
+        "join_url",
+        "web_link",
+        "location",
+        "attendee_count",
+        "status"
+      ],
+      "title": "MeetingSummary",
+      "type": "object"
+    },
+    "PendingApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "tool": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approval_id",
+        "tool",
+        "title",
+        "steps"
+      ],
+      "title": "PendingApproval",
+      "type": "object"
+    },
+    "Person": {
+      "additionalProperties": false,
+      "properties": {
+        "email": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email"
+      ],
+      "title": "Person",
+      "type": "object"
+    },
+    "Pipeline": {
+      "additionalProperties": false,
+      "properties": {
+        "pipeline_id": {
+          "type": "integer"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        },
+        "web_url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pipeline_id",
+        "status",
+        "ref",
+        "web_url"
+      ],
+      "title": "Pipeline",
+      "type": "object"
+    },
+    "RelatedItem": {
+      "additionalProperties": false,
+      "properties": {
+        "link": {
+          "default": "",
+          "type": "string"
+        },
+        "sender": {
+          "default": "",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "Teams",
+            "Outlook email"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        },
+        "when": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sender",
+        "when",
+        "text",
+        "link"
+      ],
+      "title": "RelatedItem",
+      "type": "object"
+    },
+    "Table": {
+      "additionalProperties": false,
+      "properties": {
+        "caption": {
+          "default": "",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "caption",
+        "columns",
+        "rows"
+      ],
+      "title": "Table",
+      "type": "object"
+    },
+    "TeamsItem": {
+      "additionalProperties": false,
+      "properties": {
+        "chat_id": {
+          "default": "",
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "type": "string"
+        },
+        "sender": {
+          "default": "",
+          "type": "string"
+        },
+        "snippet": {
+          "default": "",
+          "type": "string"
+        },
+        "web_url": {
+          "default": "",
+          "type": "string"
+        },
+        "when": {
+          "default": "",
+          "type": "string"
+        },
+        "where": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "chat_id",
+        "where",
+        "sender",
+        "when",
+        "snippet",
+        "web_url"
+      ],
+      "title": "TeamsItem",
+      "type": "object"
+    },
+    "TeamsSummaryBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TeamsItem"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "default": "messages",
+          "enum": [
+            "messages",
+            "mentions",
+            "chats"
+          ],
+          "type": "string"
+        },
+        "total": {
+          "default": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "teams_summary",
+          "default": "teams_summary",
+          "type": "string"
+        },
+        "window": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "kind",
+        "window",
+        "total",
+        "items"
+      ],
+      "title": "TeamsSummaryBlock",
+      "type": "object"
+    },
+    "ToolRun": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "default": "",
+          "type": "string"
+        },
+        "missing_scopes": {
+          "description": "exact Microsoft permissions this sign-in lacks",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ms": {
+          "default": 0,
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "server": {
+          "default": "",
+          "description": "the app server that served it, e.g. mcp_calendar_mail",
+          "type": "string"
+        },
+        "status": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "warn",
+            "denied",
+            "error"
+          ],
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "server",
+        "app",
+        "status",
+        "ms",
+        "missing_scopes",
+        "note"
+      ],
+      "title": "ToolRun",
+      "type": "object"
+    },
+    "ToolRunStrip": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ToolRun"
+          },
+          "type": "array"
+        },
+        "total_ms": {
+          "default": 0,
+          "type": "number"
+        },
+        "type": {
+          "const": "tool_run",
+          "default": "tool_run",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "calls",
+        "total_ms"
+      ],
+      "title": "ToolRunStrip",
+      "type": "object"
+    },
+    "TurnProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "default": "",
+          "type": "string"
+        },
+        "event": {
+          "const": "turn_progress",
+          "default": "turn_progress",
+          "type": "string"
+        },
+        "stage": {
+          "default": "started",
+          "enum": [
+            "started",
+            "tools",
+            "done",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "thread_id": {
+          "default": "",
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "turn_id",
+        "thread_id",
+        "stage",
+        "detail"
+      ],
+      "title": "TurnProgress",
+      "type": "object"
+    },
+    "TurnResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "active_source": {
+          "default": "",
+          "type": "string"
+        },
+        "answer_markdown": {
+          "default": "",
+          "type": "string"
+        },
+        "pending_approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingApproval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/DocumentSource"
+          },
+          "type": "array"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "tool_run": {
+          "$ref": "#/$defs/ToolRunStrip"
+        },
+        "trace_id": {
+          "default": "",
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "ui_blocks": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "approval_diff": "#/$defs/ApprovalDiffBlock",
+                "daily_brief": "#/$defs/DailyBriefBlock",
+                "docling_excerpt": "#/$defs/DoclingExcerptBlock",
+                "gitlab_mr_status": "#/$defs/GitLabMRStatusBlock",
+                "meeting_detail": "#/$defs/MeetingDetailBlock",
+                "teams_summary": "#/$defs/TeamsSummaryBlock",
+                "waypoint_milestone": "#/$defs/WayPointMilestoneBlock"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DailyBriefBlock"
+              },
+              {
+                "$ref": "#/$defs/MeetingDetailBlock"
+              },
+              {
+                "$ref": "#/$defs/TeamsSummaryBlock"
+              },
+              {
+                "$ref": "#/$defs/GitLabMRStatusBlock"
+              },
+              {
+                "$ref": "#/$defs/WayPointMilestoneBlock"
+              },
+              {
+                "$ref": "#/$defs/DoclingExcerptBlock"
+              },
+              {
+                "$ref": "#/$defs/ApprovalDiffBlock"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "turn_id",
+        "thread_id",
+        "trace_id",
+        "active_source",
+        "answer_markdown",
+        "tool_run",
+        "ui_blocks",
+        "sources",
+        "pending_approval"
+      ],
+      "title": "TurnResponse",
+      "type": "object"
+    },
+    "WayPointItem": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "default": "requirement",
+          "enum": [
+            "requirement",
+            "change_request"
+          ],
+          "type": "string"
+        },
+        "project": {
+          "default": "",
+          "type": "string"
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "updated_at": {
+          "default": "",
+          "type": "string"
+        },
+        "waypoint_task_id": {
+          "description": "requirement id or change request id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "waypoint_task_id",
+        "kind",
+        "title",
+        "project",
+        "status",
+        "updated_at"
+      ],
+      "title": "WayPointItem",
+      "type": "object"
+    },
+    "WayPointMilestoneBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/WayPointItem"
+          },
+          "type": "array"
+        },
+        "project": {
+          "default": "",
+          "type": "string"
+        },
+        "total": {
+          "default": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "waypoint_milestone",
+          "default": "waypoint_milestone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "project",
+        "total",
+        "items"
+      ],
+      "title": "WayPointMilestoneBlock",
+      "type": "object"
+    },
+    "WorkflowAlert": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "default": "",
+          "type": "string"
+        },
+        "at": {
+          "default": "",
+          "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "type": "string"
+        },
+        "event": {
+          "const": "workflow_alert",
+          "default": "workflow_alert",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "urgent": {
+          "default": false,
+          "type": "boolean"
+        },
+        "url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "id",
+        "app",
+        "title",
+        "detail",
+        "url",
+        "urgent",
+        "at"
+      ],
+      "title": "WorkflowAlert",
+      "type": "object"
+    }
+  },
+  "$id": "https://cosmo.local/schemas/ui_blocks.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Root of the exported schema: one turn response and one stream event.",
+  "properties": {
+    "event": {
+      "discriminator": {
+        "mapping": {
+          "approval_committed": "#/$defs/ApprovalCommittedEvent",
+          "approval_pending": "#/$defs/ApprovalPendingEvent",
+          "turn_progress": "#/$defs/TurnProgress",
+          "workflow_alert": "#/$defs/WorkflowAlert"
+        },
+        "propertyName": "event"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/WorkflowAlert"
+        },
+        {
+          "$ref": "#/$defs/ApprovalPendingEvent"
+        },
+        {
+          "$ref": "#/$defs/ApprovalCommittedEvent"
+        },
+        {
+          "$ref": "#/$defs/TurnProgress"
+        }
+      ]
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "type": "string"
+    },
+    "turn": {
+      "$ref": "#/$defs/TurnResponse"
+    }
+  },
+  "required": [
+    "schema_version",
+    "turn",
+    "event"
+  ],
+  "title": "CosmoProtocol",
+  "type": "object"
+}

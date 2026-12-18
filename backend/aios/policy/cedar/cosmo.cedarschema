@@ -1,0 +1,28 @@
+// Cosmo OS authorization schema (Cedar). One request per tool call: who is asking, for whom, which tool, at which level.
+namespace Cosmo {
+  entity User = {
+    tiers: Set<String>,          // READ / DRAFT / WRITE levels this person's Microsoft account allows
+    signed_in: Bool,
+  };
+  entity Agent = {
+    name: String,                // the Cosmo agent (or a delegated external agent) acting for the user
+  };
+  entity Tool = {
+    tier: String,                // READ | DRAFT | WRITE
+    source: String,              // teams, calendar, sharepoint, github, gitlab, waypoint, ...
+    workflow_stage: Bool,        // a fixed Cosmo workflow may stage this change for the person's review
+  };
+
+  type CallContext = {
+    provenance: String,          // user_intent | model | document | ...
+    on_behalf_of: String,        // the user the call is made for
+    caller: String,              // the signed-in user making the call
+    has_credential: Bool,        // the user's own delegated credential covers this tool's source
+    relationship: Bool,          // relationship check: user -> agent -> tool/resource
+    agent: String,               // which agent is calling
+  };
+
+  action READ appliesTo { principal: [User], resource: [Tool], context: CallContext };
+  action DRAFT appliesTo { principal: [User], resource: [Tool], context: CallContext };
+  action WRITE appliesTo { principal: [User], resource: [Tool], context: CallContext };
+}

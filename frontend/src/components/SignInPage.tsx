@@ -63,7 +63,7 @@ export function SignInPage({
               Sign in to Cosmo Assistant
             </h1>
             <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
-              CosmoChute Internal Engineering Chat · Sign in with your Microsoft work account
+              The engineering OS for Teams, SharePoint, WayPoint and GitLab · sign in with your Microsoft work account
             </p>
           </div>
 
@@ -95,7 +95,7 @@ export function SignInPage({
           )}
 
           <p className="muted" style={{ margin: "16px 0 0", fontSize: 11.5, textAlign: "center" }}>
-            Delegated, read-only Microsoft 365 access · role-scoped permissions &amp; audit logging
+            Works with your own access · every change waits for your approval · every action is audited
           </p>
         </div>
       </main>

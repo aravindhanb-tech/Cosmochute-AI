@@ -131,6 +131,9 @@ def conversational_plan_reply(
                 "Answer concisely and helpfully using only authorized context. "
                 "Never reveal restricted project details if not listed in context."
             )
+            from backend.aios.llm_loop import guard_llm_call
+
+            guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
             resp = client.converse(
                 modelId=cfg.bedrock_model_id,
                 system=[{"text": sys_prompt}, {"cachePoint": {"type": "default"}}],
@@ -187,6 +190,9 @@ def _call_bedrock(
     )
     try:
         client = boto3.client("bedrock-runtime", region_name=region)
+        from backend.aios.llm_loop import guard_llm_call
+
+        guard_llm_call()          # COSMO_LLM=off refuses; otherwise counted
         resp = client.converse(
             modelId=model_id,
             system=[{"text": system}, {"cachePoint": {"type": "default"}}],

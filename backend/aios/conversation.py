@@ -13,6 +13,8 @@ import time
 from typing import Any
 
 _GREET = r"(?:hi+|hello+|hey+|hiya|howdy|yo|good\s+(?:morning|afternoon|evening|day)|greetings|namaste)"
+_FILLER = r"(?:(?:so|ok(?:ay)?|actually|um+|well|then|but|and|cosmo|please|pls|plz|bro|buddy)[\s,!.]+)*"
+_YOU = r"(?:you|u|ya|cosmo|this\s+(?:assistant|app|bot|tool|thing))"
 _LEAD = re.compile(rf"^\s*{_GREET}(?:\s+(?:there|cosmo|team|all))?[\s,!.:;-]*", re.I)
 _KINDS: list[tuple[str, re.Pattern[str]]] = [
     ("greeting", re.compile(rf"^\s*{_GREET}(?:\s+(?:there|cosmo|team|all))?\s*[!.?]*\s*$", re.I)),
@@ -22,20 +24,26 @@ _KINDS: list[tuple[str, re.Pattern[str]]] = [
     ("ack", re.compile(r"^\s*(?:ok(?:ay)?|k|cool|great|nice|awesome|perfect|got\s+it|sounds\s+good|sure|alright|noted|"
                        r"makes\s+sense|understood|good|fine|yes|no|nope|yep|yeah)\s*[!.]*\s*$", re.I)),
     ("how_are_you", re.compile(r"^\s*(?:how\s+are\s+you(?:\s+doing)?|how'?s\s+it\s+going|what'?s\s+up|sup)\s*[?!.]*\s*$", re.I)),
-    ("about", re.compile(r"^\s*(?:who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do(?:\s+for\s+me)?|what\s+do\s+you\s+do|"
-                         r"how\s+can\s+you\s+help(?:\s+me)?|help|help\s+me|what\s+should\s+i\s+ask(?:\s+you)?)\s*[?!.]*\s*$", re.I)),
+    # "actually what u do ?", "so what are you for", "what is cosmo": casual lead words and "u" for "you" included
+    ("about", re.compile(rf"^\s*{_FILLER}(?:"
+                         rf"what\s+(?:(?:do|can|could|will|should)\s+)?{_YOU}\s+(?:do|help(?:\s+(?:me\s+)?with)?|answer)"
+                         rf"|what\s+(?:is|are|r)\s+{_YOU}(?:\s+for)?|who\s+(?:are|r)\s+{_YOU}"
+                         rf"|what(?:'s|\s+is)\s+(?:your\s+(?:job|purpose|role)|cosmo(?:\s+assistant)?)"
+                         rf"|how\s+(?:can|do|could)\s+{_YOU}\s+help(?:\s+me)?|how\s+(?:do\s+i|to)\s+use\s+{_YOU}"
+                         rf"|what\s+(?:can|should|do)\s+i\s+ask(?:\s+{_YOU})?|(?:what\s+are\s+)?your\s+(?:features|capabilities|skills)"
+                         rf"|help(?:\s+me)?)\s*(?:here|for\s+me|exactly|now|today)?\s*[?!.]*\s*$", re.I)),
 ]
 
-_CAPABILITIES = ("I can look things up live in your connected apps, find and summarise documents, and help with "
-                 "engineering work:\n"
-                 "- **Meetings**: past or upcoming meetings, who attended, who booked time with you\n"
-                 "- **Teams**: who mentioned you, messages from a teammate, what was said in a chat\n"
-                 "- **Documents**: a short brief of any SharePoint file you can open, with section citations\n"
-                 "- **GitHub**: open PRs and issues, a PR's changes checked against the linked requirements and specs, "
-                 "bug diagnosis, and draft fix PRs\n"
-                 "- **WayPoint**: requirements and change requests\n\n"
-                 "Anything that changes something (merging, posting, publishing, approving) always waits for you to "
-                 "review and approve it first.")
+_CAPABILITIES = ("I'm Cosmo, your work assistant. I read your connected work apps live, with your own sign-in, and "
+                 "answer from what's there, with a link to the source:\n"
+                 "- **Meetings and calendar**: what's next, who's attending, the agenda, how to prepare, and when you're free\n"
+                 "- **Teams**: who messaged or @mentioned you, what was said in a chat, and who's waiting on a reply\n"
+                 "- **SharePoint and OneDrive**: find a document, files shared with you, and what a document says, with citations\n"
+                 "- **WayPoint**: requirements, projects and change requests\n"
+                 "- **GitLab**: merge requests, issues and pipelines\n\n"
+                 "Anything that changes something (booking a meeting, merging, approving) always waits for you to review "
+                 "and approve it first.\n\n"
+                 "Try: “What should I focus on today?”, “Prepare me for my next meeting” or “Who is waiting on a reply from me?”")
 
 
 def _first_name(actor_id: str) -> str:

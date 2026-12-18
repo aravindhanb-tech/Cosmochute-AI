@@ -69,7 +69,7 @@ def _cards(cits: list[Citation], tool_id: str, tool_name: str) -> list[dict[str,
         if key in seen:
             continue
         seen.add(key)
-        out.append({"cite": c.cite, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id, "tool_name": tool_name,
+        out.append({"cite": c.cite, "title": c.title, "label": f"[{c.n}] {c.label()}", "kind": tool_name, "tool_id": tool_id, "tool_name": tool_name,
                     "url": c.url, "revision": c.revision, "section": c.section})
     # The UI keys chips by cite; keep one chip per document, label lists the cited sections.
     merged: dict[str, dict[str, Any]] = {}
@@ -77,8 +77,10 @@ def _cards(cits: list[Citation], tool_id: str, tool_name: str) -> list[dict[str,
         m = merged.setdefault(card["cite"], {**card, "sections": []})
         m["sections"].append(card["section"])
     for m in merged.values():
-        short = [re.sub(r"\s+", " ", x).strip()[:40].rstrip() + ("…" if len(x.strip()) > 40 else "")
-                 for x in dict.fromkeys(m["sections"]) if x and x.strip()]
+        from backend.aios.doc_summary import clean_heading
+
+        heads = [clean_heading(y) for x in m["sections"] if x for y in re.split(r",\s+(?=s\d+\s)", x)]
+        short = [h if len(h) <= 40 else h[:39].rsplit(" ", 1)[0] + "…" for h in dict.fromkeys(h for h in heads if h)]
         secs = ", ".join(short[:3]) + (f" +{len(short) - 3}" if len(short) > 3 else "")
         m["label"] = f"{m['label'].split(' · § ')[0]}" + (f" · § {secs}" if secs else "")
     return list(merged.values())
@@ -99,7 +101,7 @@ def _fmt_teams(r: dict[str, Any]) -> str:
         for m in r["messaged_me"][:12]:
             where = m["topic"] or {"oneOnOne": "1:1 chat", "group": "group chat", "meeting": "meeting chat"}.get(m["chat_type"], "chat")
             lines.append(f"- **{m['from']}** · {where} · {(m['when'] or '')[:16].replace('T', ' ')} — “{m['preview'][:160]}”"
-                         + (f" [open]({m['web_url']})" if m["web_url"] else ""))
+                         + (f" · [Open in Teams]({m['web_url']})" if m["web_url"] else ""))
     else:
         lines.append("Nobody new messaged you in your chats in this window.")
     lines.append("")
@@ -107,7 +109,7 @@ def _fmt_teams(r: dict[str, Any]) -> str:
         lines.append(f"**@Mentioned you ({len(r['mentions'])})**")
         for m in r["mentions"][:12]:
             lines.append(f"- **{m['from']}** in {m['where']} · {(m['when'] or '')[:16].replace('T', ' ')} — “{m['text'][:160]}”"
-                         + (f" [open]({m['web_url']})" if m["web_url"] else ""))
+                         + (f" · [Open in Teams]({m['web_url']})" if m["web_url"] else ""))
     else:
         lines.append("No @mentions of you found in your chats or channels in this window.")
     if r.get("quarantine_note"):
@@ -123,7 +125,7 @@ def _fmt_calendar(r: dict[str, Any]) -> str:
         resp = {"accepted": "✅ accepted", "tentativelyAccepted": "❔ tentative", "declined": "❌ declined"}.get(e["response"] or "", "⏳ not answered")
         lines.append(f"- **{(e['start'] or '')[:16].replace('T', ' ')} UTC** · {e['subject']} — booked by **{e['organizer']}**"
                      + (f" on {e['booked_at'][:10]}" if e.get("booked_at") else "") + f" · {resp}"
-                     + (f" · [open]({e['web_url']})" if e.get("web_url") else ""))
+                     + (f" · [Open in Outlook]({e['web_url']})" if e.get("web_url") else ""))
     if not b and not r["skipped"]:
         lines.append("No meetings organised by someone else in this window.")
     if r.get("awaiting_reply"):
